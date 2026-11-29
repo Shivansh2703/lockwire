@@ -1862,6 +1862,62 @@ parts:
       unit: g
       kind: datasheet
       source: "https://emanual.robotis.com/docs/en/dxl/ax/ax-12a/ (ROBOTIS AX-12A spec: \"Weight AX-12 (53.5 [g]), AX-12+ (53.5 [g]), AX-12A (54.6 [g])|Dimensions (W x H x D)|32 X 50 X 40 [mm]|1.26 X 1.97 X 1.57 [inch]\"), read 2026-11-13"
+- id: servo.ds3235
+  family: fam.servo
+  name: DS3235 coreless digital servo (35 kg-cm at 7.4 V)
+  bus: pwm
+  numbers:
+    stall_torque:
+      value: 3.432
+      unit: N*m
+      kind: datasheet
+      source: "datasheet PDF for 'DS3235 / DS3235-180 / DS3235-270' hosted on a university course site (https://hajim.rochester.edu/me/sites/kelley/me240/DS3235-270_datasheet.pdf); the PDF names no maker and was not fetched from the maker's site (\"Stall torque (at locked) 29 kg-cm 32 kg-cm 35 kg-cm\"; 7.4 V column: 35 kg-cm; the same sheet gives 29 and 32 kg-cm at 5 V and 6 V, not entered because the catalog holds one voltage per part); 35 kgf*cm x 0.0980665 = 3.432 N*m, read 2026-11-21"
+    stall_torque_voltage:
+      value: 7.4
+      unit: V
+      kind: datasheet
+      source: "datasheet PDF for 'DS3235 / DS3235-180 / DS3235-270' hosted on a university course site (https://hajim.rochester.edu/me/sites/kelley/me240/DS3235-270_datasheet.pdf); the PDF names no maker and was not fetched from the maker's site (\"Stall torque (at locked) 29 kg-cm 32 kg-cm 35 kg-cm\" under \"Operating Voltage 5V 6V 7.4V\"; 35 kg-cm is the 7.4 V column), read 2026-11-21"
+    stall_current:
+      value: 2.3
+      unit: A
+      kind: datasheet
+      source: "datasheet PDF for 'DS3235 / DS3235-180 / DS3235-270' hosted on a university course site (https://hajim.rochester.edu/me/sites/kelley/me240/DS3235-270_datasheet.pdf); the PDF names no maker and was not fetched from the maker's site (\"Stall current (at locked) 1.9A 2.1 A 2.3A\"; 7.4 V column: 2.3A), read 2026-11-21"
+    stall_current_voltage:
+      value: 7.4
+      unit: V
+      kind: datasheet
+      source: "datasheet PDF for 'DS3235 / DS3235-180 / DS3235-270' hosted on a university course site (https://hajim.rochester.edu/me/sites/kelley/me240/DS3235-270_datasheet.pdf); the PDF names no maker and was not fetched from the maker's site (\"Stall current (at locked) 1.9A 2.1 A 2.3A\" under \"Operating Voltage 5V 6V 7.4V\"; 2.3A is the 7.4 V column), read 2026-11-21"
+    no_load_speed:
+      value: 90.9
+      unit: rev/min
+      kind: datasheet
+      source: "datasheet PDF for 'DS3235 / DS3235-180 / DS3235-270' hosted on a university course site (https://hajim.rochester.edu/me/sites/kelley/me240/DS3235-270_datasheet.pdf); the PDF names no maker and was not fetched from the maker's site (\"Operating speed (at no load) 0.13 sec/60° 0.12 sec/60° 0.11sec/60°\"; 7.4 V column: 0.11 sec/60°); 60 deg is 1/6 rev, so 10 / 0.11 = 90.9 rev/min, read 2026-11-21"
+    no_load_speed_voltage:
+      value: 7.4
+      unit: V
+      kind: datasheet
+      source: "datasheet PDF for 'DS3235 / DS3235-180 / DS3235-270' hosted on a university course site (https://hajim.rochester.edu/me/sites/kelley/me240/DS3235-270_datasheet.pdf); the PDF names no maker and was not fetched from the maker's site (\"Operating speed (at no load) 0.13 sec/60° 0.12 sec/60° 0.11sec/60°\" under \"Operating Voltage 5V 6V 7.4V\"; 0.11 sec/60° is the 7.4 V column), read 2026-11-21"
+    mass:
+      value: 60
+      unit: g
+      kind: datasheet
+      source: "datasheet PDF for 'DS3235 / DS3235-180 / DS3235-270' hosted on a university course site (https://hajim.rochester.edu/me/sites/kelley/me240/DS3235-270_datasheet.pdf); the PDF names no maker and was not fetched from the maker's site (\"Weight 60g\"), read 2026-11-21"
+    input_voltage_min:
+      value: 5
+      unit: V
+      kind: datasheet
+      source: "datasheet PDF for 'DS3235 / DS3235-180 / DS3235-270' hosted on a university course site (https://hajim.rochester.edu/me/sites/kelley/me240/DS3235-270_datasheet.pdf); the PDF names no maker and was not fetched from the maker's site (\"Operating Voltage Range 5-7.4V\"), read 2026-11-21"
+    input_voltage_max:
+      value: 7.4
+      unit: V
+      kind: datasheet
+      source: "datasheet PDF for 'DS3235 / DS3235-180 / DS3235-270' hosted on a university course site (https://hajim.rochester.edu/me/sites/kelley/me240/DS3235-270_datasheet.pdf); the PDF names no maker and was not fetched from the maker's site (\"Operating Voltage Range 5-7.4V\"), read 2026-11-21"
+    gear_ratio:
+      value: 373
+      unit: ratio
+      kind: datasheet
+      source: "datasheet PDF for 'DS3235 / DS3235-180 / DS3235-270' hosted on a university course site (https://hajim.rochester.edu/me/sites/kelley/me240/DS3235-270_datasheet.pdf); the PDF names no maker and was not fetched from the maker's site (\"Gear ratio 373\"), read 2026-11-21"
+  note: "Maker not stated: the datasheet PDF names none and no brand-naming page was fetched. Same sheet covers the 180 and 270 degree versions (\"Running degree 180° or 270°\"); no rotation_range entered. 7.4 V column only. bus: pwm is from the same sheet (\"Control System PWM(Pulse width modification)\", \"Pulse width range 500～2500µsec\")."
 - id: hitec.hs-645mg
   body:
     size: [0.0408, 0.02, 0.0378]
@@ -1963,6 +2019,16 @@ parts:
   name: T-Motor / CubeMars AK70-10 KV100 actuator
   maker: CubeMars
   numbers:
+    inertia:
+      value: 7.534788e-05
+      unit: kg*m^2
+      kind: datasheet
+      source: "https://www.cubemars.com/goods-1031-AK70-10.html (CubeMars AK70-10 spec: \"Inertia (gcm²) 753.4788\"; 753.4788 g*cm^2 = 7.534788e-5 kg*m^2; the page does not say whether this is rotor or output inertia), read 2026-11-13 and again 2026-11-27"
+    back_emf_constant:
+      value: 11.2
+      unit: V/krpm
+      kind: datasheet
+      source: "https://www.cubemars.com/goods-1031-AK70-10.html (CubeMars AK70-10 spec: \"Ke (V/krpm) 11.2\"; as printed, not converted), read 2026-11-13 and again 2026-11-27"
     mass:
       value: 621
       unit: g
@@ -2018,6 +2084,11 @@ parts:
   name: Unitree GO-M8010-6 joint motor
   maker: Unitree
   numbers:
+    torque_constant:
+      value: 0.63895
+      unit: N*m/A
+      kind: datasheet
+      source: "https://unitree.com/go1/motor (Unitree GO-M8010-6 spec: \"Torque Constant 0.63895 Nm/A\"; the page does not say whether at the rotor or the 6.33:1 output), read 2026-11-13 and again 2026-11-27"
     mass:
       value: 530
       unit: g

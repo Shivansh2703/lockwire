@@ -2,6 +2,7 @@ import { useState } from "react";
 
 import type { PagePayload } from "../shared/api.gen";
 import { Panel } from "./kit";
+import { RefusalNotice, useIsOldLock } from "./RefusalNotice";
 import { registerPanel } from "./panelRegistry";
 import { useViewState } from "./scene/viewState";
 
@@ -134,6 +135,7 @@ export function WiringPanel({ page, onAddWire }: { page: PagePayload; onAddWire?
   const [card, setCard] = useState<string | null>(null);
   const [picked, setPicked] = useState<string | null>(null); // pin A, waiting for pin B
   const [note, setNote] = useState<string | null>(null);
+  const old = useIsOldLock(note);
   const [busy, setBusy] = useState(false);
   const [pending, setPending] = useState<string | null>(null); // pin B whose wire the engine's rule flagged, waiting for a second click
   const [saved, setSaved] = useState(false);
@@ -260,7 +262,7 @@ export function WiringPanel({ page, onAddWire }: { page: PagePayload; onAddWire?
       )}
       </div>
       {undrawn.length > 0 && <div className="assistant-note wiring-undrawn">Removed, and not drawn because a device on them is gone: {undrawn.map((w) => w.name).join(", ")}.</div>}
-      {note && <div className="assistant-note" role="alert">{note}</div>}
+      {note && (old ? <RefusalNotice>{note}</RefusalNotice> : <div className="assistant-note" role="alert">{note}</div>)}
       <div className="assistant-note" role="status" style={{ minHeight: 20 }}>{busy ? "Saving the wire." : picked ? "Now click the pin it goes to. Esc cancels." : net ? `${net.size} pins on this net.` : onAddWire ? "Click one pin, then another, to wire them. Click a part name to see its pins." : "Point at a pin to light up everything wired to it. Click a part to see its pins."}</div>
     </Panel>
   );

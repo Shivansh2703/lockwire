@@ -1,0 +1,1606 @@
+{
+ "robot": "Fivebar",
+ "contract_id": "contract",
+ "state": "stop",
+ "headline": "Don't power it on yet - 2 things do not add up",
+ "qualifier": "1 thing adds up",
+ "scored": 4,
+ "violations": 2,
+ "warnings": 6,
+ "unchecked": 0,
+ "adds_up": [
+  {
+   "name": "b: 0.05 N*m (closed loop solved at 49 of 49 coarse grid poses; peak is the largest over poses at least 8 deg from a lock, found by refining the coarse grid; base held) of 3.00 N*m joint effort limit, 2.95 N*m headroom",
+   "text": "0.05 N*m (closed loop solved at 49 of 49 coarse grid poses; peak is the largest over poses at least 8 deg from a lock, found by refining the coarse grid; base held) vs <= 3.00 N*m joint effort limit",
+   "margin": "2.95 N*m headroom",
+   "mark": null,
+   "raw": "model/joints/b/limits/effort\n  observed: 0.05 N*m (closed loop solved at 49 of 49 coarse grid poses; peak is the largest over poses at least 8 deg from a lock, found by refining the coarse grid; base held)\n  expected: <= 3.00 N*m joint effort limit\n  margin: 2.95 N*m headroom"
+  }
+ ],
+ "cards": [
+  {
+   "severity": "violation",
+   "tag": "Stop",
+   "title": "Effort differs from lockfile",
+   "body": "Found 0.07 N*m static gravity torque at pose a=-12deg, b=-34deg (closed loop solved at 49 of 49 coarse grid poses; peak is the largest over poses at least 8 deg from a lock, found by refining the coarse grid, servos a, b, free pins link, knee; base held, no ground contact, so not a standing load; no payload declared; no device masses). Needs <= 0.00 N*m joint effort limit. Off by +0.07 N*m.",
+   "fix": "The joint cannot hold this pose against gravity: raise the effort limit with A stronger actuator, shorten the reach, or lighten the links",
+   "raw": "VIOLATION model/joints/a/limits/effort\n  observed   0.07 N*m static gravity torque at pose a=-12deg, b=-34deg (closed loop solved at 49 of 49 coarse grid poses; peak is the largest over poses at least 8 deg from a lock, found by refining the coarse grid, servos a, b, free pins link, knee; base held, no ground contact, so not a standing load; no payload declared; no device masses)\n  expected   <= 0.00 N*m joint effort limit\n  delta      off by +0.07 N*m\n  dependent  model/joints/a/limits/effort\n  action     the joint cannot hold this pose against gravity: raise the effort limit with a stronger actuator, shorten the reach, or lighten the links",
+   "hits": [
+    "model/joints/a/limits/effort"
+   ],
+   "faults": [],
+   "affected": [
+    "model/joints/a/limits/effort"
+   ],
+   "targets": [
+    {
+     "kind": "joint",
+     "id": "a",
+     "label": "A",
+     "parts": [
+      "a",
+      "crank_a"
+     ]
+    }
+   ],
+   "whole": false,
+   "consumer": null,
+   "count": 1,
+   "count_figure": {
+    "value": 1,
+    "unit": "findings",
+    "kind": "derived",
+    "by": "gui._cards"
+   },
+   "observed": null,
+   "expected": null,
+   "alternatives": [],
+   "figure_note": null,
+   "shape": "model/joints/*/limits/effort",
+   "label": "Joint effort",
+   "group_title": "",
+   "instead": [],
+   "also_in_run": false,
+   "quantity": "model/joints/a/limits/effort",
+   "owner": null,
+   "cluster_root": null,
+   "involves": [
+    "joint:a",
+    "link:crank_a",
+    "link:shin",
+    "link:short_link"
+   ],
+   "next_command": null
+  },
+  {
+   "severity": "violation",
+   "tag": "Stop",
+   "title": "Effort differs from lockfile",
+   "body": "Found 0.05 N*m static gravity torque at pose tail=0deg (peak over its own range, other joints at 0/+-90 deg and limit points; no payload declared; no device masses). Needs <= 0.00 N*m joint effort limit. Off by +0.05 N*m.",
+   "fix": "The joint cannot hold this pose against gravity: raise the effort limit with a stronger actuator, shorten the reach, or lighten the links",
+   "raw": "VIOLATION model/joints/tail/limits/effort\n  observed   0.05 N*m static gravity torque at pose tail=0deg (peak over its own range, other joints at 0/+-90 deg and limit points; no payload declared; no device masses)\n  expected   <= 0.00 N*m joint effort limit\n  delta      off by +0.05 N*m\n  dependent  model/joints/tail/limits/effort\n  action     the joint cannot hold this pose against gravity: raise the effort limit with a stronger actuator, shorten the reach, or lighten the links",
+   "hits": [
+    "model/joints/tail/limits/effort"
+   ],
+   "faults": [],
+   "affected": [
+    "model/joints/tail/limits/effort"
+   ],
+   "targets": [
+    {
+     "kind": "joint",
+     "id": "tail",
+     "label": "Tail",
+     "parts": [
+      "tail",
+      "tail"
+     ]
+    }
+   ],
+   "whole": false,
+   "consumer": null,
+   "count": 1,
+   "count_figure": {
+    "value": 1,
+    "unit": "findings",
+    "kind": "derived",
+    "by": "gui._cards"
+   },
+   "observed": null,
+   "expected": null,
+   "alternatives": [],
+   "figure_note": null,
+   "shape": "model/joints/*/limits/effort",
+   "label": "Joint effort",
+   "group_title": "",
+   "instead": [],
+   "also_in_run": false,
+   "quantity": "model/joints/tail/limits/effort",
+   "owner": null,
+   "cluster_root": null,
+   "involves": [
+    "joint:tail",
+    "link:tail"
+   ],
+   "next_command": null
+  },
+  {
+   "severity": "warning",
+   "tag": "Worth a look",
+   "title": "No inertia",
+   "body": "Found link 'base' has mass 1 kg but no inertia; simulators treat it as zero. Needs an <inertia> with the mass.",
+   "fix": "Add link Base inertia from CAD, then lock it again",
+   "raw": "WARNING model/sanity/base/no_inertia\n  observed   link 'base' has mass 1 kg but no inertia; simulators treat it as zero\n  expected   an <inertia> with the mass\n  source     fivebar.sdf\n  action     add link 'base' inertia from CAD, then re-lock",
+   "hits": [],
+   "faults": [],
+   "affected": [],
+   "targets": [
+    {
+     "kind": "link",
+     "id": "base",
+     "label": "Base",
+     "parts": [
+      "base"
+     ]
+    }
+   ],
+   "whole": false,
+   "consumer": null,
+   "count": 1,
+   "count_figure": {
+    "value": 1,
+    "unit": "findings",
+    "kind": "derived",
+    "by": "gui._cards"
+   },
+   "observed": null,
+   "expected": null,
+   "alternatives": [],
+   "figure_note": null,
+   "shape": "model/sanity/base/no_inertia",
+   "label": "No inertia",
+   "group_title": "",
+   "instead": [],
+   "also_in_run": false,
+   "quantity": "model/sanity/base/no_inertia",
+   "owner": null,
+   "cluster_root": null,
+   "involves": [],
+   "next_command": "lockwire start fivebar.sdf --force"
+  },
+  {
+   "severity": "warning",
+   "tag": "Worth a look",
+   "title": "No inertia",
+   "body": "Found link 'crank_a' has mass 0.1 kg but no inertia; simulators treat it as zero. Needs an <inertia> with the mass.",
+   "fix": "Add link crank a inertia from CAD, then lock it again",
+   "raw": "WARNING model/sanity/crank_a/no_inertia\n  observed   link 'crank_a' has mass 0.1 kg but no inertia; simulators treat it as zero\n  expected   an <inertia> with the mass\n  source     fivebar.sdf\n  action     add link 'crank_a' inertia from CAD, then re-lock",
+   "hits": [],
+   "faults": [],
+   "affected": [],
+   "targets": [
+    {
+     "kind": "link",
+     "id": "crank_a",
+     "label": "Crank a",
+     "parts": [
+      "crank_a"
+     ]
+    }
+   ],
+   "whole": false,
+   "consumer": null,
+   "count": 1,
+   "count_figure": {
+    "value": 1,
+    "unit": "findings",
+    "kind": "derived",
+    "by": "gui._cards"
+   },
+   "observed": null,
+   "expected": null,
+   "alternatives": [],
+   "figure_note": null,
+   "shape": "model/sanity/crank_a/no_inertia",
+   "label": "No inertia",
+   "group_title": "",
+   "instead": [],
+   "also_in_run": false,
+   "quantity": "model/sanity/crank_a/no_inertia",
+   "owner": null,
+   "cluster_root": null,
+   "involves": [],
+   "next_command": "lockwire start fivebar.sdf --force"
+  },
+  {
+   "severity": "warning",
+   "tag": "Worth a look",
+   "title": "No inertia",
+   "body": "Found link 'crank_b' has mass 0.1 kg but no inertia; simulators treat it as zero. Needs an <inertia> with the mass.",
+   "fix": "Add link crank b inertia from CAD, then lock it again",
+   "raw": "WARNING model/sanity/crank_b/no_inertia\n  observed   link 'crank_b' has mass 0.1 kg but no inertia; simulators treat it as zero\n  expected   an <inertia> with the mass\n  source     fivebar.sdf\n  action     add link 'crank_b' inertia from CAD, then re-lock",
+   "hits": [],
+   "faults": [],
+   "affected": [],
+   "targets": [
+    {
+     "kind": "link",
+     "id": "crank_b",
+     "label": "Crank b",
+     "parts": [
+      "crank_b"
+     ]
+    }
+   ],
+   "whole": false,
+   "consumer": null,
+   "count": 1,
+   "count_figure": {
+    "value": 1,
+    "unit": "findings",
+    "kind": "derived",
+    "by": "gui._cards"
+   },
+   "observed": null,
+   "expected": null,
+   "alternatives": [],
+   "figure_note": null,
+   "shape": "model/sanity/crank_b/no_inertia",
+   "label": "No inertia",
+   "group_title": "",
+   "instead": [],
+   "also_in_run": false,
+   "quantity": "model/sanity/crank_b/no_inertia",
+   "owner": null,
+   "cluster_root": null,
+   "involves": [],
+   "next_command": "lockwire start fivebar.sdf --force"
+  },
+  {
+   "severity": "warning",
+   "tag": "Worth a look",
+   "title": "No inertia",
+   "body": "Found link 'shin' has mass 0.1 kg but no inertia; simulators treat it as zero. Needs an <inertia> with the mass.",
+   "fix": "Add link Shin inertia from CAD, then lock it again",
+   "raw": "WARNING model/sanity/shin/no_inertia\n  observed   link 'shin' has mass 0.1 kg but no inertia; simulators treat it as zero\n  expected   an <inertia> with the mass\n  source     fivebar.sdf\n  action     add link 'shin' inertia from CAD, then re-lock",
+   "hits": [],
+   "faults": [],
+   "affected": [],
+   "targets": [
+    {
+     "kind": "link",
+     "id": "shin",
+     "label": "Shin",
+     "parts": [
+      "shin"
+     ]
+    }
+   ],
+   "whole": false,
+   "consumer": null,
+   "count": 1,
+   "count_figure": {
+    "value": 1,
+    "unit": "findings",
+    "kind": "derived",
+    "by": "gui._cards"
+   },
+   "observed": null,
+   "expected": null,
+   "alternatives": [],
+   "figure_note": null,
+   "shape": "model/sanity/shin/no_inertia",
+   "label": "No inertia",
+   "group_title": "",
+   "instead": [],
+   "also_in_run": false,
+   "quantity": "model/sanity/shin/no_inertia",
+   "owner": null,
+   "cluster_root": null,
+   "involves": [],
+   "next_command": "lockwire start fivebar.sdf --force"
+  },
+  {
+   "severity": "warning",
+   "tag": "Worth a look",
+   "title": "No inertia",
+   "body": "Found link 'short_link' has mass 0.1 kg but no inertia; simulators treat it as zero. Needs an <inertia> with the mass.",
+   "fix": "Add link short inertia from CAD, then lock it again",
+   "raw": "WARNING model/sanity/short_link/no_inertia\n  observed   link 'short_link' has mass 0.1 kg but no inertia; simulators treat it as zero\n  expected   an <inertia> with the mass\n  source     fivebar.sdf\n  action     add link 'short_link' inertia from CAD, then re-lock",
+   "hits": [],
+   "faults": [],
+   "affected": [],
+   "targets": [
+    {
+     "kind": "link",
+     "id": "short_link",
+     "label": "Short",
+     "parts": [
+      "short_link"
+     ]
+    }
+   ],
+   "whole": false,
+   "consumer": null,
+   "count": 1,
+   "count_figure": {
+    "value": 1,
+    "unit": "findings",
+    "kind": "derived",
+    "by": "gui._cards"
+   },
+   "observed": null,
+   "expected": null,
+   "alternatives": [],
+   "figure_note": null,
+   "shape": "model/sanity/short_link/no_inertia",
+   "label": "No inertia",
+   "group_title": "",
+   "instead": [],
+   "also_in_run": false,
+   "quantity": "model/sanity/short_link/no_inertia",
+   "owner": null,
+   "cluster_root": null,
+   "involves": [],
+   "next_command": "lockwire start fivebar.sdf --force"
+  },
+  {
+   "severity": "warning",
+   "tag": "Worth a look",
+   "title": "No inertia",
+   "body": "Found link 'tail' has mass 0.1 kg but no inertia; simulators treat it as zero. Needs an <inertia> with the mass.",
+   "fix": "Add link Tail inertia from CAD, then lock it again",
+   "raw": "WARNING model/sanity/tail/no_inertia\n  observed   link 'tail' has mass 0.1 kg but no inertia; simulators treat it as zero\n  expected   an <inertia> with the mass\n  source     fivebar.sdf\n  action     add link 'tail' inertia from CAD, then re-lock",
+   "hits": [],
+   "faults": [],
+   "affected": [],
+   "targets": [
+    {
+     "kind": "joint",
+     "id": "tail",
+     "label": "Tail",
+     "parts": [
+      "tail",
+      "tail"
+     ]
+    }
+   ],
+   "whole": false,
+   "consumer": null,
+   "count": 1,
+   "count_figure": {
+    "value": 1,
+    "unit": "findings",
+    "kind": "derived",
+    "by": "gui._cards"
+   },
+   "observed": null,
+   "expected": null,
+   "alternatives": [],
+   "figure_note": null,
+   "shape": "model/sanity/tail/no_inertia",
+   "label": "No inertia",
+   "group_title": "",
+   "instead": [],
+   "also_in_run": false,
+   "quantity": "model/sanity/tail/no_inertia",
+   "owner": null,
+   "cluster_root": null,
+   "involves": [],
+   "next_command": "lockwire start fivebar.sdf --force"
+  }
+ ],
+ "accepted": [],
+ "notes": [],
+ "accepted_scored": 0,
+ "model_changed": false,
+ "closing_joints": [
+  {
+   "name": "closure",
+   "type": "revolute",
+   "parent": "short_link",
+   "child": "shin",
+   "parent_name": "Short",
+   "child_name": "Shin",
+   "position": [
+    0.06,
+    0.0,
+    -0.04
+   ],
+   "axis": [
+    0.0,
+    1.0,
+    0.0
+   ],
+   "rpy": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "origin_mm": [
+    0.0,
+    0.0,
+    -40.0
+   ],
+   "lower": -2.0,
+   "upper": 2.0,
+   "effort": null,
+   "headroom": null,
+   "tip": null
+  }
+ ],
+ "joints": [
+  {
+   "name": "a",
+   "type": "revolute",
+   "parent": "base",
+   "child": "crank_a",
+   "parent_name": "Base",
+   "child_name": "Crank a",
+   "position": [
+    0.02,
+    0.0,
+    0.0
+   ],
+   "axis": [
+    0.0,
+    1.0,
+    0.0
+   ],
+   "rpy": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "origin_mm": [
+    20.0,
+    0.0,
+    0.0
+   ],
+   "lower": -0.6,
+   "upper": 0.6,
+   "effort": 0.0001,
+   "headroom": null,
+   "tip": null
+  },
+  {
+   "name": "b",
+   "type": "revolute",
+   "parent": "base",
+   "child": "crank_b",
+   "parent_name": "Base",
+   "child_name": "Crank b",
+   "position": [
+    -0.02,
+    0.0,
+    0.0
+   ],
+   "axis": [
+    0.0,
+    1.0,
+    0.0
+   ],
+   "rpy": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "origin_mm": [
+    -20.0,
+    0.0,
+    0.0
+   ],
+   "lower": -0.6,
+   "upper": 0.6,
+   "effort": 3.0,
+   "headroom": null,
+   "tip": null
+  },
+  {
+   "name": "link",
+   "type": "revolute",
+   "parent": "crank_a",
+   "child": "short_link",
+   "parent_name": "Crank a",
+   "child_name": "Short",
+   "position": [
+    0.06,
+    0.0,
+    0.0
+   ],
+   "axis": [
+    0.0,
+    1.0,
+    0.0
+   ],
+   "rpy": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "origin_mm": [
+    39.99999999999999,
+    0.0,
+    0.0
+   ],
+   "lower": -2.0,
+   "upper": 2.0,
+   "effort": null,
+   "headroom": null,
+   "tip": null
+  },
+  {
+   "name": "knee",
+   "type": "revolute",
+   "parent": "crank_b",
+   "child": "shin",
+   "parent_name": "Crank b",
+   "child_name": "Shin",
+   "position": [
+    -0.06,
+    0.0,
+    0.0
+   ],
+   "axis": [
+    0.0,
+    1.0,
+    0.0
+   ],
+   "rpy": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "origin_mm": [
+    -39.99999999999999,
+    0.0,
+    0.0
+   ],
+   "lower": -2.0,
+   "upper": 2.0,
+   "effort": null,
+   "headroom": null,
+   "tip": null
+  },
+  {
+   "name": "tail",
+   "type": "revolute",
+   "parent": "base",
+   "child": "tail",
+   "parent_name": "Base",
+   "child_name": "Tail",
+   "position": [
+    -0.1,
+    0.0,
+    0.0
+   ],
+   "axis": [
+    0.0,
+    1.0,
+    0.0
+   ],
+   "rpy": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "origin_mm": [
+    -100.0,
+    0.0,
+    0.0
+   ],
+   "lower": -0.6,
+   "upper": 0.6,
+   "effort": 0.0001,
+   "headroom": {
+    "needed_nm": 0.04905000000000001,
+    "available_nm": 0.0001,
+    "ratio": 0.002038735983690112
+   },
+   "tip": null
+  }
+ ],
+ "links": [
+  {
+   "name": "base",
+   "position": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "rotation": [
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ],
+   "solids": [],
+   "com": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "mass_note": null
+  },
+  {
+   "name": "crank_a",
+   "position": [
+    0.02,
+    0.0,
+    0.0
+   ],
+   "rotation": [
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ],
+   "solids": [],
+   "com": [
+    0.04,
+    0.0,
+    0.0
+   ],
+   "mass_note": null
+  },
+  {
+   "name": "crank_b",
+   "position": [
+    -0.02,
+    0.0,
+    0.0
+   ],
+   "rotation": [
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ],
+   "solids": [],
+   "com": [
+    -0.04,
+    0.0,
+    0.0
+   ],
+   "mass_note": null
+  },
+  {
+   "name": "short_link",
+   "position": [
+    0.06,
+    0.0,
+    0.0
+   ],
+   "rotation": [
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ],
+   "solids": [],
+   "com": [
+    0.06,
+    0.0,
+    -0.02
+   ],
+   "mass_note": null
+  },
+  {
+   "name": "shin",
+   "position": [
+    -0.06,
+    0.0,
+    0.0
+   ],
+   "rotation": [
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ],
+   "solids": [],
+   "com": [
+    -0.03,
+    0.0,
+    -0.05
+   ],
+   "mass_note": null
+  },
+  {
+   "name": "tail",
+   "position": [
+    -0.1,
+    0.0,
+    0.0
+   ],
+   "rotation": [
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ],
+   "solids": [],
+   "com": [
+    -0.15000000000000002,
+    0.0,
+    0.0
+   ],
+   "mass_note": null
+  }
+ ],
+ "collision_pairs": [],
+ "params": [],
+ "support_polygon": null,
+ "forces": {
+  "gravity": {
+   "value": 9.81,
+   "unit": "m/s^2",
+   "kind": "declared",
+   "note": "standard gravity, the constant preflight scores |g| against"
+  },
+  "mass_total": {
+   "value": 1.5,
+   "unit": "kg",
+   "kind": "derived-by-compute_system_cg",
+   "quantity": "budgets/mass/cg",
+   "complete": true,
+   "limitation": null
+  },
+  "cg": {
+   "value": [
+    -0.008000000000000002,
+    0.0,
+    -0.004666666666666667
+   ],
+   "unit": "m",
+   "kind": "derived-by-merge_inertia",
+   "frame": "base",
+   "quantity": "budgets/mass/cg",
+   "complete": true,
+   "note": "all joints at zero; the real centre of mass moves as the joints move"
+  },
+  "inertia": {
+   "value": [
+    0.00025733333333333326,
+    0.003181333333333334,
+    0.0029240000000000004,
+    0.0,
+    2.6000000000000015e-05,
+    0.0
+   ],
+   "unit": "kg*m^2",
+   "kind": "derived-by-merge_inertia",
+   "frame": "base",
+   "quantity": "budgets/mass/cg",
+   "note": "all joints at zero; the real centre of mass moves as the joints move"
+  },
+  "masses": [
+   {
+    "value": 1.0,
+    "unit": "kg",
+    "kind": "declared",
+    "id": "model/links/base/mass",
+    "mass_kind": "estimated"
+   },
+   {
+    "value": 0.1,
+    "unit": "kg",
+    "kind": "declared",
+    "id": "model/links/crank_a/mass",
+    "mass_kind": "estimated"
+   },
+   {
+    "value": 0.1,
+    "unit": "kg",
+    "kind": "declared",
+    "id": "model/links/crank_b/mass",
+    "mass_kind": "estimated"
+   },
+   {
+    "value": 0.1,
+    "unit": "kg",
+    "kind": "declared",
+    "id": "model/links/short_link/mass",
+    "mass_kind": "estimated"
+   },
+   {
+    "value": 0.1,
+    "unit": "kg",
+    "kind": "declared",
+    "id": "model/links/shin/mass",
+    "mass_kind": "estimated"
+   },
+   {
+    "value": 0.1,
+    "unit": "kg",
+    "kind": "declared",
+    "id": "model/links/tail/mass",
+    "mass_kind": "estimated"
+   }
+  ],
+  "mounts": [],
+  "mount_shapes": [],
+  "not_scored": [
+   {
+    "value": null,
+    "unit": "",
+    "kind": "not_scored",
+    "not_scored_because": "no stress is computed: stage one solves reactions, not plates, shells or bolt preload, and a mount shape is a plate rather than a beam",
+    "id": "stress"
+   },
+   {
+    "value": null,
+    "unit": "",
+    "kind": "not_scored",
+    "not_scored_because": "no deflection is computed: it needs Young's modulus and a section, which the lockfile schema declares nowhere",
+    "id": "deflection"
+   },
+   {
+    "value": null,
+    "unit": "",
+    "kind": "not_scored",
+    "not_scored_because": "a stubby member (span/depth under about 10) is shear-dominated and would read stiffer than reality under the Euler-Bernoulli beam model",
+    "id": "shear_dominated_members"
+   },
+   {
+    "value": null,
+    "unit": "",
+    "kind": "not_scored",
+    "not_scored_because": "static loads only: no vibration, shock, fatigue or servo transient is scored",
+    "id": "dynamics"
+   }
+  ]
+ },
+ "materials": [
+  {
+   "name": "Aluminium 6061-T6",
+   "density_kg_m3": 2700.0,
+   "source": "https://www.aalco.co.uk/datasheets/Aluminium-Alloy-6061-T6-Extrusions_145.ashx (Aalco datasheet, Aluminium Alloy - Commercial Alloy - 6061 - T6 Extrusions (HTML page; no revision shown; distributor datasheet): \"Density 2.70 g/cm\u00b3\"), read 2026-11-13",
+   "source_label": "Aalco datasheet, Aluminium Alloy - Commercial Alloy - 6061 - T6 Extrusions",
+   "source_url": "https://www.aalco.co.uk/datasheets/Aluminium-Alloy-6061-T6-Extrusions_145.ashx",
+   "caveat": null
+  },
+  {
+   "name": "Mild steel S235JR",
+   "density_kg_m3": 7850.0,
+   "source": "https://ucpcdn.thyssenkrupp.com/_legacy/UCPthyssenkruppBAMXFrance/assets.files/product_pdf/carbon_flat_steel_/plates_and_slabs_carbon_steel/s235jr_1_0038_11_2016_engl.pdf (thyssenkrupp Material Data Sheet S235Jxx, hot rolled non-alloyed structural steel, MX/TIS_11.2016: \"Density at 20 \u00b0C kg/dm3 ... 7.85\"; at 20 \u00b0C), read 2026-11-13",
+   "source_label": "thyssenkrupp Material Data Sheet S235Jxx, hot rolled non-alloyed structural steel, MX/TIS_11.2016",
+   "source_url": "https://ucpcdn.thyssenkrupp.com/_legacy/UCPthyssenkruppBAMXFrance/assets.files/product_pdf/carbon_flat_steel_/plates_and_slabs_carbon_steel/s235jr_1_0038_11_2016_engl.pdf",
+   "caveat": null
+  },
+  {
+   "name": "Stainless steel 304 (1.4301)",
+   "density_kg_m3": 8000.0,
+   "source": "https://www.aalco.co.uk/datasheets/Stainless-Steel-14301-304-Sheet-and-Plate-Quarto-Plate--CPP-Plate_343.ashx (Aalco datasheet, Stainless Steel - Austenitic - 1.4301 (304) Sheet and Plate (HTML page; spec EN 10088-2:2005; distributor datasheet): \"Density 8.00 g/cm\u00b3\"), read 2026-11-13",
+   "source_label": "Aalco datasheet, Stainless Steel - Austenitic - 1.4301 (304) Sheet and Plate",
+   "source_url": "https://www.aalco.co.uk/datasheets/Stainless-Steel-14301-304-Sheet-and-Plate-Quarto-Plate--CPP-Plate_343.ashx",
+   "caveat": null
+  },
+  {
+   "name": "PLA (Polymaker PolyLite)",
+   "density_kg_m3": 1170.0,
+   "source": "https://cdn.shopify.com/s/files/1/0548/7299/7945/files/PolyLite_PLA_TDS_EN_V5.4.pdf (Polymaker PolyLite PLA Technical Data Sheet V5.4 (link from wiki.polymaker.com; polymaker.com lana-downloads path 404): \"Density ISO1183, GB/T1033 1.17 g/cm3 at 23\u00b0C\"; ISO1183, GB/T1033, at 23\u00b0C), read 2026-11-13; solid filament density; a printed part's density depends on infill",
+   "source_label": "Polymaker PolyLite PLA Technical Data Sheet V5.4",
+   "source_url": "https://cdn.shopify.com/s/files/1/0548/7299/7945/files/PolyLite_PLA_TDS_EN_V5.4.pdf",
+   "caveat": "Solid filament density; a printed part's density depends on infill."
+  },
+  {
+   "name": "PETG (Polymaker PolyLite)",
+   "density_kg_m3": 1250.0,
+   "source": "https://cdn.shopify.com/s/files/1/0789/2979/files/PolyLite_PETG_TDS_V5.2.pdf (Polymaker PolyLite PETG TDS V5.2 (filename; revision not read from text; polymaker.com V5.4 path 404): \"Density ISO1183, GB/T1033 1.25 g/cm3 at 23\u00b0C\"; ISO1183, GB/T1033, at 23\u00b0C), read 2026-11-13; solid filament density; a printed part's density depends on infill",
+   "source_label": "Polymaker PolyLite PETG TDS V5.2",
+   "source_url": "https://cdn.shopify.com/s/files/1/0789/2979/files/PolyLite_PETG_TDS_V5.2.pdf",
+   "caveat": "Solid filament density; a printed part's density depends on infill."
+  },
+  {
+   "name": "ABS (Polymaker PolyLite)",
+   "density_kg_m3": 1040.0,
+   "source": "https://polymaker.com/wp-content/uploads/lana-downloads/TDS_Polymaker_PolyLite-ABS_V5.6_2025-12-30_EN.pdf (Polymaker PolyLite ABS Technical Data Sheet V5.6 (date 2025-12-30 from filename). Older V5.2/V5.4 printed 1.12 per search snippet, not fetched: \"Density ISO1183, GB/T1033 1.04 g/cm3 at 23\u00b0C\"; ISO1183, GB/T1033, at 23\u00b0C), read 2026-11-13; solid filament density; a printed part's density depends on infill",
+   "source_label": "Polymaker PolyLite ABS Technical Data Sheet V5.6",
+   "source_url": "https://polymaker.com/wp-content/uploads/lana-downloads/TDS_Polymaker_PolyLite-ABS_V5.6_2025-12-30_EN.pdf",
+   "caveat": "Solid filament density; a printed part's density depends on infill."
+  },
+  {
+   "name": "Carbon fibre sheet 1 mm (Easy Composites CFS-RI)",
+   "density_kg_m3": 1330.0,
+   "source": "https://media.easycomposites.co.uk/datasheets/EC-TDS-High-Strength-Carbon-Sheet.pdf (Easy Composites TDS, High Strength Carbon Fibre Sheet CFS-RI, Version 2.3, Revised 01/05/2026: \"Density g/cm\u00b3 1.33 1.41 1.47 1.47\"; 1.0 mm column), read 2026-11-13",
+   "source_label": "Easy Composites TDS, High Strength Carbon Fibre Sheet CFS-RI, Version 2.3, Revised 01/05/2026",
+   "source_url": "https://media.easycomposites.co.uk/datasheets/EC-TDS-High-Strength-Carbon-Sheet.pdf",
+   "caveat": null
+  }
+ ],
+ "material_compare": [
+  {
+   "link": "base",
+   "rows": [],
+   "note": "Link 'base' has a declared or weighed mass, so there is no volume to scale."
+  },
+  {
+   "link": "crank_a",
+   "rows": [],
+   "note": "Link 'crank_a' has a declared or weighed mass, so there is no volume to scale."
+  },
+  {
+   "link": "crank_b",
+   "rows": [],
+   "note": "Link 'crank_b' has a declared or weighed mass, so there is no volume to scale."
+  },
+  {
+   "link": "short_link",
+   "rows": [],
+   "note": "Link 'short_link' has a declared or weighed mass, so there is no volume to scale."
+  },
+  {
+   "link": "shin",
+   "rows": [],
+   "note": "Link 'shin' has a declared or weighed mass, so there is no volume to scale."
+  },
+  {
+   "link": "tail",
+   "rows": [],
+   "note": "Link 'tail' has a declared or weighed mass, so there is no volume to scale."
+  }
+ ],
+ "graph": {
+  "off": {
+   "nodes": [],
+   "edges": [],
+   "label": "off",
+   "caption": "Drag to orbit, scroll to zoom"
+  },
+  "mechanical": {
+   "nodes": [
+    {
+     "id": "base",
+     "label": "base",
+     "sub": "1.000 kg",
+     "kind": "link",
+     "value": 1.0
+    },
+    {
+     "id": "crank_a",
+     "label": "crank_a",
+     "sub": "0.100 kg",
+     "kind": "link",
+     "value": 0.1
+    },
+    {
+     "id": "crank_b",
+     "label": "crank_b",
+     "sub": "0.100 kg",
+     "kind": "link",
+     "value": 0.1
+    },
+    {
+     "id": "short_link",
+     "label": "short_link",
+     "sub": "0.100 kg",
+     "kind": "link",
+     "value": 0.1
+    },
+    {
+     "id": "shin",
+     "label": "shin",
+     "sub": "0.100 kg",
+     "kind": "link",
+     "value": 0.1
+    },
+    {
+     "id": "tail",
+     "label": "tail",
+     "sub": "0.100 kg",
+     "kind": "link",
+     "value": 0.1
+    }
+   ],
+   "edges": [
+    {
+     "from": "base",
+     "to": "crank_a",
+     "label": "a"
+    },
+    {
+     "from": "base",
+     "to": "crank_b",
+     "label": "b"
+    },
+    {
+     "from": "crank_a",
+     "to": "short_link",
+     "label": "link"
+    },
+    {
+     "from": "crank_b",
+     "to": "shin",
+     "label": "knee"
+    },
+    {
+     "from": "short_link",
+     "to": "shin",
+     "label": "closure"
+    },
+    {
+     "from": "base",
+     "to": "tail",
+     "label": "tail"
+    }
+   ],
+   "label": "Mechanical",
+   "caption": "What's bolted to what, and how heavy it is"
+  },
+  "power": {
+   "nodes": [],
+   "edges": [],
+   "label": "Power",
+   "caption": "What feeds what, and how many watts down each wire"
+  },
+  "data": {
+   "nodes": [],
+   "edges": [],
+   "label": "Data",
+   "caption": "Which computer talks to which part, over which cable"
+  },
+  "health": {
+   "nodes": [],
+   "edges": [],
+   "label": "Health",
+   "caption": "Which parts the health ledger logs healthy, degrading, or stale"
+  }
+ },
+ "robot_graph": {
+  "nodes": [
+   {
+    "id": "link:base",
+    "kind": "link",
+    "label": "Base"
+   },
+   {
+    "id": "link:crank_a",
+    "kind": "link",
+    "label": "Crank a"
+   },
+   {
+    "id": "link:crank_b",
+    "kind": "link",
+    "label": "Crank b"
+   },
+   {
+    "id": "link:short_link",
+    "kind": "link",
+    "label": "Short"
+   },
+   {
+    "id": "link:shin",
+    "kind": "link",
+    "label": "Shin"
+   },
+   {
+    "id": "link:tail",
+    "kind": "link",
+    "label": "Tail (tail)"
+   },
+   {
+    "id": "joint:a",
+    "kind": "joint",
+    "label": "A"
+   },
+   {
+    "id": "joint:b",
+    "kind": "joint",
+    "label": "B"
+   },
+   {
+    "id": "joint:link",
+    "kind": "joint",
+    "label": "Link"
+   },
+   {
+    "id": "joint:knee",
+    "kind": "joint",
+    "label": "Knee"
+   },
+   {
+    "id": "joint:closure",
+    "kind": "joint",
+    "label": "Closure"
+   },
+   {
+    "id": "joint:tail",
+    "kind": "joint",
+    "label": "Tail (tail)"
+   }
+  ],
+  "edges": [
+   {
+    "from": "link:base",
+    "to": "joint:a",
+    "kind": "structure"
+   },
+   {
+    "from": "joint:a",
+    "to": "link:crank_a",
+    "kind": "structure"
+   },
+   {
+    "from": "link:base",
+    "to": "joint:b",
+    "kind": "structure"
+   },
+   {
+    "from": "joint:b",
+    "to": "link:crank_b",
+    "kind": "structure"
+   },
+   {
+    "from": "link:crank_a",
+    "to": "joint:link",
+    "kind": "structure"
+   },
+   {
+    "from": "joint:link",
+    "to": "link:short_link",
+    "kind": "structure"
+   },
+   {
+    "from": "link:crank_b",
+    "to": "joint:knee",
+    "kind": "structure"
+   },
+   {
+    "from": "joint:knee",
+    "to": "link:shin",
+    "kind": "structure"
+   },
+   {
+    "from": "link:short_link",
+    "to": "joint:closure",
+    "kind": "structure"
+   },
+   {
+    "from": "joint:closure",
+    "to": "link:shin",
+    "kind": "structure"
+   },
+   {
+    "from": "link:base",
+    "to": "joint:tail",
+    "kind": "structure"
+   },
+   {
+    "from": "joint:tail",
+    "to": "link:tail",
+    "kind": "structure"
+   }
+  ]
+ },
+ "budgets": [],
+ "power_stages": [],
+ "power_columns": [],
+ "power_stress": [],
+ "power_pack": null,
+ "wiring_devices": [],
+ "wiring_wires": [],
+ "wiring_pins": [],
+ "wiring_findings": [],
+ "controls_motors": [],
+ "controls_joints": [],
+ "setup": [
+  {
+   "title": "No power rails declared",
+   "why": "Until rails exist I can't tell you whether your parts overload them: the check that finds most real build defects.",
+   "snippet": "topology:\n  rails:\n    - id: rail.5v\n      voltage: {value: 5.0, unit: V}\n      capacity: {value: 15.6, unit: W}\n      upstream: battery\n      efficiency: 0.9"
+  },
+  {
+   "title": "No cables declared",
+   "why": "Without buses I can't check bandwidth or spot two devices claiming the same address.",
+   "snippet": "topology:\n  buses:\n    - id: bus.can.main\n      kind: can\n      host: flight-controller\n      bitrate: 1000000"
+  },
+  {
+   "title": "No parts declared",
+   "why": "The lockfile knows the frame but not what's bolted to it, so almost nothing can be checked yet.",
+   "snippet": "devices:\n  - id: dev.camera.mine\n    power: {rail: rail.5v, draw: {value: 5.0, unit: W}}"
+  },
+  {
+   "title": "No limits set",
+   "why": "Budgets are the lines you don't want to cross: rail power, total weight, runtime. Without them there's nothing to fail against.",
+   "snippet": "budgets:\n  - id: bud.power.5v\n    kind: rail_power\n    rail: rail.5v\n    limit: {value: 15.6, unit: W}"
+  }
+ ],
+ "scene": null,
+ "modes": [
+  "design",
+  "declare",
+  "check",
+  "plan",
+  "reference"
+ ],
+ "mode_labels": {
+  "design": "Design",
+  "declare": "Declare",
+  "check": "Check",
+  "plan": "Plan",
+  "reference": "Reference"
+ },
+ "command_modes": {
+  "add": "design",
+  "delete": "design",
+  "rename": "design",
+  "gearbox": "design",
+  "from-parts": "design",
+  "scene": "design",
+  "place": "design",
+  "mount-shape": "design",
+  "swap": "design",
+  "move": "design",
+  "rotate": "design",
+  "reparent": "design",
+  "declare": "declare",
+  "apply": "declare",
+  "review": "declare",
+  "undo": "design",
+  "redo": "design",
+  "accept": "declare",
+  "check": "check",
+  "what-if": "check",
+  "check-sim": "check",
+  "hw": "check",
+  "record-servos": "reference",
+  "plan": "plan",
+  "mcp": "plan",
+  "scan": "reference",
+  "start": "reference",
+  "init": "reference",
+  "upgrade": "reference",
+  "report": "reference",
+  "describe": "reference",
+  "materials": "reference",
+  "catalog": "reference",
+  "agent-setup": "reference",
+  "hook-check": "reference",
+  "help": "reference",
+  "serve": "reference",
+  "bench": "reference",
+  "export": "reference",
+  "import": "reference",
+  "diff": "reference",
+  "log": "reference",
+  "blame": "reference",
+  "api-schema": "reference",
+  "api-types": "reference",
+  "api-args-schema": "reference"
+ },
+ "faces": {
+  "design": {
+   "title": "What's declared",
+   "parts": [],
+   "cli": "lockwire add device --model <model-id> --rail <rail-id> <contract>"
+  },
+  "declare": {
+   "title": "Declare a fact",
+   "lines": [
+    "lockwire declare lockwire.yaml devices.dev.<id>.physical.mass 0.5 --source \"datasheet\" --witness \"you\"",
+    "lockwire apply changes.yaml",
+    "lockwire add device --model <model-id> --rail <rail-id> lockwire.yaml",
+    "lockwire review lockwire.yaml devices.dev.<id>.physical.mass --approve --witness \"your name\""
+   ]
+  },
+  "plan": {
+   "title": "Check a plan before it runs",
+   "cli": "lockwire plan lockwire.yaml plan.yaml",
+   "outcomes": null
+  },
+  "reference": {
+   "title": "Reference",
+   "devices": [],
+   "drawers": [
+    {
+     "title": "Reference sheets",
+     "content": "# Fivebar\n\n- schema_version: 0.8\n\n## Joints\n\n| name | type | parent | child |\n| --- | --- | --- | --- |\n| A | Rotates | Base | Crank a |\n| B | Rotates | Base | Crank b |\n| Link | Rotates | Crank a | Short |\n| Knee | Rotates | Crank b | Shin |\n| Closure | Rotates | Short | Shin |\n| Tail | Rotates | Base | Tail |\n\n## Forces\n\n- Total mass: 1.5 kg\n- Centre of gravity: (-0.008, 0, -0.00467) m\n- Gravity: 9.81 m/s\u00b2\n",
+     "provenance": "generated from the lockfile",
+     "cli_line": "lockwire describe lockwire.yaml"
+    },
+    {
+     "title": "Engineer report",
+     "content": "A kept, versioned, print-ready document: an identity line and provenance on every page: what a student hands a supervisor.\n\n## Forces\n\n- total mass: 1.5 kg (kind: derived-by-compute_system_cg)\n- centre of gravity: (-0.008, 0.000, -0.005) m (kind: derived-by-merge_inertia)\n- gravity: 9.81 m/s^2 (kind: declared)\n- mass model/links/base/mass: 1 kg (kind: declared)\n- mass model/links/crank_a/mass: 0.1 kg (kind: declared)\n- mass model/links/crank_b/mass: 0.1 kg (kind: declared)\n- mass model/links/short_link/mass: 0.1 kg (kind: declared)\n- mass model/links/shin/mass: 0.1 kg (kind: declared)\n- mass model/links/tail/mass: 0.1 kg (kind: declared)\n- stress: NOT SCORED: no stress is computed: stage one solves reactions, not plates, shells or bolt preload, and a mount shape is a plate rather than a beam\n- deflection: NOT SCORED: no deflection is computed: it needs Young's modulus and a section, which the lockfile schema declares nowhere\n- shear_dominated_members: NOT SCORED: a stubby member (span/depth under about 10) is shear-dominated and would read stiffer than reality under the Euler-Bernoulli beam model\n- dynamics: NOT SCORED: static loads only: no vibration, shock, fatigue or servo transient is scored\n\n0 device(s): 0 measure, 0 adjust, 0 component-only.\n",
+     "provenance": "generated from the lockfile, deterministic",
+     "cli_line": "lockwire report lockwire.yaml -o report.html --no-open"
+    },
+    {
+     "title": "Hardware scan",
+     "content": "Enumerates this machine's own hardware into a draft, never authoritative, always reviewed before it is locked.",
+     "provenance": "from this machine, unreviewed",
+     "cli_line": "lockwire scan --robot <robot-name>"
+    }
+   ],
+   "power_tree": null
+  }
+ },
+ "cli_line": "lockwire check lockwire.yaml",
+ "document_identity": "lockwire.yaml \u00b7 hash e2b3bddf3e7d \u00b7 lockwire 0.1.0 \u00b7 generated 2026-01-01T00:00:00Z",
+ "requirements": [],
+ "constraints": [
+  {
+   "id": "joint-torque.a",
+   "label": "Joint torque",
+   "domain": "mechanical",
+   "used": 0.0001,
+   "limit": null,
+   "unit": "N*m",
+   "margin_pct": null,
+   "status": "unset",
+   "used_kind": "declared",
+   "limit_kind": null,
+   "parts": [],
+   "components": [
+    "a",
+    "crank_a"
+   ]
+  },
+  {
+   "id": "joint-speed.a",
+   "label": "Joint speed",
+   "domain": "mechanical",
+   "used": null,
+   "limit": 8.0,
+   "unit": "rad/s",
+   "margin_pct": null,
+   "status": "unset",
+   "used_kind": null,
+   "limit_kind": "declared",
+   "parts": [],
+   "components": [
+    "a",
+    "crank_a"
+   ]
+  },
+  {
+   "id": "joint-travel.a",
+   "label": "Joint travel",
+   "domain": "mechanical",
+   "used": null,
+   "limit": 1.2,
+   "unit": "rad",
+   "margin_pct": null,
+   "status": "unset",
+   "used_kind": null,
+   "limit_kind": "derived",
+   "parts": [],
+   "components": [
+    "a",
+    "crank_a"
+   ]
+  },
+  {
+   "id": "joint-torque.b",
+   "label": "Joint torque",
+   "domain": "mechanical",
+   "used": 3.0,
+   "limit": null,
+   "unit": "N*m",
+   "margin_pct": null,
+   "status": "unset",
+   "used_kind": "declared",
+   "limit_kind": null,
+   "parts": [],
+   "components": [
+    "b",
+    "crank_b"
+   ]
+  },
+  {
+   "id": "joint-speed.b",
+   "label": "Joint speed",
+   "domain": "mechanical",
+   "used": null,
+   "limit": 8.0,
+   "unit": "rad/s",
+   "margin_pct": null,
+   "status": "unset",
+   "used_kind": null,
+   "limit_kind": "declared",
+   "parts": [],
+   "components": [
+    "b",
+    "crank_b"
+   ]
+  },
+  {
+   "id": "joint-travel.b",
+   "label": "Joint travel",
+   "domain": "mechanical",
+   "used": null,
+   "limit": 1.2,
+   "unit": "rad",
+   "margin_pct": null,
+   "status": "unset",
+   "used_kind": null,
+   "limit_kind": "derived",
+   "parts": [],
+   "components": [
+    "b",
+    "crank_b"
+   ]
+  },
+  {
+   "id": "joint-speed.link",
+   "label": "Joint speed",
+   "domain": "mechanical",
+   "used": null,
+   "limit": 20.0,
+   "unit": "rad/s",
+   "margin_pct": null,
+   "status": "unset",
+   "used_kind": null,
+   "limit_kind": "declared",
+   "parts": [],
+   "components": [
+    "link",
+    "short_link"
+   ]
+  },
+  {
+   "id": "joint-travel.link",
+   "label": "Joint travel",
+   "domain": "mechanical",
+   "used": null,
+   "limit": 4.0,
+   "unit": "rad",
+   "margin_pct": null,
+   "status": "unset",
+   "used_kind": null,
+   "limit_kind": "derived",
+   "parts": [],
+   "components": [
+    "link",
+    "short_link"
+   ]
+  },
+  {
+   "id": "joint-speed.knee",
+   "label": "Joint speed",
+   "domain": "mechanical",
+   "used": null,
+   "limit": 20.0,
+   "unit": "rad/s",
+   "margin_pct": null,
+   "status": "unset",
+   "used_kind": null,
+   "limit_kind": "declared",
+   "parts": [],
+   "components": [
+    "knee",
+    "shin"
+   ]
+  },
+  {
+   "id": "joint-travel.knee",
+   "label": "Joint travel",
+   "domain": "mechanical",
+   "used": null,
+   "limit": 4.0,
+   "unit": "rad",
+   "margin_pct": null,
+   "status": "unset",
+   "used_kind": null,
+   "limit_kind": "derived",
+   "parts": [],
+   "components": [
+    "knee",
+    "shin"
+   ]
+  },
+  {
+   "id": "joint-speed.closure",
+   "label": "Joint speed",
+   "domain": "mechanical",
+   "used": null,
+   "limit": 20.0,
+   "unit": "rad/s",
+   "margin_pct": null,
+   "status": "unset",
+   "used_kind": null,
+   "limit_kind": "declared",
+   "parts": [],
+   "components": [
+    "closure",
+    "shin"
+   ]
+  },
+  {
+   "id": "joint-travel.closure",
+   "label": "Joint travel",
+   "domain": "mechanical",
+   "used": null,
+   "limit": 4.0,
+   "unit": "rad",
+   "margin_pct": null,
+   "status": "unset",
+   "used_kind": null,
+   "limit_kind": "derived",
+   "parts": [],
+   "components": [
+    "closure",
+    "shin"
+   ]
+  },
+  {
+   "id": "joint-torque.tail",
+   "label": "Joint torque",
+   "domain": "mechanical",
+   "used": 0.0001,
+   "limit": null,
+   "unit": "N*m",
+   "margin_pct": null,
+   "status": "unset",
+   "used_kind": "declared",
+   "limit_kind": null,
+   "parts": [],
+   "components": [
+    "tail"
+   ]
+  },
+  {
+   "id": "joint-speed.tail",
+   "label": "Joint speed",
+   "domain": "mechanical",
+   "used": null,
+   "limit": 8.0,
+   "unit": "rad/s",
+   "margin_pct": null,
+   "status": "unset",
+   "used_kind": null,
+   "limit_kind": "declared",
+   "parts": [],
+   "components": [
+    "tail"
+   ]
+  },
+  {
+   "id": "joint-travel.tail",
+   "label": "Joint travel",
+   "domain": "mechanical",
+   "used": null,
+   "limit": 1.2,
+   "unit": "rad",
+   "margin_pct": null,
+   "status": "unset",
+   "used_kind": null,
+   "limit_kind": "derived",
+   "parts": [],
+   "components": [
+    "tail"
+   ]
+  }
+ ],
+ "revision": "e2b3bddf3e7dadc271f085a2632f7ea6c525ab24e8c708616d8f3d4abf6a1db7"
+}

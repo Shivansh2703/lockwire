@@ -65,3 +65,17 @@ def test_cli_prints_a_row_per_material_and_writes_nothing(tmp_path, monkeypatch)
     assert result.exit_code == 0 and f"{STEEL}: link 1.413 kg" in result.output
     assert path.read_bytes() == before
     assert runner.invoke(app, ["materials", "compare", str(path), "--link", "nope"]).exit_code == 2
+
+
+def test_total_counts_mounted_devices_with_mass():
+    """The robot total adds each device with a mass on a link, like the forces block: arm-power's three servos are 0.179 kg."""
+    from pathlib import Path
+
+    import lockwire
+
+    c = load_contract(Path(lockwire.__file__).parent / "examples" / "arm-power" / "contract.yaml")
+    row = compare_materials(c, "base")["rows"][0]
+    for d in c.devices:
+        d.physical.mass = None
+    bare = compare_materials(c, "base")["rows"][0]
+    assert row["total_mass_kg"] - bare["total_mass_kg"] == pytest.approx(0.179)

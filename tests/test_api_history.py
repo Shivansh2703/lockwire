@@ -13,6 +13,7 @@ from lockwire import gitref
 from lockwire.api_payload import BlamePayload
 from lockwire import blame as blame_history
 from lockwire.blame import rows
+from lockwire.checks import ModelFileRefusal
 from lockwire.cli import app
 
 from typer.testing import CliRunner
@@ -62,6 +63,7 @@ def _repo(tmp_path: Path) -> Path:
     _git(repo, "config", "user.name", "test")
     source = (FIXTURES / "contract_clean.yaml").read_text(encoding="utf-8")
     assert ORIGINAL in source
+    source = source.replace("  source: testbot.urdf\n", "  source: lockfile\n", 1)  # no model file to read
     for capacity in ("1", "8"):
         (repo / "lockwire.yaml").write_text(
             source.replace(ORIGINAL, WITH_PROVENANCE % capacity), encoding="utf-8"
@@ -342,3 +344,127 @@ def test_blame_table_says_paths_in_words_and_one_plain_line_outside_git(tmp_path
     assert not [ln for ln in lines if ln.startswith("device_models/") or "unattributed" in ln]
     assert blame_history.shown_path("device_models/mdl.gnss.here3-plus") == "device model mdl.gnss.here3-plus"
     assert blame_history.shown_path("accepted/devices/dev.imu/envelopes/0") == "accepted device dev.imu: envelopes/0"
+
+
+def _two_locks(tmp_path: Path, old_model: str, new_model: str) -> Path:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q")
+    _git(repo, "config", "user.email", "test@example.com")
+    _git(repo, "config", "user.name", "test")
+    source = (FIXTURES / "contract_clean.yaml").read_text(encoding="utf-8")
+    for message, model in (("old", old_model), ("new", new_model)):
+        text = source.replace("testbot.urdf", model) + f"# {message}\n"
+        (repo / "lockwire.yaml").write_text(text, encoding="utf-8")
+        _git(repo, "add", "lockwire.yaml")
+        _git(repo, "commit", "-qm", message)
+    return repo
+
+
+def test_log_skips_an_old_entry_whose_model_file_cannot_be_read(tmp_path, monkeypatch):
+    gone = str(tmp_path / "gone" / "old.urdf")
+    repo = _two_locks(tmp_path, gone, "lockfile")  # the newest lock has no model file to read
+    monkeypatch.chdir(repo)
+
+    result = runner.invoke(app, ["log"])
+
+    assert result.exit_code == 0, result.output
+    lines = result.output.splitlines()
+    assert "new" in lines[0] and "GO" in lines[0]
+    old_sha = _git(repo, "rev-parse", "--short=7", "HEAD^")
+    assert f"{old_sha}: its model file could not be read, so it was skipped" in lines[1]
+    rows = json.loads(runner.invoke(app, ["log", "--json"]).output)
+    assert (rows[1]["message"], rows[1]["verdict"], rows[1]["fact_diff"]) == ("old", "REFUSED", None)
+    assert set(rows[1]) == {"sha", "author", "date", "message", "verdict", "fact_diff"}
+
+
+def test_log_still_refuses_when_the_newest_lock_has_no_readable_model(tmp_path, monkeypatch):
+    gone = str(tmp_path / "gone" / "x.urdf")
+    repo = _two_locks(tmp_path, gone, gone)
+    monkeypatch.chdir(repo)
+
+    result = runner.invoke(app, ["log"])
+
+    assert result.exit_code == 2
+    assert "is missing" in result.output
+
+
+@pytest.mark.parametrize(
+    "model, make, why",
+    [("gone/x.urdf", None, "is missing"), ("adir.urdf", lambda repo: (repo / "adir.urdf").mkdir(), "is a folder")],
+    ids=["relative-missing", "folder"],
+)
+def test_log_refuses_when_the_newest_lock_names_a_relative_missing_model_or_a_folder(
+    tmp_path, monkeypatch, model, make, why
+):
+    repo = _two_locks(tmp_path, model, model)
+    make and make(repo)
+    monkeypatch.chdir(repo)
+
+    for args in (["log"], ["log", "--json"]):
+        result = runner.invoke(app, args)
+        assert result.exit_code == 2 and why in result.output, result.output
+    with pytest.raises(ModelFileRefusal):
+        api.log(repo / "lockwire.yaml")
+
+
+def _old_entry_log(tmp_path, monkeypatch, old_model, make=None):
+    repo = _two_locks(tmp_path, old_model, "lockfile")  # the newest lock has no model file to read
+    if make:
+        make(repo)
+    monkeypatch.chdir(repo)
+    skipped: list[str] = []
+    return repo, api.log(repo / "lockwire.yaml", skipped=skipped), skipped
+
+
+@pytest.mark.parametrize(
+    "old_model, make",
+    [("gone/old.urdf", None), ("adir.urdf", lambda repo: (repo / "adir.urdf").mkdir())],
+    ids=["relative-missing", "folder"],
+)
+def test_log_skips_an_old_entry_whose_relative_model_is_missing_or_a_folder(
+    tmp_path, monkeypatch, old_model, make
+):
+    repo, rows, skipped = _old_entry_log(tmp_path, monkeypatch, old_model, make)
+
+    assert rows[1]["verdict"] == "REFUSED"
+    assert skipped == [rows[1]["sha"]] == [_git(repo, "rev-parse", "HEAD^")]
+    assert rows[0]["verdict"] == "GO"
+
+
+@pytest.mark.parametrize("model_kept", [True, False], ids=["model-in-old-folder", "model-gone"])
+def test_log_anchors_an_old_entrys_relative_model_on_the_folder_the_lock_lived_in(
+    tmp_path, monkeypatch, model_kept
+):
+    repo = tmp_path / "repo"
+    (repo / "a").mkdir(parents=True)
+    _git(repo, "init", "-q")
+    _git(repo, "config", "user.email", "test@example.com")
+    _git(repo, "config", "user.name", "test")
+    source = (FIXTURES / "contract_clean.yaml").read_text(encoding="utf-8")
+    (repo / "a" / "lockwire.yaml").write_text(source.replace("testbot.urdf", "m.urdf"), encoding="utf-8")
+    _git(repo, "add", "."), _git(repo, "commit", "-qm", "old")
+    (repo / "b").mkdir()
+    _git(repo, "mv", "a/lockwire.yaml", "b/lockwire.yaml")
+    (repo / "b" / "lockwire.yaml").write_text(source.replace("testbot.urdf", "lockfile"), encoding="utf-8")
+    _git(repo, "add", "."), _git(repo, "commit", "-qm", "moved")
+    if model_kept:
+        (repo / "a" / "m.urdf").write_text("<robot/>")
+    monkeypatch.chdir(repo / "b")
+    skipped: list[str] = []
+
+    rows = api.log(repo / "b" / "lockwire.yaml", skipped=skipped)
+
+    assert [r["message"] for r in rows] == ["moved", "old"]
+    if model_kept:
+        assert rows[1]["verdict"] != "REFUSED" and skipped == []
+    else:
+        assert rows[1]["verdict"] == "REFUSED" and skipped == [rows[1]["sha"]]
+
+
+def test_log_gives_an_old_entry_with_an_existing_relative_model_its_verdict(tmp_path, monkeypatch):
+    _, rows, skipped = _old_entry_log(
+        tmp_path, monkeypatch, "here.urdf", lambda repo: (repo / "here.urdf").write_text("<robot/>")
+    )
+
+    assert rows[1]["verdict"] != "REFUSED" and skipped == []

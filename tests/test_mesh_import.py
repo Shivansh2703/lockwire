@@ -134,13 +134,13 @@ def test_a_mesh_link_gets_no_derived_mass_and_says_how_to_declare_one(tmp_path):
 def test_mesh_scale_moves_a_06_file_to_07_and_says_so(tmp_path):
     old = 'schema_version: "0.6"\nrobot:\n  name: r\n'
     lock, result = _add(tmp_path, "b.stl", _binary(), "mm", head=old)
-    assert lock.read_text().startswith('schema_version: "0.7"\n')
+    assert lock.read_text().startswith('schema_version: "0.8"\n')  # the write moves it on to 0.8
     assert "format moved to 0.7: this file now records a mesh scale" in result.lines
 
 
 def test_a_06_file_that_uses_a_mesh_scale_is_refused_by_the_schema(tmp_path):
     lock, _ = _add(tmp_path, "b.stl", _binary(), "mm")
-    lock.write_text(lock.read_text().replace('"0.7"', '"0.6"', 1))
+    lock.write_text(lock.read_text().replace('"0.8"', '"0.6"', 1).removesuffix("lockfile_end: complete\n"))
     with pytest.raises(ValueError, match="a mesh scale needs lockfile format 0.7"):
         load_contract(lock)
 

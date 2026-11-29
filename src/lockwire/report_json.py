@@ -2,7 +2,7 @@
 
 `lockwire preflight --json <path>` writes one JSON file describing the same run
 the terminal just rendered. It exists because an out-of-process consumer - the
-`lockwire_ros` gate node is the first - must read a verdict as *data*, and the
+ROS 2 gate node is the first - must read a verdict as *data*, and the
 alternative is scraping rich-rendered prose. A gate whose consumer parses
 colour codes is a gate that breaks silently the first time a message is reworded.
 
@@ -33,6 +33,7 @@ from lockwire.catalog import Robot
 from lockwire.report import (
     Finding,
     RecordReport,
+    gated_verdict_word,
     limit_raised_mark,
     not_compared,
     verdict,
@@ -93,14 +94,19 @@ def preflight_document(
     contract: Contract,
     findings: list[Finding],
     recording: str,
+    exit_code: int | None = None,
 ) -> dict[str, Any]:
     """Build the JSON-ready document for one preflight run.
+
+    ``exit_code`` is the code the process exits with when a gate option (``--strict``,
+    ``--max-not-scored``) is in use; the document then says that decision.
 
     ``findings`` is whatever ``run_preflight`` returned; when that is a
     ``PreflightReport`` the per-stage scored counts ride along, and when it is a
     plain list they are simply absent rather than invented.
     """
     decision = verdict(findings)
+    code = decision.exit_code if exit_code is None else exit_code
     scored_by_stage = getattr(findings, "scored_by_stage", None)
     document = envelope(
         ARTIFACT_TYPE,
@@ -109,12 +115,14 @@ def preflight_document(
             "source": recording,
             # Hyphenated: byte-identical to the terminal's spelling, not
             # the raw underscored VerdictCode.
-            "verdict": verdict_word(decision.code),
-            "exit_code": decision.exit_code,
+            "verdict": gated_verdict_word(decision, code),
+            "exit_code": code,
             "counts": {
                 "violation": decision.violations,
                 "warning": decision.warnings,
                 "not_scored": decision.not_scored,
+                # advice is listed but never counted above: named, as check's counts name it
+                "advice": sum(finding.advice_unsourced for finding in findings),
             },
             "scored": decision.scored,
             "not_compared": not_compared(findings),
@@ -141,6 +149,10 @@ def preflight_document(
         document["scored_by_stage"] = {
             str(stage): n for stage, n in sorted(scored_by_stage.items())
         }
+    # Sections a plugin added; empty ones are left out so a run without them keeps its document.
+    for key, rows in sorted(getattr(findings, "extra_sections", {}).items()):
+        if rows:
+            document[key] = rows
     return document
 
 
@@ -169,9 +181,10 @@ def write_preflight_json(
     findings: list[Finding],
     recording: str,
     out: Path,
+    exit_code: int | None = None,
 ) -> None:
     """Write one preflight run as JSON, replacing ``out``, re-running nothing."""
-    document = preflight_document(contract, findings, recording)
+    document = preflight_document(contract, findings, recording, exit_code)
     # sort_keys is off on purpose: the top-level order above reads verdict-first,
     # which is what a human debugging a node's input wants to see.
     out.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")

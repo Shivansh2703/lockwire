@@ -11,6 +11,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from conftest import lockfile_only
 from typer.testing import CliRunner
 
 from lockwire import api
@@ -404,19 +405,19 @@ def test_power_tree_discloses_the_converter_ceiling_as_a_legend():
     tree = "\n".join(render_power_tree(contract))
     assert any(rail.upstream is not None for rail in contract.topology.rails)
     assert (
-        "converters are drawn where the contract declares an upstream and an efficiency below 1; "
+        "converters are drawn where the lockfile declares an upstream and an efficiency below 1; "
         "a converter declared any other way is not shown"
     ) in tree
 
 
-def test_describe_prints_the_same_force_numbers_the_payload_carries():
+def test_describe_prints_the_same_force_numbers_the_payload_carries(tmp_path):
     """The reference file and the check document must not disagree.
 
     Anchored outside both: the two-mass fixture's CG is the hand-computed
     ``(2*0.0 + 6*1.0) / 8 = 0.75 m`` literal, so the two faces agreeing on a
     wrong number would still fail here.
     """
-    contract_path = FIXTURES / "twomass" / "lockwire.yaml"
+    contract_path = lockfile_only(FIXTURES / "twomass" / "lockwire.yaml", tmp_path)
     rendered = describe_system(load_contract(contract_path))
     forces = api.check(contract_path)["forces"]
 
@@ -617,3 +618,29 @@ def test_describe_headings_power_tree_and_wires_name_each_id():
     assert "- family: Smart servo (fam.servo.smart)" in out and "# dev.servo.shoulder\n" in out  # no made-up names
     assert "- load dev.jetson: 11.25 W" in out and "Jetson (dev.jetson)" not in out
     assert "| w.pack | 22 | in free air | rail.battery |" in out and "free_air" not in out
+
+
+def test_describe_name_heads_the_part_and_its_model_line_with_the_recorded_name(tmp_path):
+    from conftest import lock_with_picked_part, without_names
+
+    path, device = lock_with_picked_part(tmp_path)
+    named = load_contract(path)
+    sheet = describe_device(named, named.device(device), human=True)
+    assert sheet.splitlines()[0] == "# Raspberry Pi 5" and "- model: Raspberry Pi 5" in sheet.splitlines()
+    plain = without_names(load_contract(path))
+    old = describe_device(plain, plain.device(device), human=True)
+    assert old.splitlines()[0] != "# Raspberry Pi 5" and "Raspberry Pi 5" not in "\n".join(old.splitlines()[:2])
+    # the engineer face keeps ids, named lock or not
+    assert describe_device(named, named.device(device)) == describe_device(plain, plain.device(device))
+    assert "Raspberry Pi 5 · " in describe_system(named, human=True)  # the power tree row
+
+
+def test_describe_name_two_devices_on_one_named_model_stay_apart(tmp_path):
+    from conftest import lock_with_picked_part
+
+    path, device = lock_with_picked_part(tmp_path, second_device=True)
+    contract = load_contract(path)
+    first, spare = (describe_device(contract, contract.device(d), human=True) for d in (device, "dev.pi-spare"))
+    assert first.splitlines()[0] != spare.splitlines()[0]  # told apart by their own names
+    assert "Raspberry Pi 5" not in first.splitlines()[0] + spare.splitlines()[0]
+    assert "- model: Raspberry Pi 5" in first and "- model: Raspberry Pi 5" in spare  # the model is named where it is named

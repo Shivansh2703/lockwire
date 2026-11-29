@@ -31,9 +31,9 @@ class ThrustTable(BaseModel):
     id: str
     motor: str
     prop: str
-    cells: int
+    cells: int | None = None  # null where the maker prints no cell count
     voltage_v: float
-    motor_mass_g: float
+    motor_mass_g: float | None = None  # null where the maker prints no weight excluding cables
     max_continuous_a: float | None
     rows: list[Row]
     kind: NumberKind

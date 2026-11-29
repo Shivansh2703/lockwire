@@ -884,11 +884,11 @@ def test_placement_passes_count_as_things_that_add_up():
 
     assert with_scene["scored"] == (without_scene["scored"] or 0) + 1
     assert len(with_scene["adds_up"]) == len(without_scene["adds_up"]) + 1
-    assert any("sits where the contract says" in row["name"] for row in with_scene["adds_up"])
+    assert any("sits where the lockfile says" in row["name"] for row in with_scene["adds_up"])
     placement_row = next(
-        row for row in with_scene["adds_up"] if "sits where the contract says" in row["name"]
+        row for row in with_scene["adds_up"] if "sits where the lockfile says" in row["name"]
     )
-    assert placement_row["name"].startswith("imu sits where the contract says")
+    assert placement_row["name"].startswith("imu sits where the lockfile says")
     assert "0.0 mm" in placement_row["name"]
 
     accounted = len(with_scene["adds_up"]) + with_scene["violations"] + with_scene["warnings"]
@@ -1485,6 +1485,26 @@ def test_motion_preview_series_are_the_move_and_the_limits_ride_along():
     assert (joint["velocity_limit"], joint["acceleration_limit"], joint["torque_limit"]) == (1.0, 10.0, 9.0)
 
 
+def test_motion_preview_counts_a_mounted_device_like_the_hold_torque_line():
+    from test_checks import _arm_contract, _mount
+
+    from lockwire.checks import check_hold_torque
+    from lockwire.page import motion_preview
+    from lockwire.plan import Plan, Segment
+
+    def preview(c):
+        (j,) = c.model.joints
+        j.limits.velocity, j.limits.acceleration = 1.0, 1e-6  # near-static: torque is the hold torque
+        plan = Plan(segments=[{"pose": {"shoulder": 0.0}}, {"pose": {"shoulder": 0.3}}])
+        return motion_preview(c, plan)["joints"][0]["torque"][0]
+
+    assert f"{preview(_arm_contract(12.0)):.2f}" == "9.81"  # no device: the link alone, unchanged
+    held = Plan(segments=[Segment(name="reach", pose={"shoulder": 0.0})])
+    (f,) = check_hold_torque(_mount(_arm_contract(12.0)), held)
+    assert f.observed.startswith("68.67 N*m")
+    assert f"{preview(_mount(_arm_contract(12.0))):.2f}" == "68.67"  # was 9.81 before the fix
+
+
 def test_motion_preview_is_nothing_without_a_speed_limit_or_a_move():
     from lockwire.page import motion_preview
     from lockwire.plan import Plan
@@ -1595,6 +1615,7 @@ def test_requirement_rows_use_the_plan_beside_the_lockfile(tmp_path, monkeypatch
 
     lock = tmp_path / "bot.yaml"
     shutil.copy(CLEAN, lock)
+    shutil.copy(FIXTURES / "testbot.urdf", tmp_path)  # its model, beside it as in fixtures
     (tmp_path / "bot.plan.yaml").write_text(_PLAN_WITH_REQ, encoding="utf-8")
     plugins.ensure()
     pro = "requirement_rows" in plugins.OVERRIDES
@@ -2090,3 +2111,196 @@ def test_page_qualifier_says_checks_not_scored_count_and_the_placement_rows_apar
     assert reply.payload, reply.refusal
     qualifier = reply.payload["qualifier"]
     assert f" {counted} not scored · " in qualifier and re.search(r"· \d+ not part of the check", qualifier), qualifier
+
+
+def test_scene_lists_a_five_bars_closing_joint():
+    """054-12: the joint that closes a loop reached the lock but not the 3D view (5 of 6 drawn)."""
+    from conftest import FIXTURES
+
+    from lockwire.api_payload import RobotJoint
+    from lockwire.schema import Contract, RobotInfo
+    from lockwire.sdf import parse_sdf
+
+    model = parse_sdf(FIXTURES / "fivebar.sdf")
+    page = build_payload(Contract(robot=RobotInfo(name="fivebar"), model=model))
+    drawn = [j["name"] for j in page["joints"] + page["closing_joints"]]
+    assert sorted(drawn) == sorted(j.name for j in model.joints)  # all six
+    (pin,) = page["closing_joints"]
+    RobotJoint.model_validate(pin)  # the same shape as every other joint row
+    # the file's pin: shin origin (-0.06, 0, 0) plus the joint's pose (0.12, 0, -0.04)
+    assert pin["name"] == "closure" and pin["position"] == pytest.approx([0.06, 0.0, -0.04])
+    assert pin["axis"] == pytest.approx([0.0, 1.0, 0.0])
+    open_chain = build_payload(Contract(robot=RobotInfo(name="arm"), model=parse_urdf(FIXTURES / "servo_arm.urdf")))
+    assert "closing_joints" not in open_chain
+
+
+# ------------------------------------------------------------- files the model includes
+
+
+def _page_of(model: Path) -> dict:
+    from lockwire import api
+    from lockwire.start_operation import start_contract
+
+    return api.page(Path(start_contract(model)["path"]))
+
+
+def test_page_lists_the_xacro_file_the_model_includes(tmp_path):
+    robot = '<robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="r">%s</robot>'
+    (tmp_path / "i.xacro").write_text(
+        robot % '<link name="a"/><joint name="j" type="fixed"><parent link="a"/><child link="b"/></joint><link name="b"/>'
+    )
+    (tmp_path / "r.urdf.xacro").write_text(robot % '<xacro:include filename="i.xacro"/>')
+    assert _page_of(tmp_path / "r.urdf.xacro")["included_files"] == [str((tmp_path / "i.xacro").resolve())]
+
+
+def test_page_lists_the_mjcf_include(tmp_path):
+    shutil.copy(FIXTURES / "unitree_like" / "two_link.xml", tmp_path / "robot.xml")
+    (tmp_path / "scene.xml").write_text('<mujoco><include file="robot.xml"/></mujoco>')
+    assert _page_of(tmp_path / "scene.xml")["included_files"] == [str((tmp_path / "robot.xml").resolve())]
+
+
+def test_page_lists_the_sdf_include(tmp_path):
+    shutil.copytree(FIXTURES / "sdf_include", tmp_path / "models")
+    page = _page_of(tmp_path / "models" / "porter" / "model.sdf")
+    assert page["included_files"] == [str((tmp_path / "models" / "suspension" / "model.sdf").resolve())]
+
+
+def test_page_of_a_model_with_no_includes_has_no_such_field(tmp_path):
+    shutil.copy(FIXTURES / "unitree_like" / "two_link.xml", tmp_path / "robot.xml")
+    assert "included_files" not in _page_of(tmp_path / "robot.xml")
+
+
+def _rotated_chain(*steps):
+    """A model base -> l1 -> l2 ... where each step is (joint type, xyz, rpy)."""
+    from lockwire.schema import Joint, JointOrigin, Link, ModelRecord, Provenance
+
+    names = ["base"] + [f"l{i + 1}" for i in range(len(steps))]
+    joints = [
+        Joint(name=f"j{i + 1}", type=kind, parent=names[i], child=names[i + 1], axis=(0, 0, 1),
+              origin=JointOrigin(xyz=xyz, rpy=rpy))
+        for i, (kind, xyz, rpy) in enumerate(steps)
+    ]  # fmt: skip
+    model = ModelRecord(
+        source="t.urdf", source_sha256="a", structure_hash="b", links=[Link(name=n) for n in names],
+        joints=joints, provenance=Provenance(witness="t", source="t.urdf", locked_at="2026-01-01"),
+    )  # fmt: skip
+    return Contract(robot=RobotInfo(name="r"), model=model)
+
+
+_Q = math.pi / 2
+# A link's rotation maps the link's own axes to the robot frame, so a point p in the link's axes is at
+# position + R p. rpy is roll, pitch, yaw applied as Rz(yaw) Ry(pitch) Rx(roll); metres and radians.
+_ROTATED_CHAINS = {
+    "z 90": ([("fixed", (0, 0, 0), (0, 0, _Q))], (0.1, 0.2, 0.3), (-0.2, 0.1, 0.3)),
+    "x 90": ([("fixed", (0, 0, 0), (_Q, 0, 0))], (0.1, 0.2, 0.3), (0.1, -0.3, 0.2)),
+    "z 90 then x 90 (parent rotated)": (
+        [("fixed", (0, 0, 0), (0, 0, _Q)), ("fixed", (0, 0, 0), (_Q, 0, 0))],
+        (0.1, 0.2, 0.3), (0.3, 0.1, 0.2),
+    ),
+    "z 90 with a translation": ([("fixed", (1, 2, 3), (0, 0, _Q))], (0.1, 0.2, 0.3), (0.8, 2.1, 3.3)),
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("case", list(_ROTATED_CHAINS))
+def test_a_link_row_carries_its_rotation_and_a_mount_point_lands_where_the_engine_puts_it(case):
+    from lockwire import statics
+    from lockwire.checks import _fixed_frame_transforms, _point_in_root
+
+    steps, mount, expected = _ROTATED_CHAINS[case]
+    contract = _rotated_chain(*steps)
+    last = f"l{len(steps)}"
+    row = next(r for r in build_payload(contract)["links"] if r["name"] == last)
+    rot, at = row["rotation"], row["position"]
+    drawn = [at[i] + sum(rot[3 * i + k] * mount[k] for k in range(3)) for i in range(3)]
+    assert drawn == pytest.approx(expected, abs=1e-9)  # the numbers worked out by hand
+    _, transforms, _ = _fixed_frame_transforms(contract)
+    assert drawn == pytest.approx(_point_in_root(last, mount, transforms), abs=1e-9)
+    pos, matrix = statics.link_frames(contract.model)[last]
+    assert drawn == pytest.approx(list(pos + matrix @ mount), abs=1e-9)
+
+
+def _rotated_chain_records():
+    """What the app's drop test reads: each chain's real link rows and the engine's own world point for the mount."""
+    from lockwire.checks import _fixed_frame_transforms, _point_in_root
+
+    out = {}
+    for case, (steps, mount, _) in _ROTATED_CHAINS.items():
+        contract = _rotated_chain(*steps)
+        last = f"l{len(steps)}"
+        _, transforms, _ = _fixed_frame_transforms(contract)
+        out[case] = {
+            "links": build_payload(contract)["links"], "frame": last, "mount": list(mount),
+            "world": list(_point_in_root(last, mount, transforms)),
+        }  # fmt: skip
+    return out
+
+
+def test_the_app_drop_test_reads_the_engines_own_rows():
+    import json
+
+    path = Path(__file__).parents[1] / "app/src/renderer/scene/fixtures/rotated-links.recorded.json"
+    assert json.loads(path.read_text()) == json.loads(json.dumps(_rotated_chain_records()))
+
+
+def test_the_recorded_arm_page_has_the_engines_own_links_and_joints(tmp_path):
+    import json
+
+    import lockwire
+
+    text = (Path(lockwire.__file__).parent / "examples" / "arm-power" / "contract.yaml").read_text()
+    old = "    child: forearm\n    origin:\n      xyz: [0.12, 0, 0]\n"
+    assert old in text
+    (tmp_path / "contract.yaml").write_text(text.replace(old, old + "      rpy: [0, 0, 1.5707963]\n"))
+    page = build_payload(load_contract(tmp_path / "contract.yaml"))
+    recorded = json.loads((Path(__file__).parents[1] / "app/src/main/page-rotated-link.recorded.json").read_text())
+    assert recorded["links"] == json.loads(json.dumps(page["links"]))
+    assert recorded["joints"] == json.loads(json.dumps(page["joints"]))
+
+
+def test_a_revolute_link_row_carries_its_zero_pose_rotation():
+    links = build_payload(_rotated_chain(("revolute", (0, 0, 0), (0, 0, _Q))))["links"]
+    row = next(r for r in links if r["name"] == "l1")
+    assert row["rotation"] == pytest.approx([0, -1, 0, 1, 0, 0, 0, 0, 1], abs=1e-9)
+
+
+def _every_string(value):
+    if isinstance(value, str):
+        if " · generated " not in value:  # the footer carries the clock
+            yield value
+    elif isinstance(value, dict):
+        for item in value.values():
+            yield from _every_string(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _every_string(item)
+
+
+def test_name_the_page_report_and_findings_say_the_recorded_name_and_nothing_leaks(tmp_path):
+    """One named lock: the page's device list, graph, power rows and in-sentence text name the part
+    "Raspberry Pi 5" and no string still carries the id-based name; the same lock without the name
+    reads as today; and a render of one lock never colours the next."""
+    from conftest import lock_with_picked_part, without_names
+    from lockwire import api
+    from lockwire.report_html import render_html
+    from lockwire.schema import load_contract
+
+    path, device = lock_with_picked_part(tmp_path)
+    old = "Rpi Pi 5 1"  # what the id gives today
+    named = list(_every_string(api.page(load_contract(path), contract_path=path)))
+    plain = list(_every_string(api.page(without_names(load_contract(path)), contract_path=path)))
+    assert "Raspberry Pi 5" in named and old not in named and not any(s.startswith(old) for s in named)
+    assert old in plain and "Raspberry Pi 5" not in plain  # today's text, word for word
+    assert "Raspberry Pi 5" in render_html(load_contract(path), path)
+    again = list(_every_string(api.page(without_names(load_contract(path)), contract_path=path)))
+    assert again == plain  # the named render left nothing behind
+
+
+def test_name_two_devices_on_one_named_model_keep_their_own_names_on_the_page(tmp_path):
+    from conftest import lock_with_picked_part
+    from lockwire import api
+    from lockwire.schema import load_contract
+
+    path, device = lock_with_picked_part(tmp_path, second_device=True)
+    strings = list(_every_string(api.page(load_contract(path), contract_path=path)))
+    assert "Rpi Pi 5 1" in strings and "Pi spare" in strings  # told apart by their ids
+    assert "Raspberry Pi 5" not in strings  # the model's own name shows where the model is named (describe)

@@ -1,15 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import { explainOpenError } from "./openError";
-import { pushRecent, readRecents, removeRecent } from "./recents";
+import { POSED_DROP, SHOWN_DROP, engineStopped, explainOpenError, restorable } from "./openError";
+import { forgetLast, pushRecent, readRecents, removeRecent, rememberLast, takeLast } from "./recents";
 import type { CheckFacePayload } from "./checkFacePayload";
+import type { DesignDraft } from "./DesignControls";
 import { DesignLens, DesignPanel, jointsOf, DesignParts, DesignSceneExtras, DesignTools, unplacedOf } from "./DesignPanel";
 import { PLACED_SOURCE, type DesignEditReply, type DesignEditRequest } from "./DesignControls";
 import type { AddPartSubmission, StructureSubmission } from "./AddPartForm";
+import { RefusalNotice, UpgradeCopy, oldLockReason } from "./RefusalNotice";
 import { AddPartForm, attachAfterDevice, structureFields } from "./AddPartForm";
 import type { ShapeSubmission } from "./AddShapeForm";
 import { sizeEditRequest } from "./NamedSizes";
-import { DeclareFace, DeclareValues, type DeclareSubmitResult, type ReviewSubmission } from "./DeclareFace";
+import { DeclareFace, DeclareValues, type DeclareDraft, type DeclareSubmitResult, type ReviewSubmission } from "./DeclareFace";
 import { FailureBanner } from "./FailureBanner";
 import { CheckPanel, CheckPending } from "./CheckPanel";
 import { CompareWithDatasheet, MASS_NOMINAL, massLine } from "./MeasureCompareDeclare";
@@ -22,10 +24,12 @@ import { declarePathOf, type Jump } from "./jump";
 import { RobotView } from "./scene/RobotView";
 import { ViewBoundary } from "./ErrorBoundary";
 import { dropEdit, placeRequest, type Prov } from "./scene/placeOnBody";
+import { movingJoints } from "./scene/poseLink";
+import { backToDrawn, clearPartViews, getViewState, isPosed, useViewState, zeroPose } from "./scene/viewState";
 import type { SceneHit } from "./scene/buildScene";
-import { meshIds, type ContractWriteRequest } from "../shared/ipc-contract";
+import { meshIds, type ContractWriteRequest, type GuideEntry } from "../shared/ipc-contract";
 import { RobotFile } from "./shown";
-import { flagSummary } from "./FindingList";
+import { VERDICT, flagSummary } from "./FindingList";
 import { headroomHighlights } from "./scene/buildScene";
 import { declarePart, highlightsFromCards, highlightsFromFindings, partsOfPath, targetIds, checkHighlight, wholeHighlight, type Highlight } from "./scene/robotScene";
 import { Shell } from "./Shell";
@@ -41,8 +45,9 @@ import { visiblePanels } from "./panelRegistry";
 import { SideDrawer } from "./SideDrawer";
 import { AssistantPanel, EMPTY_CHAT, type Chat } from "./AssistantPanel";
 import { applyShow } from "./assistantShow";
-import { DocsPanel } from "./DocsPanel";
+import { DocsPanel, NO_REPLY_YET, type HistoryState } from "./DocsPanel";
 import { OpenFace } from "./OpenFace";
+import { GuidesSheet } from "./GuidesSheet";
 import { ShortcutsSheet } from "./ShortcutsSheet";
 import { isHelpKey, onMac, screenKey, typing } from "./shortcuts";
 import { EmptyGeometryPanel } from "./EmptyGeometryPanel";
@@ -50,7 +55,7 @@ import type { FileOpenResult, StartUrdfResult } from "../main/ipc";
 import { PlanInput, planName } from "./PlanInput";
 import { pro, type ProResult } from "./proRegistry";
 import { useSidecarState } from "./useSidecarState";
-import type { CheckPayload, DeclareFormPayload, DiffPayload, Finding, LogPayload, MeshGap, PagePayload, PlanPayload, ScenePayload, Starter } from "../shared/api.gen";
+import type { Card, CheckPayload, DeclareFormPayload, DiffPayload, Finding, LogPayload, MeshGap, PagePayload, PlanPayload, ScenePayload, Starter } from "../shared/api.gen";
 
 // The composition root. Owns the mode Frame renders AND the
 // one payload BOTH the Check and Design tabs read (one source, never two).
@@ -86,17 +91,36 @@ function UnavailableFace({ children }: { children: string }) {
   return <p className="named-placeholder">{children}</p>;
 }
 
+/** What tells one finding row from another across two checks of the same robot (never its position). */
+const cardKey = (c: Card | undefined) => c ? [c.shape, c.quantity, c.group_title || c.title, ...c.targets.map((t) => `${t.kind}:${t.id}`)].join("|") : null;
+
+const verdictWord = (v: string): string => VERDICT[v]?.[1] ?? v;
+
 export function App() {
   const [mode, setMode] = useState<Mode>("Check");
   const [checkState, setCheckState] = useState<CheckState>({ kind: "open" });
   const [opened, setOpened] = useState<OpenedDocument | null>(null);
   // The check reply carries the 3D scene: drawn at once while the page (cards, Declare rows) is still being built.
+  const [rechecking, setRechecking] = useState<string | null>(null); // the Re-check button's open is running: the verdict stays, marked busy
   const [early, setEarly] = useState<{ path: string; scene?: ScenePayload } | null>(null);
+  const declareDrafts = useRef<Record<string, DeclareDraft>>({}); // per robot, this app run, like the chats
+  // Unsaved Design, Plan and Test input, the same way: filled by each face as it goes away, read back when it mounts for the same robot, dropped when the robot is closed.
+  const drafts = useRef<{ design: Record<string, Record<string, DesignDraft>>; plan: Record<string, string>; test: Record<string, string> }>({ design: {}, plan: {}, test: {} });
+  const keepDraft = <K extends "design" | "plan" | "test">(kind: K, path: string) => (d: (typeof drafts.current)[K][string] | null) => { if (d) drafts.current[kind][path] = d; else delete drafts.current[kind][path]; };
+  const keepDesignDraft = (path: string) => (target: string, d: DesignDraft | null) => { // one per robot and part: a draft is never shown on, or sent for, another part
+    const mine = { ...drafts.current.design[path] };
+    if (d) mine[target] = d; else delete mine[target];
+    if (Object.keys(mine).length) drafts.current.design[path] = mine; else delete drafts.current.design[path];
+  };
+  const dropDrafts = (path: string) => { delete drafts.current.design[path]; delete drafts.current.plan[path]; delete drafts.current.test[path]; };
+  const wipeDrafts = useRef<string | null>(null); // the robot just closed: its faces report as they unmount, after closeRobot ran, so the next render drops what they kept
+  useEffect(() => { if (wipeDrafts.current) { dropDrafts(wipeDrafts.current); wipeDrafts.current = null; } });
   const [chats, setChats] = useState<Record<string, Chat>>({}); // per robot, this app run; the panel itself unmounts when closed
   const [assistantOpen, setAssistantOpen] = useState(false); // closed by default; nothing runs until first opened
   const [recents, setRecents] = useState(readRecents);
   const [openError, setOpenError] = useState<string | null>(null);
   const [showKeys, setShowKeys] = useState(false); // the keyboard shortcuts sheet
+  const [guides, setGuides] = useState<GuideEntry[] | null>(null); // Help > Lockwire Guides
   const [drawerTab, setDrawerTab] = useState("assistant");
   const [drawerWant, setDrawerWant] = useState<{ id: string } | undefined>();
   const showAssistant = () => { setDrawerWant({ id: "assistant" }); setAssistantOpen(true); };
@@ -111,6 +135,8 @@ export function App() {
   useEffect(() => { if (!assistantOpen) dropAsks(); }, [assistantOpen]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { dropAsks(); }, [opened?.path]); // eslint-disable-line react-hooks/exhaustive-deps
   const [startNote, setStartNote] = useState<string | null>(null);
+  // The line for an outside-edit re-check belongs to one robot: shown only while that robot is the one on screen.
+  const [outsideNote, setOutsideNote] = useState<{ path: string; text: string } | null>(null);
   const [flatPath, setFlatPath] = useState<string | null>(null); // a Webots file has no 3D model: its lockfile's viewport stays empty
   const noView = flatPath !== null && flatPath === opened?.path; // tied to that robot, so any other open shows its view again
   const [savedBeside, setSavedBeside] = useState<string | null>(null); // the lockfile just written next to its model: a line in the verdict card
@@ -121,7 +147,7 @@ export function App() {
   const [existingStart, setExistingStart] = useState<{ urdf: string; path: string; revision: string } | null>(null);
   const [designPreview, setDesignPreview] = useState<CheckPayload | null>(null);
   const [proHighlight, setProHighlight] = useState<Highlight[]>([]);
-  const [history, setHistory] = useState<{ available: boolean; entries: LogPayload }>({ available: false, entries: [] });
+  const [history, setHistory] = useState<HistoryState>(NO_REPLY_YET);
   const [historyDiff, setHistoryDiff] = useState<DiffPayload | null>(null);
   const [selectedPlanFinding, setSelectedPlanFinding] = useState<SelectedPlanFinding | null>(null);
   const [planPayload, setPlanPayload] = useState<PlanPayload | null>(null);
@@ -137,6 +163,7 @@ export function App() {
   const [comparing, setComparing] = useState(false); // the Compare with datasheet panel (mockup 3B)
   const documentGeneration = useRef(0);
   const documentLoad = useRef(0);
+  const nameSaves = useRef(0); // bumped when the Assistant saves a name: a reload's declare form asked before that is older than the one on screen
   const shownLoad = useRef(0); // the newest load that has ended: the window shows its outcome (a robot, an error, or a cancel)
   const verdictRef = useRef<string | undefined>(undefined); // the verdict of the last opened check
   const openedPathRef = useRef<string | undefined>(undefined);
@@ -144,6 +171,14 @@ export function App() {
   const renderedGeneration = documentGeneration.current;
   const sidecarState = useSidecarState();
   const connected = sidecarState.phase === "ready";
+  // The pill's three words; with no bridge (web/tests) "starting" would never end, so it reads as before.
+  const engine = connected ? "ready" : sidecarState.phase === "starting" && typeof window.lockwire?.getSidecarState === "function" ? "starting" : "stopped";
+  useEffect(() => {
+    if (connected && openError && engineStopped(openError)) { setOpenError(null); setRetryOpen(null); } // the engine is back: its "not running" line is stale
+  }, [connected]); // eslint-disable-line react-hooks/exhaustive-deps -- only the engine coming back clears it
+  const view = useViewState();
+  const posedNow = isPosed(view);
+  useEffect(() => { if (!posedNow) setOpenError((e) => (e === POSED_DROP ? null : e)); }, [posedNow]); // the refusal goes with its reason
   const [starters, setStarters] = useState<Starter[]>([]);
   useEffect(() => {
     if (connected) void window.lockwire.getStarters?.().then(setStarters, () => undefined);
@@ -164,7 +199,11 @@ export function App() {
   // ponytail: an edit whose reply lands while a Re-check of the same robot runs skips its reload; that Re-check shows it.
   // The newest open ending, however it ended (shown, refused, thrown, cancelled), ends its "Checking" too; an older one
   // overtaken leaves it to the newer. `pending`: the check was stale and re-runs at once, so "Checking" stays.
-  const settled = (load: number, pending = false) => { if (load === documentLoad.current) { shownLoad.current = load; if (!pending) setEarly(null); } };
+  // Every open ending, newest or overtaken, also tells main which robot the window shows: main may have recorded the
+  // reply this window just dropped, and its menu Undo, Export and file watcher must act on the robot on screen.
+  // A robot is known but no verdict shows (a refused re-check keeps the path): main keeps Undo and Redo off until one does.
+  const tellShown = () => { const path = openedPathRef.current ?? null; void (path !== null && verdictRef.current === undefined ? window.lockwire.setShownRobot?.(path, true) : window.lockwire.setShownRobot?.(path))?.catch(() => undefined); };
+  const settled = (load: number, pending = false) => { if (load === documentLoad.current) { shownLoad.current = load; if (!pending) setEarly(null); } tellShown(); };
   const isShown = (contract: string) => documentLoad.current === shownLoad.current && openedPathRef.current === contract;
   async function reloadShown(contract: string): Promise<boolean> {
     if (!isShown(contract)) return false;
@@ -172,37 +211,78 @@ export function App() {
     return true;
   }
 
+  // At launch the app reopens the last robot, through the same open as a tap on the start card's recent entry, once the engine is up.
+  // This is the only try: a robot that is gone leaves the start card's own note, one the engine refuses shows exactly what a
+  // tap on its recent entry shows (the reason, Retry), and an open that throws leaves the plain start card with no stuck error.
+  const engineReady = sidecarState.phase === "ready" || !window.lockwire?.getSidecarState;
+  const launchTried = useRef(false);
+  const threw = useRef(false); // the last onOpenLockfile threw (the engine did not answer), as against refusing
+  useEffect(() => {
+    if (launchTried.current || !engineReady) return;
+    launchTried.current = true;
+    const last = takeLast();
+    if (!last) return;
+    void (async () => {
+      threw.current = false;
+      const open = onOpenLockfile(last);
+      const mine = documentLoad.current;
+      await open;
+      if (threw.current && documentLoad.current === mine && openedPathRef.current !== last) { setOpenError(null); setRetryOpen(null); }
+    })();
+  }, [engineReady]); // eslint-disable-line react-hooks/exhaustive-deps
+
   // File > Close robot: back to the start card with its examples. A load still in flight is dropped.
   function closeRobot(): void {
     ++documentLoad.current; ++documentGeneration.current; ++errorGeneration.current;
+    forgetLast(); // the person left this robot: the next launch shows the start screen
+    const closing = openedPathRef.current; // only this robot's kept input goes
     resetPerRobot(undefined);
     verdictRef.current = undefined;
+    if (closing) { dropDrafts(closing); wipeDrafts.current = closing; }
     setOpened(null); setEarly(null); setCheckState({ kind: "open" }); setCheckDoc(null); setPlanPayload(null); setProResult(null);
     setExistingStart(null); setMeshGap(null); setDesignPreview(null); setOpenError(null); setStartNote(null); setRetryOpen(null);
     setMode("Check");
+    tellShown(); // an open main took after its Close, sent before this window closed, is dropped here: main follows
   }
   const closeRobotRef = useRef(closeRobot);
   closeRobotRef.current = closeRobot;
+  useEffect(() => { if (outsideNote && opened?.path !== outsideNote.path) setOutsideNote(null); }, [opened?.path, outsideNote]); // gone for good once another robot (or none) is shown
   const menuStep = useRef(reloadShown);
   menuStep.current = reloadShown; // the menu listener is bound once; this keeps it on the current robot
+
+  // A re-check of the robot on screen was refused or failed: show what a fresh open of that file shows, the refusal and no
+  // verdict. The robot's path stays known (openedPathRef), so Retry and the file watcher bring the real verdict back.
+  function dropShownCheck(path: string, load: number): void {
+    if (load !== documentLoad.current || path !== openedPathRef.current) return;
+    ++documentGeneration.current;
+    verdictRef.current = undefined;
+    setOpened(null); setEarly(null); setCheckState({ kind: "open" }); setCheckDoc(null); setPlanPayload(null); setProResult(null);
+    setSelectedFinding(null); setSelectedPlanFinding(null); setFitIds([]); setProHighlight([]); setMode("Check");
+  }
 
   async function onOpenLockfile(contract: string, retried = false): Promise<void> {
     const load = ++documentLoad.current; // ordered by when the open began, not by when its IPC returns
     setOpenError(null);
     setStartNote(null);
+    setOutsideNote(null); // the next check of this robot replaces the line
     setRetryOpen(() => () => onOpenLockfile(contract));
     try {
       const result = await window.lockwire.openLockfile({ contract });
-      if (result.opened && "error" in result && result.error.startsWith("no contract at ")) {
+      if (result.opened && "error" in result && /^no (contract|lockfile) at /.test(result.error)) {
         // A recent whose file is gone: drop it with one line, not an error whose Retry fails again.
+        // The file is gone whatever was opened since, so Recent drops it; the line and Retry belong to the newest open only.
+        setRecents(removeRecent(contract));
+        if (load !== documentLoad.current) return;
         setRetryOpen(null);
         setStartNote(`${recents.find((r) => r.path === contract)?.name ?? "That robot"} is no longer there, so it was removed from Recent.`);
-        setRecents(removeRecent(contract));
         return;
       }
       await loadOpened(result, load, retried);
     } catch (error) {
+      if (load !== documentLoad.current) return; // a newer open began: this one's failure is not the robot on screen's (finally still tells main)
       ++errorGeneration.current;
+      threw.current = true;
+      dropShownCheck(contract, load);
       setOpenError(errorMessage(error));
     } finally { settled(load); }
   }
@@ -211,8 +291,11 @@ export function App() {
   function resetPerRobot(path: string | undefined): void {
     if (path === openedPathRef.current) return; // a re-check of the same robot keeps its place
     openedPathRef.current = path;
+    zeroPose(); // the 3D view's pose is the shown robot's: it is not kept per robot
+    clearPartViews(); // so are its hidden and only-these parts (see-through, frames, lens stay: they are the person's)
     pendingSelect.current = null;
     setExample(null);
+    setHistory(NO_REPLY_YET); // the app's starting value: the last robot's refusal or rows are not the next one's
     setHistoryDiff(null); setFindingSel(null); setPickedPath(null); setDeclareReview(false); setProHighlight([]); setComparing(false);
   }
 
@@ -238,23 +321,34 @@ export function App() {
     if (load !== documentLoad.current) return false; // a newer open began meanwhile
     setRetryOpen(() => () => onOpenLockfile(result.path));
     if ("error" in result) {
-      setRetryOpen(null); // the engine read the file and refused it: opening it again cannot help
+      if (!restorable(result.error)) setRetryOpen(null); // the engine read the file and refused it: opening it again cannot help, unless restoring the file can
+      dropShownCheck(result.path, load);
       setOpenError(result.error);
       return false;
     }
     setSelectedPlanFinding(null);
+    // A re-check of the robot on screen leaves its open finding open: remembered by identity, found again in the new page's rows.
+    if (!retried) keptKey.current = result.path === openedPathRef.current && selectedRef.current !== null ? cardKey(cardsRef.current[selectedRef.current]) : null; // the automatic re-run keeps the first one's
+    const reopen = keptKey.current;
     setSelectedFinding(null);
     setFitIds([]);
     if (result.path !== openedPathRef.current) { // another robot: never show the last one's verdict while this one's page builds
+      resetPerRobot(undefined); // the last robot leaves the screen now; if this one never shows, the window shows none
       setOpened(null); setCheckState({ kind: "open" }); setCheckDoc(null);
       const scene = result.checkPayload?.scene;
       setEarly({ path: result.path, scene: scene && "parts" in scene ? scene : undefined }); // no scene yet: still "Checking", never the start screen mid-switch
     }
     try {
-      const [pagePayload, declareForm] = await Promise.all([
+      let saves = nameSaves.current;
+      const [pagePayload, firstForm] = await Promise.all([
         window.lockwire.getContractPage({ contract: result.path }),
         window.lockwire.getDeclareForm({ contract: result.path }),
       ]);
+      let declareForm = firstForm;
+      while (load === documentLoad.current && saves !== nameSaves.current) { // a name was saved while this was in flight: ask again so the form is current
+        saves = nameSaves.current;
+        declareForm = await window.lockwire.getDeclareForm({ contract: result.path });
+      }
       if (load !== documentLoad.current) return false;
       if (!pagePayload.revision) throw new Error("lockfile revision missing");
       const revision = pagePayload.revision;
@@ -268,14 +362,17 @@ export function App() {
       setOpened({ path: result.path, revision, page: pagePayload, declareForm });
       setEarly(null);
       setRecents(pushRecent({ path: result.path, name: pagePayload.robot }));
+      rememberLast(result.path); // the robot shown now is the one the next launch reopens
       setExistingStart((current) => current?.path === result.path ? { ...current, revision }
         : result.model ? { urdf: result.model, path: result.path, revision } : null); // opened from Recent: its model, from the lockfile
       void window.lockwire.getHistory({ contract: result.path }).then(
-        (entries) => { if (openedPathRef.current === result.path) setHistory({ available: true, entries }); },
-        () => { if (openedPathRef.current === result.path) setHistory({ available: false, entries: [] }); }, // keyed to the robot on screen, not the load counter: a later open that fails leaves this robot shown
+        (reply) => { if (openedPathRef.current === result.path) setHistory(Array.isArray(reply) ? { entries: reply } : { entries: [], refusal: reply.refusal }); },
+        (error) => { if (openedPathRef.current === result.path) setHistory({ entries: [], refusal: `The history could not be read.${error instanceof Error && error.message ? ` ${error.message}` : ""}` }); }, // keyed to the robot on screen, not the load counter: a later open that fails leaves this robot shown
       );
       setCheckDoc(result.checkPayload);
+      setOutsideNote(null); // a new check result, by whatever route, replaces the line; an outside re-check sets it again after it shows
       verdictRef.current = result.payload.verdict;
+      if (reopen) { const at = pagePayload.cards.findIndex((c) => cardKey(c) === reopen); setSelectedFinding(at >= 0 ? at : null); } // gone: nothing carried over
       setCheckState({
         kind: "check",
         payload: {
@@ -283,6 +380,8 @@ export function App() {
           qualifier: pagePayload.qualifier,
           cards: pagePayload.cards,
           accepted: pagePayload.accepted,
+          accepted_scored: pagePayload.accepted_scored,
+          notes: pagePayload.notes,
           adds_up: pagePayload.adds_up,
           requirements: pagePayload.requirements,
           cli_line: pagePayload.cli_line,
@@ -302,6 +401,7 @@ export function App() {
       setOpened(null);
       setEarly(null);
       setCheckDoc(result.checkPayload);
+      setOutsideNote(null);
       setCheckState({ kind: "check", payload: result.payload });
       setOpenError(`Opened the check, but document refresh failed: ${errorMessage(error)}`);
     }
@@ -319,12 +419,12 @@ export function App() {
     setMeshGap(gap); // the panel says it instead of the note's mesh line
     const note = result.start.note?.split("\n").filter((line) => !gap || !line.includes(gap.example)).join("\n");
     const folder = (path: string) => path.replace(/[\\/][^\\/]*$/, "");
-    const beside = folder(result.start.path) === folder(result.urdf);
+    const { beside } = result;
     if (result.start.written && beside) setSavedBeside(result.start.path);
     const saved = result.start.written && !beside && `Saved lockwire.yaml in the robot's package folder, ${folder(result.start.path)}.`;
     const flat = /\.(wbt|proto)$/i.test(result.urdf);
     setFlatPath(flat && result.opened.opened ? result.opened.path : null);
-    setStartNote([saved, note, flat && "No 3D view for this file type."].filter(Boolean).join(" ") || null);
+    setStartNote([saved, note, flat && "No 3D view for this file type."].filter(Boolean).join("\n") || null);
     setExistingStart(result.start.written ? null : {
       urdf: result.urdf, path: result.start.path, revision: result.start.revision,
     });
@@ -387,7 +487,7 @@ export function App() {
   const [autoPlanLoaded, setAutoPlanLoaded] = useState(false);
   const openedPath = opened?.path;
   useEffect(() => {
-    if (!openedPath || planPayload || planTried.current === documentGeneration.current) return;
+    if (!openedPath || planPayload || drafts.current.plan[openedPath] || planTried.current === documentGeneration.current) return; // a plan the person chose and kept is checked again by the Plan page, not replaced by the one beside the lockfile
     planTried.current = documentGeneration.current;
     const generation = documentGeneration.current;
     setAutoPlanError(null);
@@ -410,7 +510,18 @@ export function App() {
     const api = window.lockwire;
     if (!api) return;
     const off = api.onOpenedFromMenu?.((reply) => {
-      if ("stepped" in reply) { void menuStep.current(reply.stepped); return; } // APP-3: Edit > Undo/Redo stays put and refreshes like a Design edit
+      if ("stepped" in reply) {
+        if (!reply.outside) { void menuStep.current(reply.stepped); return; }
+        // A re-check main made on its own after a file changed outside the app: one line if the verdict word changed.
+        const was = verdictRef.current;
+        void menuStep.current(reply.stepped).then((shown) => {
+          const now = verdictRef.current;
+          if (shown && was && now && now !== was && openedPathRef.current === reply.stepped) {
+            setOutsideNote({ path: reply.stepped, text: `Checked again after the file changed outside the app: now ${verdictWord(now)}, was ${verdictWord(was)}.` });
+          }
+        });
+        return;
+      } // APP-3: Edit > Undo/Redo stays put and refreshes like a Design edit
       if ("error" in reply) { ++errorGeneration.current; setOpenError(reply.error); return; }
       void applyStart(reply.result).catch((error) => { ++errorGeneration.current; setOpenError(errorMessage(error)); });
     });
@@ -420,13 +531,16 @@ export function App() {
       const file = e.dataTransfer?.files[0];
       if (!file || !api.pathForFile) return;
       setOpenError(null);
-      void api.openDroppedPath(api.pathForFile(file)).then(applyStart).catch((error) => { ++errorGeneration.current; setOpenError(errorMessage(error)); });
+      const load = ++documentLoad.current; // ordered by when it was dropped, as every open begun in the window is
+      void api.openDroppedPath(api.pathForFile(file)).then((result) => applyStart(result, load))
+        .catch((error) => { ++errorGeneration.current; setOpenError(errorMessage(error)); }).finally(() => settled(load));
     };
     window.addEventListener("dragover", over);
     window.addEventListener("drop", drop);
     const offKeys = api.onShowShortcuts?.(() => setShowKeys(true));
+    const offGuides = api.onShowGuides?.(setGuides);
     const offClose = api.onCloseRobot?.(() => closeRobotRef.current());
-    return () => { off?.(); offKeys?.(); offClose?.(); window.removeEventListener("dragover", over); window.removeEventListener("drop", drop); };
+    return () => { off?.(); offKeys?.(); offGuides?.(); offClose?.(); window.removeEventListener("dragover", over); window.removeEventListener("drop", drop); };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   // "?" opens the shortcuts sheet; Cmd/Ctrl+1/2/3 switch screen. Re-bound each render so it sees the current robot.
@@ -441,6 +555,8 @@ export function App() {
   });
 
   const payload = checkState.kind === "check" ? checkState.payload : null;
+  const keptKey = useRef<string | null>(null), cardsRef = useRef<Card[]>([]), selectedRef = useRef<number | null>(null);
+  cardsRef.current = payload?.cards ?? []; selectedRef.current = selectedFinding;
   const page = opened?.page ?? null;
   const sceneSource = page ?? designPreview; // the preview is the hidden e2e's injected payload
   const scenePayload = sceneSource?.scene && "parts" in sceneSource.scene ? sceneSource.scene : page ? undefined : early?.scene;
@@ -448,6 +564,8 @@ export function App() {
   const { lens: designLens, hover: designHover } = useDesignView();
   const designGroup = useSelectedGroup();
   const designPart = useSelectedPartId();
+  // SHOW-POSE: only the joints that move something drawn (a mesh body the pose cannot tie to a link would not move)
+  const posable = useMemo(() => (sceneSource && !noView ? movingJoints(jointsOf(sceneSource), "links" in sceneSource ? sceneSource.links : [], scenePayload?.parts ?? []) : []), [sceneSource, noView, scenePayload]);
   const sceneParts = useMemo(() => scenePayload?.parts.map(toScenePart) ?? [], [scenePayload]);
   // The one owner of "a new robot drops the old selection": the selection now outlives a tab.
   const sceneKey = `${opened?.path ?? early?.path ?? "preview"}:${scenePayload?.hash ?? (page ? "skeleton" : "pending")}`; // "pending": the view mounted before the page must rebuild when its skeleton lands
@@ -529,7 +647,7 @@ export function App() {
       if (!made.written) return { written: false, refusal: made.refusal };
       revision = made.revision;
     }
-    const done = await write(revision, "device", part.id, { family: `fam.${slug}`, model: `mdl.${slug}`, owner: "you", power_draw: `${part.draw} W`, power_rail: part.rail }, part.source);
+    const done = await write(revision, "device", part.id, { family: `fam.${slug}`, model: `mdl.${slug}`, owner: "you", power_draw: `${part.draw} W`, power_rail: part.rail, ...(part.modelName && { model_name: part.modelName }) }, part.source);
     // An attached component is still a power device. Device first, then the attach; batch-edit takes no add,
     // so these are two writes, and a refused attach is undone step by step (the rail too when this add made it).
     if (done.written && part.attach) {
@@ -641,6 +759,13 @@ export function App() {
     return plan ? { path: plan, payload: (await window.lockwire.checkPlan({ contract: opened.path, plan }))! } : null;
   }
 
+  async function startAndCheckPlan() {
+    if (!opened) return null;
+    setSelectedPlanFinding(null);
+    const made = await window.lockwire.startPlan(opened.path);
+    return { path: made.path, written: made.written, payload: (await window.lockwire.checkPlan({ contract: opened.path, plan: made.path }))! };
+  }
+
   function selectPlanFinding(finding: Finding) {
     if (!opened) return;
     setSelectedPlanFinding({ finding, revision: opened.revision });
@@ -697,6 +822,7 @@ export function App() {
     if (!w && el && (/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) || el.isContentEditable)) return; // never write mid-typing
     const prov = placeProv(w);
     if (!prov) return;
+    if (isPosed(getViewState())) return setOpenError(POSED_DROP); // the hit is on the posed link; the stored point is in the unposed frame
     const mounts = Object.fromEntries((scenePayload?.parts ?? []).flatMap((p) => p.id && p.mount_frame ? [[p.id, p.mount_frame]] : []));
     const request = sceneSource ? dropEdit(device, hit, { joints: jointsOf(sceneSource), links: "links" in sceneSource ? sceneSource.links : [], mounts }, prov) : null;
     if (!request) return setOpenError("Drop on the robot's body, or use Place on… in the part panel.");
@@ -772,7 +898,8 @@ export function App() {
    * row; a finding index its Check card; otherwise the parts light here, and the same parts
    * clicked again open in Design. */
   // Ids the robot draws: a jump to anything else would light nothing, so it does not count.
-  const drawn = useMemo(() => new Set([...sceneIds, ...joints.map((j) => j.name)]), [sceneIds, joints]);
+  const closing = page?.closing_joints;
+  const drawn = useMemo(() => new Set([...sceneIds, ...[...joints, ...(closing ?? [])].map((j) => j.name)]), [sceneIds, joints, closing]);
   function partsOf(to: Jump): string[] {
     // A rail named without its loads borrows them from any card target for that rail.
     const known = (id: string) => payload?.cards.flatMap((c) => c.targets).find((t) => t.id === id && t.parts?.length);
@@ -804,11 +931,14 @@ export function App() {
               <CheckPanel
                 payload={payload}
                 graph={page?.robot_graph}
+                forces={checkDoc?.forces}
+                joints={posable}
                 selected={selectedFinding}
                 onSelect={selectFinding}
                 onJump={onJump}
                 onCompare={opened ? () => setComparing(true) : undefined}
-                onRecheck={opened ? () => void onOpenLockfile(opened.path) : undefined}
+                onRecheck={opened ? () => { const path = opened.path; setRechecking(path); void onOpenLockfile(path).finally(() => setRechecking((r) => r === path ? null : r)); } : undefined}
+                rechecking={!!opened && rechecking === opened.path}
                 saved={opened && savedBeside === opened.path ? "saved beside your model" : undefined}
                 contract={opened?.path}
                 expectedRevision={opened?.revision}
@@ -821,6 +951,8 @@ export function App() {
           ) : mode === "Design" ? (
             <DesignPanel
               payload={designPayload}
+              draft={opened ? drafts.current.design[opened.path] : undefined}
+              onKeepDraft={opened ? keepDesignDraft(opened.path) : undefined}
               contract={opened?.path}
               expectedRevision={opened?.revision}
               onEdit={opened ? applyDesignEdit : undefined}
@@ -836,7 +968,11 @@ export function App() {
           : mode === "Plan" && opened ? (
             <PlanInput
               key={opened.path}
+              draft={drafts.current.plan[opened.path]}
+              onKeepDraft={keepDraft("plan", opened.path)}
+              onCheckPlan={(plan) => window.lockwire.checkPlan({ contract: opened.path, plan })}
               onChoosePlan={chooseAndCheckPlan}
+              onStartPlan={startAndCheckPlan}
               payload={planPayload}
               robotName={page?.robot ?? payload?.robot}
               autoName={autoPlanLoaded ? (page?.robot ?? payload?.robot) && (page?.robot ?? payload!.robot).length <= 16 ? `${page?.robot ?? payload!.robot} plan` : planName(`${openedPath!.split(/[\\/]/).pop()!.replace(/\.[^.]*$/, "")}.yaml`) : undefined}
@@ -871,7 +1007,7 @@ export function App() {
             </Panel>
           )
           : mode === "Declare" && opened ? (
-            <DeclareFace selectedPath={declareSel} contractPath={opened.path} expectedRevision={opened.revision} payload={opened.declareForm} onSubmit={submitDeclaration} onReview={submitReview}
+            <DeclareFace key={opened.path} draft={declareDrafts.current[opened.path]} onKeepDraft={(d) => { if (d) declareDrafts.current[opened.path] = d; else delete declareDrafts.current[opened.path]; }} selectedPath={declareSel} contractPath={opened.path} expectedRevision={opened.revision} payload={opened.declareForm} onSubmit={submitDeclaration} onReview={submitReview}
               reviewOpen={declareReview} onShowPart={rowParts(declareSel).length ? () => onJump({ parts: rowParts(declareSel), design: true }) : undefined} />
           )
           : mode === "Declare" || mode === "Plan" || (proMode?.needsRobot && !opened) ? (
@@ -905,7 +1041,7 @@ export function App() {
   const robotGraph = page?.robot_graph ?? undefined;
   const graphLabels = Object.fromEntries((robotGraph?.nodes ?? []).map((n) => [n.id.slice(n.id.indexOf(":") + 1), n.label])); // "w.servo-feed" -> "Servo Feed"
   // A show tool of the Assistant moves this view through the stores and handlers a click uses (subscribed again each render, so the handlers are current).
-  const drawnIds = new Set(meshIds(sceneIds, joints.map((j) => j.name), (page?.links ?? []).flatMap((l) => (l.solids?.length ? [l.name] : []))));
+  const drawnIds = new Set(meshIds(sceneIds, [...joints, ...(closing ?? [])].map((j) => j.name), (page?.links ?? []).flatMap((l) => (l.solids?.length ? [l.name] : []))));
   useEffect(() => window.lockwire?.onAssistantShow?.((m) => applyShow(m, { contract: opened?.path, drawn: drawnIds, pick: pickPart, finding: (i) => jump({ findingIdx: i }), design: () => changeMode("Design"), graph: setGraphOn, isolate: setIsolate, cards: payload?.cards.length ?? 0, known: new Set([...sceneIds, ...joints.map((j) => j.name), ...(page?.links ?? []).map((l) => l.name), ...(robotGraph?.nodes ?? []).map((n) => n.id.slice(n.id.indexOf(":") + 1))]) })));
   // What the Assistant is told about the screen with each question: the one selected part and the open view, nothing else.
   const selectedNode = designPart ? robotGraph?.nodes.find((n) => n.id.slice(n.id.indexOf(":") + 1) === designPart) : undefined;
@@ -922,6 +1058,7 @@ export function App() {
   const onPanelTab = panelTabs.some((p) => p.id === drawerTab);
   return (
     <RobotFile.Provider value={opened?.path}>
+    <UpgradeCopy.Provider value={opened?.revision ? { contract: opened.path, revision: opened.revision, openCopy: (path) => void onOpenLockfile(path) } : undefined}>
     <Shell
       robotName={page?.robot ?? payload?.robot}
       onRobot={payload && (mode !== "Design" || selectedIds.length) ? () => { showWhole(); setMode("Design"); } : undefined}
@@ -931,10 +1068,10 @@ export function App() {
       panels={opened && panelTabs.length ? { open: assistantOpen && onPanelTab, onToggle: () => { if (assistantOpen && onPanelTab) setAssistantOpen(false); else { setDrawerWant({ id: "@panels" }); setAssistantOpen(true); } } } : undefined}
       drawer={<SideDrawer open={assistantOpen && !!opened} onClose={() => setAssistantOpen(false)} cwd={assistantOpen ? opened?.path.replace(/[\\/][^\\/]*$/, "") : undefined} contract={opened?.path} revision={opened?.revision} page={opened?.page} onDeclare={declareFromPanel} onAddWire={addWireFromPanel} want={drawerWant} onTab={setDrawerTab}
         assistant={assistantOpen && opened && (
-        <AssistantPanel contract={opened.path} revision={opened.revision} mode={mode} witness={opened.declareForm.witness.prefill} onName={(declareForm) => setOpened((cur) => (cur?.path === opened.path ? { ...cur, declareForm } : cur))} check={payload ?? undefined} rows={opened.declareForm.rows} labels={graphLabels} context={assistantContext} chat={chats[opened.path] ?? EMPTY_CHAT} onChat={(f) => setChats((m) => ({ ...m, [opened.path]: f(m[opened.path] ?? EMPTY_CHAT) }))} onApplied={async (contract) => { await reloadShown(contract); }} />
+        <AssistantPanel contract={opened.path} revision={opened.revision} mode={mode} witness={opened.declareForm.witness.prefill} onName={(declareForm) => { ++nameSaves.current; setOpened((cur) => (cur?.path === opened.path ? { ...cur, declareForm } : cur)); }} check={payload ?? undefined} rows={opened.declareForm.rows} labels={graphLabels} context={assistantContext} chat={chats[opened.path] ?? EMPTY_CHAT} onChat={(f) => setChats((m) => ({ ...m, [opened.path]: f(m[opened.path] ?? EMPTY_CHAT) }))} onApplied={async (contract) => { await reloadShown(contract); }} />
       )} />}
       onModeChange={changeMode}
-      connected={connected}
+      engine={engine}
       sceneSummary={sceneSummary}
       locked={!payload && !designPreview && !early}
       noView={noView}
@@ -949,6 +1086,7 @@ export function App() {
           sceneKey={sceneKey}
           parts={noView ? [] : sceneParts}
           joints={sceneSource && !noView ? jointsOf(sceneSource) : []}
+          closing={sceneSource && !noView && "closing_joints" in sceneSource ? sceneSource.closing_joints : undefined}
           links={sceneSource && !noView && "links" in sceneSource ? sceneSource.links : []}
           highlight={proMode?.highlights ? proHighlight : highlight}
           selected={mode === "Design" && designHover ? designHover : mode === "Run" && proHighlight.length ? proHighlight.map((h) => h.id) : selectedIds.length > 1 ? selectedIds : selectedIds[0] ?? null}
@@ -965,13 +1103,16 @@ export function App() {
       notices={
         <>
           <FailureBanner />
-          {openError && (() => { const f = explainOpenError(openError); return <div className="open-face-error">
-            <Notice kind="error" action={retryOpen && f.retry ? { label: "Retry opening", onClick: () => void retryOpen() } : { label: "Open a different robot", onClick: () => void onStartFromUrdf() }}>
+          {openError && oldLockReason(openError) !== null && <div className="open-face-error"><RefusalNotice>{openError}</RefusalNotice></div>}
+          {openError && oldLockReason(openError) === null && (() => { const line = openError === POSED_DROP && view.shown ? SHOWN_DROP : openError; /* the sentence and button follow the pose as it is now, not as it was at the drop */ const f = explainOpenError(line); return <div className="open-face-error">
+            <Notice kind="error" action={line === SHOWN_DROP ? { label: "Back to drawn pose", onClick: backToDrawn } : line === POSED_DROP ? { label: "Back to zero", onClick: zeroPose } : retryOpen && f.retry ? { label: "Retry opening", onClick: () => void retryOpen() } : { label: "Open a different robot", onClick: () => void onStartFromUrdf() }}>
               {f.line}{f.raw && <details><summary>Details</summary>{f.raw}</details>}
             </Notice>
           </div>; })()}
           {formatNote && <div className="start-note"><Notice kind="info">{formatNote}</Notice></div>}
           {startNote && <div className="start-note"><Notice kind="info">{startNote}</Notice></div>}
+          {outsideNote && outsideNote.path === opened?.path && <div className="start-note outside-note"><Notice kind="info">{outsideNote.text}</Notice></div>}
+          {checkDoc?.scene_note && <div className="start-note"><Notice kind="info">{checkDoc.scene_note}</Notice></div>}
           {example && <div className="start-note"><Notice kind="info" action={{ label: example.starter === null ? "Save…" : "Save a copy…", onClick: () => void onNewRobot(example.starter, true) }}>{example.starter === null ? "Not saved yet. Save it to keep your work." : "This is an example. Save a copy to keep your changes."}</Notice></div>}
         </>
       }
@@ -992,6 +1133,8 @@ export function App() {
           joints={joints}
           sceneIds={sceneIds}
           result={proResult}
+          testDraft={opened ? drafts.current.test[opened.path] : undefined}
+          onKeepTestDraft={opened ? keepDraft("test", opened.path) : undefined}
           onResult={(result) => { if (documentGeneration.current === renderedGeneration) setProResult(result); }}
           selected={findingSel}
           onSelect={selectResult}
@@ -1000,7 +1143,9 @@ export function App() {
       )}
     </Shell>
     {showKeys && <ShortcutsSheet onClose={() => setShowKeys(false)} />}
+    {guides && <GuidesSheet guides={guides} onClose={() => setGuides(null)} />}
     <FindPart page={page} onPick={(id) => { const again = storeIds.length === 1 && storeIds[0] === id; setSelectedPartId(id); setFitIds((f) => again && drawn.has(id) ? (f.length ? [] : [id, id]) : []); pickPart(id); }} />
+    </UpgradeCopy.Provider>
     </RobotFile.Provider>
   );
 }

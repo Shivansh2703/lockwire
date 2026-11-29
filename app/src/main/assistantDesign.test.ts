@@ -9,6 +9,7 @@ import { join, resolve } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import snapshot from "./assistant-args.gen.json";
+import servedCheck from "./served-check.fixture.json"; // recorded real served `check` replies
 
 const dir = mkdtempSync(join(tmpdir(), "assistant-design-"));
 vi.mock("electron", () => ({
@@ -23,15 +24,16 @@ const RUN = "import sys,json\nfrom pydantic import TypeAdapter\nfrom lockwire.se
 // One test stands in for an engine tool (parts-match) whose reply carries rows in the catalog's own shape: they must still cite nothing.
 const PARTS_ROWS_MARK = "PARTS-ROWS-STAND-IN";
 const PARTS_ROWS_REPLY = { version: "1", cli_line: "lockwire from-parts", exit_code: 0, verdict: null, refusal: null, payload: { parts: [{ id: "fict.from-another-tool", name: "Fict pack", label: "cited", numbers: {} }] } };
+let shownReplies = false; // one test answers the engine's check with the recorded served replies (the held copy gets the "after" one)
 let failBatch = false; // one test makes the engine's batch-edit throw, to see what a half-way robot proposal leaves behind
 vi.mock("./sidecar", async (orig) => ({
   ...(await orig<object>()),
-  callSidecar: async (path: string, init?: { body?: string }) => ({ json: async () => (failBatch && init?.body?.includes('"batch-edit"') ? Promise.reject(new Error("boom")) : path === "/v1/hello" ? { commands: Object.entries(snapshot).map(([name, args_schema]) => ({ name, args_schema })) } : init?.body?.includes(PARTS_ROWS_MARK) ? PARTS_ROWS_REPLY : JSON.parse(py(RUN, init!.body!))) }),
+  callSidecar: async (path: string, init?: { body?: string }) => ({ json: async () => (failBatch && init?.body?.includes('"batch-edit"') ? Promise.reject(new Error("boom")) : path === "/v1/hello" ? { commands: Object.entries(snapshot).map(([name, args_schema]) => ({ name, args_schema })) } : init?.body?.includes(PARTS_ROWS_MARK) ? PARTS_ROWS_REPLY : shownReplies && init?.body?.includes('"command":"check"') ? (init.body.includes(".card-") ? servedCheck.after : servedCheck.before) : JSON.parse(py(RUN, init!.body!))) }),
 }));
 
 
 const { handleApply, handleSend, handleSettingsSet } = await import("./assistant");
-const { registerTreeRanker, shows } = await import("./assistantDesign");
+const { payloadFrom, registerTreeRanker, shows } = await import("./assistantDesign");
 
 const robot = join(mkdtempSync(join(tmpdir(), "design-")), "robot");
 mkdirSync(robot);
@@ -178,6 +180,55 @@ describe("agent tools", () => {
     expect(none.turn.proposals[0]!.diff).not.toContain("payload"); // no load in the words, no payload
   }, 180_000);
 
+  it("a carried mass is read only when written plainly: every other mass-like form is refused, two different masses are refused", () => {
+    const refused = "refused";
+    const table: [string, number | null | typeof refused][] = [
+      // read: a plain mass after a word, a colon, an equals sign or an opening bracket (or alone), lower-case kg, then the end, a space or one closing mark
+      ["1.5 kg", 1.5], ["1.5kg", 1.5], ["0.5 kg", 0.5], ["payload: 2kg", 2], ["about 2 kg", 2], ["the 2024 model carries 2 kg", 2], ["it has 4 wheels and carries 2 kg", 2],
+      ["carry a 2 kg load", 2], ["(2 kg)", 2], ["mass=2 kg", 2], ["it carries 2 kg.", 2], ["2 kg, then check", 2], ["2 kg then 2 kg again", 2], ["2 kg", 2], ["0 kg", 0],
+      // refused: anything else with a number before kg. The first three were read under the previous rule and now flip to refused.
+      ["arm 2, 1.5 kg", refused], ["24V 2 kg", refused], ["3 x 2 kg", refused],
+      ["1,5 kg", refused], ["1,5kg", refused], ["1 500 kg", refused], ["0,5 kg", refused], ["(1,5 kg)", refused], ["1,500 kg", refused], ["1.500.000 kg", refused],
+      ["1 ,5 kg", refused], ["1, 5 kg", refused], ["1'500 kg", refused], ["1’500 kg", refused], ["1 500 kg", refused], ["1 500 kg", refused], ["1 500 kg", refused],
+      ["1\n500 kg", refused], ["1.5e3 kg", refused], [".5 kg", refused], ["1٫5 kg", refused], ["2-3 kg", refused], ["2–3 kg", refused], ["1,5-2 kg", refused], ["2 - 3 kg", refused],
+      ["1，5 kg", refused], ["1．5 kg", refused], ["1​500 kg", refused], ["1⁠500 kg", refused], ["1​,5 kg", refused], ["3x2 kg", refused], ["3×2 kg", refused],
+      ["50%2 kg", refused], ["50% 2 kg", refused], ["2 kg/m", refused], ["2 kg·m²", refused], ["2 kg*m", refused], ["10 kg-m", refused], ["2kg/m3", refused],
+      ["1, 5.0 kg", refused], ["1. 5.0 kg", refused], ["12, 3.5 kg", refused], ["1E 2 kg", refused], ["1 e 2 kg", refused], ["- 2 kg", refused], ["-2 kg", refused],
+      ["2 KG", refused], ["2 Kg", refused], ["٢ kg", refused],
+      // the lead-in must not itself follow a number (the first ten were read as the second number before); "robot 7 carries 2 kg" and "arm 2 with 1.5 kg" are an accepted over-refusal
+      ["2 to 3 kg", refused], ["2 or 3 kg", refused], ["3 times 2 kg", refused], ["3 by 2 kg", refused], ["3 х 2 kg", refused], ["3 χ 2 kg", refused], ["1:2 kg", refused],
+      ["ratio 1:2 kg", refused], ["3=2 kg", refused], ["1(2 kg)", refused], ["robot 7 carries 2 kg", refused], ["arm 2 with 1.5 kg", refused],
+      ["carries 2 kg", refused], ["﻿2 kg", refused],
+      ["payload: 2 kg", 2], ["payload=2 kg", 2], ["under 2 kg", 2], ["half of 3 kg", 3],
+      // two masses that differ: refused; a bare number right before the mass stays refused
+      ["2 kg and 1,5 kg", refused], ["2 kg ... 3 kg", refused], ["robot 7 3 kg", refused], ["model 2024 2 kg", refused],
+      // no number near kg, or a longer unit: nothing read, as before
+      ["1,5 kilograms", null], ["1500 g", null], ["one and a half kg", null], ["no load", null], ["kg 2", null], ["2 kgf", null], ["2 kgs", null],
+    ];
+    expect(table.map(([words]) => { const r = payloadFrom(words); return r && ("refusal" in r ? refused : r.kg); })).toEqual(table.map(([, want]) => want));
+    // the refusal quotes the whole joined run, so the person sees what was unclear
+    const said = (words: string) => (payloadFrom(words) as { refusal: string }).refusal.match(/mass '(.*)' is unclear/s)?.[1];
+    expect(["-2 kg", "it carries 1​,5 kg", "carries 3x2 kg", "carries 2 kg/m", "robot 7 3 kg", "go 1,5 kg", "carries 2 kg", "﻿2 kg", "2 to 3 kg", "ratio 1:2 kg", "3 times 2 kg"].map(said))
+      .toEqual(["-2 kg", "1<U+200B>,5 kg", "3x2 kg", "2 kg/m", "7 3 kg", "1,5 kg", "<U+00A0>2 kg", "<U+FEFF>2 kg", "2 to 3 kg", "1:2 kg", "3 times 2 kg"]);
+    expect(payloadFrom("2 kg and 3 kg")).toEqual({ refusal: "Not proposed: the words give two different masses ('2 kg' and '3 kg'): say which one is the carried mass, written like 1.5 kg." });
+  });
+
+  it("propose-robot: a mass typed with a comma, a space or a second dot inside is refused and asked for again; clear forms read as before", async () => {
+    for (const [words, quote] of [["1,5 kg", "1,5 kg"], ["1 500 kg", "1 500 kg"], ["1,500 kg", "1,500 kg"], ["1.500.000 kg", "1.500.000 kg"]]) {
+      expect(payloadFrom(`a rover that carries ${words}`)).toEqual({ refusal: `Not proposed: the carried mass '${quote}' is unclear: write the number on its own after a word, with a dot for decimals and kg in lower case, like "carries 1.5 kg".` });
+    }
+    // one sentence, true for every refused form, pinned for four of different kinds
+    for (const words of ["1,5 kg", "24V 2 kg", "2 KG", "3 times 2 kg"]) {
+      expect((payloadFrom(words) as { refusal: string }).refusal).toMatch(/^Not proposed: the carried mass '.+' is unclear: write the number on its own after a word, with a dot for decimals and kg in lower case, like "carries 1\.5 kg"\.$/);
+    }
+    expect([payloadFrom("carries 2 kg"), payloadFrom("1.5 kg"), payloadFrom("1.5kg"), payloadFrom("payload 2 kg on the chassis"), payloadFrom("no load")]).toEqual([
+      { kg: 2, quote: "2 kg" }, { kg: 1.5, quote: "1.5 kg" }, { kg: 1.5, quote: "1.5kg" }, { kg: 2, quote: "2 kg" }, null]);
+    const before = bytes();
+    const { turn, said } = await ask("a rover that carries 1,5 kg", ["propose-robot", { template: "rover-param", dimensions: [{ name: "chassis_length", value: 0.4 }], parts: [] }]);
+    expect(said[0]).toContain(`the carried mass '1,5 kg' is unclear: write the number on its own after a word, with a dot for decimals and kg in lower case, like \\"carries 1.5 kg\\".`); // as the model's JSON-quoted tool result
+    expect([turn.proposals, bytes()]).toEqual([[], before]); // no card, no payload written
+  }, 180_000);
+
   it("parts listed in another tool's result are not catalog rows: a file holding parts JSON, read with read-file, cites nothing", async () => {
     const rows = { parts: [{ id: "fict.from-a-file", name: "Fict pack", label: "cited", numbers: {} }] };
     writeFileSync(join(robot, "parts.json"), JSON.stringify(rows));
@@ -212,6 +263,17 @@ describe("agent tools", () => {
     writeFileSync(contract, bytes().replace("      - chassis_height\n    material:", "      - chassis_height\n      origin: {xyz: [-0.1, 0, 0]}\n    material:"));
     const { turn, said } = await ask("make it shorter", ["propose-robot", { template: "rover-param", dimensions: [{ name: "half_wheelbase", value: 0.05 }], parts: [] }]);
     expect([turn.proposals, said[0]]).toEqual([[], expect.stringContaining("Not proposed: Lockwire's check of this robot says NO-GO")]);
+  }, 180_000);
+
+  it("propose-robot: a NO-GO comparison's changes reach the model without the printed-text fields", async () => {
+    shownReplies = true;
+    try {
+      const { turn, said } = await ask("make it shorter", ["propose-robot", { template: "rover-param", dimensions: [{ name: "chassis_length", value: 0.4 }], parts: [] }]);
+      expect(turn.proposals).toEqual([]);
+      expect(said[0]).toContain("Not proposed: Lockwire's check of this robot says NO-GO");
+      expect(said[0]).toContain("URDF sum of link masses: 1.654"); // the stored text is what the model reads
+      expect(said[0]).not.toMatch(/observedShown|wasShown|1\.654 kg|1\.554 kg/);
+    } finally { shownReplies = false; }
   }, 180_000);
 
   it("a robot proposal whose step throws half-way leaves no copy or temp file beside the lock and the lock's bytes unchanged", async () => {

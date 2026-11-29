@@ -33,7 +33,9 @@ this module's request models import without them.
 
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
+import errno
 import hmac
 import json
 import logging
@@ -42,6 +44,7 @@ import os
 import secrets
 import sys
 import threading
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Callable, Literal, Union
 
@@ -123,14 +126,14 @@ def _document_reply(cli_line: str, document: dict[str, Any]) -> RunReply:
     )
 
 
-def _named(error: Exception | str, *files: str) -> str:
+def _named(error: Exception | str, *files: str, reading: bool = False) -> str:
     """A refusal in the command line's plain words, each file by its name only: the app and a
     recording must never show this computer's folders."""
     if isinstance(error, OSError) and error.filename is not None:
         from lockwire.cli import plain_os_error  # noqa: PLC0415 - the CLI's one wording
 
         name = Path(str(error.filename)).name
-        error = plain_os_error(type(error)(error.errno, error.strerror, name))
+        error = plain_os_error(type(error)(error.errno, error.strerror, name), reading=reading)
     text = str(error)
     for file in files:
         folders = {Path(file).absolute().parent}
@@ -146,7 +149,7 @@ def _named(error: Exception | str, *files: str) -> str:
 def _no_contract(path: Path) -> str | None:
     """The CLI's own words for a missing contract, so a refusal reads the same
     through every door. ``None`` when the file is there and the failure is real."""
-    return None if path.exists() else f"no contract at {path}"
+    return None if path.exists() else f"no lockfile at {path}"
 
 
 # ---------------------------------------------------------------------------
@@ -188,6 +191,16 @@ class SceneRequest(_StrictArgs):
 class PlanArgs(_StrictArgs):
     contract: str
     plan: str
+
+
+class PlanStartArgs(_StrictArgs):
+    contract: str
+
+
+class UpgradeArgs(_StrictArgs):
+    contract: str
+    out: str
+    expected_revision: str
 
 
 class DescribeArgs(_StrictArgs):
@@ -335,6 +348,8 @@ class CommitArgs(_StrictArgs):
 class UndoArgs(_StrictArgs):
     contract: str
     source: str = "HEAD"
+    #: "last": undo the last change (today's behaviour). "version": put the lock back as it was at `source`.
+    mode: Literal["last", "version"] = "last"
     apply: bool = False
     expected_revision: str | None = None
 
@@ -583,6 +598,16 @@ class PlanCommand(BaseModel):
     args: PlanArgs
 
 
+class PlanStartCommand(BaseModel):
+    command: Literal["plan-start"] = "plan-start"
+    args: PlanStartArgs
+
+
+class UpgradeCommand(BaseModel):
+    command: Literal["upgrade"] = "upgrade"
+    args: UpgradeArgs
+
+
 class DescribeCommand(BaseModel):
     command: Literal["describe"] = "describe"
     args: DescribeArgs = Field(default_factory=DescribeArgs)
@@ -732,17 +757,33 @@ def _cached_scene(contract_path: Path) -> tuple[Any, str | None]:
     # `None` alone means this scene is unselected and can use the root cache.
     cached = None if external_assets is not None else _SCENE_CACHE.get(key)
     if cached is None:
-        cached = load_scene_any(scene_path, external_assets=external_assets)
+        cached = load_scene_any(
+            scene_path,
+            external_assets=external_assets,
+            xacro_args=api._selected_xacro_args(loaded_contract, contract_path, scene_path),
+        )
         # Raw bytes on both sides: `asset_sha256` hashes the xacro-expanded bytes.
         if sha256(scene_path.read_bytes()).hexdigest() != digest:
             raise SceneRefusal(f"{scene_path}: selected asset changed while loading.")
         if external_assets is None:
             _SCENE_CACHE[key] = cached
-    return cached, f"{scene_path.name} (found beside the contract)"
+    return cached, f"{scene_path.name} (found beside the lockfile)"
 
 
 # ---------------------------------------------------------------------------
 # Handlers. Each reuses the same functions cli.py's matching command calls.
+
+
+def _show_observed(document: dict[str, Any]) -> None:
+    """Served door only: a finding whose printed ``observed`` carries a unit the stored text lacks
+    also carries that printed text as ``observed_shown`` (``observed_text``, the one rule).
+    The stored ``observed`` is untouched; ``check --json`` never has the field."""
+    from lockwire.report import Finding, observed_text  # noqa: PLC0415
+
+    for row in document.get("findings", []):
+        shown = observed_text(Finding.model_construct(quantity=row["quantity"], observed=row["observed"]))
+        if shown != row["observed"]:
+            row["observed_shown"] = shown
 
 
 def _handle_check(command: CheckCommand) -> RunReply:
@@ -764,19 +805,24 @@ def _handle_check(command: CheckCommand) -> RunReply:
             evidence_root=command.evidence_root,
             expected_revision=command.expected_revision,
         )
-        scene, scene_source = _cached_scene(Path(args.contract))
         loaded_contract = load_contract(Path(args.contract))
         from lockwire.scene_view import scene_asset_identity
 
-        identity = (
-            scene_asset_identity(loaded_contract, scene, Path(args.contract))
-            if scene is not None
-            else {}
-        )
+        try:
+            scene, scene_source = _cached_scene(Path(args.contract))
+            identity = (
+                scene_asset_identity(loaded_contract, scene, Path(args.contract))
+                if scene is not None
+                else {}
+            )
+        except SceneRefusal as error:  # a discovered scene refused: the verdict stands, no 3D
+            scene, scene_source, identity = None, None, {}
+            document["scene_note"] = api.scene_fallback_note(error, args.contract)
     except ModelFileRefusal as error:  # refused, not a load failure: exit 2 as at every door
         return _refusal(cli_line, 2, str(error))
     except (*_LOAD_ERRORS, SceneRefusal) as error:
-        return _refusal(cli_line, 1, _no_contract(Path(args.contract)) or str(error))
+        return _refusal(cli_line, 2, _no_contract(Path(args.contract)) or str(error))
+    _show_observed(document)
     if scene is not None:
         current_hash = _scene_hash(scene)
         if scene_request is not None and scene_request.have == current_hash:
@@ -819,9 +865,9 @@ def _handle_what_if(args: WhatIfArgs) -> RunReply:
             or args.expected_revision != args.expected_revision.lower()
             or any(character not in "0123456789abcdef" for character in args.expected_revision)
         ):
-            raise ValueError("expected_revision must be the full lowercase raw contract sha256")
+            raise ValueError("expected_revision must be the full lowercase raw lockfile sha256")
         if contract_revision(args.contract) != args.expected_revision:
-            raise ValueError("contract changed since it was opened; reload before comparing")
+            raise ValueError("lockfile changed since it was opened; reload before comparing")
         document = plugins.pick("what_if", api.what_if)(
             args.contract,
             [
@@ -886,6 +932,7 @@ def _handle_swap_preview(args: SwapPreviewArgs) -> RunReply:
         "joint": pv.joint,
         "current": pv.current,
         "load_nm": round(pv.load, 3),
+        "load_basis": pv.basis,
         "chosen": pv.chosen.id if pv.chosen else None,
         "delta_g": round(pv.delta_g, 3),
         "candidates": [
@@ -899,7 +946,7 @@ def _handle_swap_preview(args: SwapPreviewArgs) -> RunReply:
             | {"status": k.status, "was": k.was, "ratio": capped(k.ratio), "dropped": k.dropped}
             for k in pv.knock_on
         ],
-        "notes": pv.notes,
+        "notes": pv.standing + pv.notes,
     }
     return _ok(cli_line, exit_code=0, verdict=None, payload=payload)
 
@@ -1006,7 +1053,7 @@ def _label_findings(document: dict[str, Any], contract: str) -> None:
 def _handle_plan(args: PlanArgs) -> RunReply:
     cli_line = f"lockwire plan {args.contract} {args.plan}"
     try:
-        for file, what in ((args.contract, "contract"), (args.plan, "plan file")):
+        for file, what in ((args.contract, "lockfile"), (args.plan, "plan file")):
             if not Path(file).exists():  # the CLI's check, with the file's name
                 return _refusal(cli_line, 2, f"{what} {_named(file, file)} not found; check the path")
         document = api.plan(args.contract, args.plan)
@@ -1020,8 +1067,43 @@ def _handle_plan(args: PlanArgs) -> RunReply:
             if index and index[0].isdigit() and int(index[0]) < len(by_step):
                 step["targets"] = by_step[int(index[0])]
     except _LOAD_ERRORS as error:
-        return _refusal(cli_line, 2, _named(error, args.contract, args.plan))
+        return _refusal(cli_line, 2, _named(error, args.contract, args.plan, reading=True))
     return _document_reply(cli_line, document)
+
+
+def _handle_plan_start(args: PlanStartArgs) -> RunReply:
+    """Write a starter plan beside the lock, never over an existing one (`written` False then)."""
+    from lockwire.start_operation import start_plan  # noqa: PLC0415
+
+    cli_line = f"lockwire plan-start {args.contract}"
+    try:
+        if not Path(args.contract).exists():
+            return _refusal(cli_line, 2, f"lockfile {_named(args.contract, args.contract)} not found; check the path")
+        result = start_plan(args.contract)
+    except _LOAD_ERRORS as error:
+        # the lock was read before this handler ran (dispatch refuses an unreadable one), so a permission fault here is the write
+        return _refusal(cli_line, 2, _named(error, args.contract))
+    return _ok(cli_line, exit_code=0, verdict=None, payload=result)
+
+
+def _handle_upgrade(args: UpgradeArgs) -> RunReply:
+    """Write a current-format COPY of an older lock beside it, never over any file; the original is
+    not touched. Reply: where it went and the engine's own "what changes" lines."""
+    cli_line = f"lockwire upgrade {args.contract} --out {args.out}"
+    try:  # a missing lock, or a link that dangles, is "not found" before any talk of where the copy sits
+        Path(args.contract).stat()
+    except _LOAD_ERRORS as error:
+        return _refusal(cli_line, 2, _named(error, args.contract))
+    contract, out = Path(args.contract).resolve(), Path(args.out).resolve()
+    if out.parent != contract.parent:
+        return _refusal(cli_line, 2, "the upgraded copy must sit beside the lockfile")
+    try:
+        notes = api.upgrade(contract, out=out, expected_revision=args.expected_revision)
+    except FileExistsError:
+        return _refusal(cli_line, 2, f"{out.name} is already there; Lockwire will not write over it")
+    except _LOAD_ERRORS as error:
+        return _refusal(cli_line, 2, _named(error, args.contract, args.out))
+    return _ok(cli_line, exit_code=0, verdict=None, payload={"path": str(out), "written": True, "notes": notes})
 
 
 def _handle_describe(args: DescribeArgs) -> RunReply:
@@ -1061,7 +1143,7 @@ def _handle_report(args: ReportArgs) -> RunReply:
     cli_line = " ".join(cli_line_parts)
     contract_path = Path(args.contract)
     if not contract_path.is_file():
-        return _refusal(cli_line, 1, f"no contract at {contract_path}")
+        return _refusal(cli_line, 1, f"no lockfile at {contract_path}")
     try:
         loaded = load_contract(contract_path)
     except _LOAD_ERRORS as error:
@@ -1098,7 +1180,7 @@ def page_reply(
     cli_line = f"lockwire check {args.contract}"
     contract_path = Path(args.contract)
     if not contract_path.exists():
-        return _refusal(cli_line, 1, f"no contract at {contract_path}")
+        return _refusal(cli_line, 1, f"no lockfile at {contract_path}")
     try:
         loaded = load_contract(contract_path)
     except _LOAD_ERRORS as error:
@@ -1372,17 +1454,20 @@ def _handle_commit(args: CommitArgs) -> RunReply:
 def _handle_findings_export(args: FindingsExportArgs) -> RunReply:
     from lockwire import findings_export
     from lockwire.checks import run_record_checks
+    from lockwire.copy import names_of
 
     cli_line = f"lockwire check {args.contract} --format {args.format}"
     try:
-        findings = run_record_checks(load_contract(Path(args.contract)), contract_path=Path(args.contract))
+        contract = load_contract(Path(args.contract))
+        findings = run_record_checks(contract, contract_path=Path(args.contract))
     except _LOAD_ERRORS as error:
         return _refusal(cli_line, 2, str(error))
-    payload = {
-        "rows": findings_export.rows(findings),
-        "verdict": findings_export.verdict_row(findings),
-        "text": findings_export.table(findings, findings, "," if args.format == "csv" else "\t"),
-    }
+    with names_of(contract):
+        payload = {
+            "rows": findings_export.rows(findings),
+            "verdict": findings_export.verdict_row(findings),
+            "text": findings_export.table(findings, findings, "," if args.format == "csv" else "\t"),
+        }
     return _ok(cli_line, exit_code=0, verdict=None, payload=payload)
 
 
@@ -1412,7 +1497,7 @@ def _handle_export(args: ExportArgs) -> RunReply:
             kw = {} if args.segments is None else {"segments": args.segments}
             written, notes = export_model.write_mesh(
                 loaded.model, out, fmt, args.units or "m", force=args.force,
-                source_root=contract.parent, **kw,
+                source_root=contract.parent, contract=contract, **kw,
             )
         else:
             written = [
@@ -1430,7 +1515,7 @@ def _handle_export(args: ExportArgs) -> RunReply:
 
 def _handle_undo(args: UndoArgs) -> RunReply:
     cli_line = f"lockwire undo {args.contract} --source {args.source}"
-    plan = vcs.undo_plan(args.contract, source=args.source)
+    plan = vcs.undo_plan(args.contract, source=args.source, mode=args.mode)
     if args.apply:
         if args.expected_revision is None:
             vcs.apply_undo(plan)
@@ -1601,6 +1686,8 @@ _FREE_COMMANDS = {
     "what-if": plugins.ServeCommand(_handle_what_if, WhatIfArgs, WhatIfCommand),
     "explain-finding": plugins.ServeCommand(_handle_explain_finding, ExplainFindingArgs, ExplainFindingCommand),
     "plan": plugins.ServeCommand(_handle_plan, PlanArgs, PlanCommand),
+    "plan-start": plugins.ServeCommand(_handle_plan_start, PlanStartArgs, PlanStartCommand),
+    "upgrade": plugins.ServeCommand(_handle_upgrade, UpgradeArgs, UpgradeCommand),
     "describe": plugins.ServeCommand(_handle_describe, DescribeArgs, DescribeCommand),
     "declare-form": plugins.ServeCommand(_handle_declare_form, DeclareFormArgs, DeclareFormCommand),
     "report": plugins.ServeCommand(_handle_report, ReportArgs, ReportCommand),
@@ -1688,6 +1775,32 @@ def _sidecar_write_needs_revision(body: Any) -> bool:
     return body.args.apply if body.command == "undo" else not body.args.dry_run
 
 
+#: The arguments every served command only READS (a lock, a diff side, a plan, a sim model, the
+#: model `start` reads). A write target (`out` of report/export/describe) is not here: its failure
+#: keeps the "cannot write" line. ``start`` also reads the lock at `out` when it overwrites it.
+_READ_ARGS = ("contract", "a", "b", "plan", "sim", "urdf")
+
+
+def _unreadable(body: Any) -> str | None:
+    """The first file the request names that is there but cannot be read, as the request named it."""
+    args = getattr(body, "args", None)
+    names = [getattr(args, key, None) for key in _READ_ARGS]
+    if body.command == "start" and getattr(args, "overwrite", False):
+        names.append(getattr(args, "out", None))
+    for name in names:
+        if not name:
+            continue
+        try:
+            os.stat(name)
+        except PermissionError:  # a folder on the way cannot be entered
+            return str(name)
+        except (OSError, ValueError):  # missing, or no file at all: the handler says so
+            continue
+        if not os.access(name, os.R_OK):
+            return str(name)
+    return None
+
+
 def dispatch(body: Any, state: Any = None) -> RunReply:
     """Run one parsed request. A plugin's command gets `(body, state)`, `state` being
     the app's `app.state`; a free handler gets its `args` (`check` its whole command)."""
@@ -1696,8 +1809,11 @@ def dispatch(body: Any, state: Any = None) -> RunReply:
             return _refusal(
                 f"lockwire {body.command}",
                 2,
-                "expected_revision is required before applying a sidecar edit; reload first",
+                "expected_revision is required before applying an edit; reload first",
             )
+        if (cannot := _unreadable(body)) is not None:  # a refusal (exit 2), never a crash or a raw Errno
+            denied = PermissionError(errno.EACCES, "Permission denied", cannot)
+            return _refusal(f"lockwire {body.command}", 2, _named(denied, cannot, reading=True))
         if body.command in plugins.SERVE_COMMANDS:
             return plugins.SERVE_COMMANDS[body.command].handler(body, state)
         handler = _FREE_COMMANDS[body.command].handler
@@ -1769,9 +1885,18 @@ def create_app(
 
     plugins.ensure()
     table = commands()
-    app = FastAPI(title="lockwire sidecar", version=__version__)
+
+    @asynccontextmanager
+    async def lifespan(_app):  # noqa: ANN001, ANN202 - starlette's shape
+        yield
+        # Server stopping: tell whatever a plugin started for the app (a running job) to stop.
+        for hook in app.state.shutdown_hooks:
+            await asyncio.to_thread(hook)
+
+    app = FastAPI(title="lockwire sidecar", version=__version__, lifespan=lifespan)
     app.state.token = token
     app.state.robot = robot
+    app.state.shutdown_hooks = []  # a plugin's setup appends zero-argument callables
     for setup in plugins.SERVE_SETUP:
         setup(app.state)
 

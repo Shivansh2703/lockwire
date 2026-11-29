@@ -21,6 +21,8 @@ window.matchMedia = (() => ({ addEventListener() {}, removeEventListener() {} })
 vi.stubGlobal("requestAnimationFrame", () => 0);
 vi.stubGlobal("cancelAnimationFrame", () => {});
 
+import FIVEBAR from "./fixtures/fivebar-scene.json"; // engine page payload for tests/fixtures/fivebar.sdf (joints, closing_joints, links)
+
 const { RobotView } = await import("./RobotView");
 const { useScene } = await import("./Canvas");
 
@@ -43,6 +45,22 @@ describe("RobotView link primitives", () => {
     expect(ctx.meshes.filter((m) => m.userData.primitive)).toHaveLength(1);
     show([]);
     expect(ctx.meshes).toHaveLength(0);
+    act(() => root.unmount());
+  });
+});
+
+describe("RobotView closing joint", () => {
+  it("draws a five-bar's closing joint like every other joint: six joint markers", () => {
+    let ctx!: ReturnType<typeof useScene>;
+    const Grab = () => { ctx = useScene(); return null; };
+    const root = createRoot(document.createElement("div"));
+    act(() => root.render(<RobotView sceneKey="fivebar" joints={FIVEBAR.joints as never} closing={FIVEBAR.closing_joints as never} links={FIVEBAR.links as never}><Grab /></RobotView>));
+    const markers = ctx.meshes.filter((m) => m.userData.partId && !m.userData.bone && !m.userData.ring);
+    expect(markers.map((m) => m.userData.partId).sort()).toEqual(["a", "b", "closure", "knee", "link", "tail"]);
+    const pin = markers.find((m) => m.userData.partId === "closure")!;
+    expect(pin.position.toArray().map((v) => +v.toFixed(6))).toEqual([0.06, 0, -0.04]); // where the file puts the pin
+    expect(pin.geometry.type).toBe(markers.find((m) => m.userData.partId === "knee")!.geometry.type);
+    expect(ctx.meshes.some((m) => m.userData.ring && m.userData.partId === "closure")).toBe(true);
     act(() => root.unmount());
   });
 });

@@ -1,0 +1,208 @@
+{
+ "joints": [
+  {
+   "name": "a",
+   "type": "revolute",
+   "parent": "base",
+   "child": "crank_a",
+   "parent_name": "Base",
+   "child_name": "Crank a",
+   "position": [
+    0.02,
+    0.0,
+    0.0
+   ],
+   "axis": [
+    0.0,
+    1.0,
+    0.0
+   ],
+   "rpy": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "origin_mm": [
+    20.0,
+    0.0,
+    0.0
+   ],
+   "lower": -0.6,
+   "upper": 0.6,
+   "effort": 0.0001,
+   "headroom": null,
+   "tip": null
+  },
+  {
+   "name": "b",
+   "type": "revolute",
+   "parent": "base",
+   "child": "crank_b",
+   "parent_name": "Base",
+   "child_name": "Crank b",
+   "position": [
+    -0.02,
+    0.0,
+    0.0
+   ],
+   "axis": [
+    0.0,
+    1.0,
+    0.0
+   ],
+   "rpy": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "origin_mm": [
+    -20.0,
+    0.0,
+    0.0
+   ],
+   "lower": -0.6,
+   "upper": 0.6,
+   "effort": 3.0,
+   "headroom": null,
+   "tip": null
+  },
+  {
+   "name": "link",
+   "type": "revolute",
+   "parent": "crank_a",
+   "child": "short_link",
+   "parent_name": "Crank a",
+   "child_name": "Short",
+   "position": [
+    0.06,
+    0.0,
+    0.0
+   ],
+   "axis": [
+    0.0,
+    1.0,
+    0.0
+   ],
+   "rpy": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "origin_mm": [
+    39.99999999999999,
+    0.0,
+    0.0
+   ],
+   "lower": -2.0,
+   "upper": 2.0,
+   "effort": null,
+   "headroom": null,
+   "tip": null
+  },
+  {
+   "name": "knee",
+   "type": "revolute",
+   "parent": "crank_b",
+   "child": "shin",
+   "parent_name": "Crank b",
+   "child_name": "Shin",
+   "position": [
+    -0.06,
+    0.0,
+    0.0
+   ],
+   "axis": [
+    0.0,
+    1.0,
+    0.0
+   ],
+   "rpy": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "origin_mm": [
+    -39.99999999999999,
+    0.0,
+    0.0
+   ],
+   "lower": -2.0,
+   "upper": 2.0,
+   "effort": null,
+   "headroom": null,
+   "tip": null
+  },
+  {
+   "name": "tail",
+   "type": "revolute",
+   "parent": "base",
+   "child": "tail",
+   "parent_name": "Base",
+   "child_name": "Tail",
+   "position": [
+    -0.1,
+    0.0,
+    0.0
+   ],
+   "axis": [
+    0.0,
+    1.0,
+    0.0
+   ],
+   "rpy": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "origin_mm": [
+    -100.0,
+    0.0,
+    0.0
+   ],
+   "lower": -0.6,
+   "upper": 0.6,
+   "effort": 0.0001,
+   "headroom": {
+    "needed_nm": 0.04905000000000001,
+    "available_nm": 0.0001,
+    "ratio": 0.002038735983690112
+   },
+   "tip": null
+  }
+ ],
+ "closing_joints": [
+  {
+   "name": "closure",
+   "type": "revolute",
+   "parent": "short_link",
+   "child": "shin",
+   "parent_name": "Short",
+   "child_name": "Shin",
+   "position": [
+    0.06,
+    0.0,
+    -0.04
+   ],
+   "axis": [
+    0.0,
+    1.0,
+    0.0
+   ],
+   "rpy": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "origin_mm": [
+    0.0,
+    0.0,
+    -40.0
+   ],
+   "lower": -2.0,
+   "upper": 2.0,
+   "effort": null,
+   "headroom": null,
+   "tip": null
+  }
+ ]
+}

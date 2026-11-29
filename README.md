@@ -21,7 +21,7 @@ uvx lockwire check robot.urdf
 ```
 
 No robot file yet? This writes a small example arm, with its power and wiring, into the current folder
-and checks it:
+(two files, `lockwire.yaml` and `lockwire.plan.yaml`) and checks it:
 
 ```bash
 uvx lockwire start --example arm-power
@@ -64,7 +64,9 @@ uvx lockwire start robot.urdf
 This writes `lockwire.yaml`, the robot's physics lockfile: every link's mass, centre of mass and
 inertia, every joint limit, and a hash of the model's structure. Commit it next to your model.
 From now on `uvx lockwire check` checks the lockfile, and a mass or joint limit edited in the
-model without re-locking is a NO-GO that names the value.
+model without re-locking is a NO-GO that names the value. Keep the model file beside the lockfile:
+without it `check` gives no verdict. To re-lock after a change you meant to make, run
+`uvx lockwire start robot.urdf --force`; it keeps what you declared, and `--force --fresh` starts over.
 
 ## Run it in CI
 
@@ -94,8 +96,9 @@ uvx lockwire agent-setup
 ```
 
 The first line gives Claude Code the checks over MCP. `agent-setup` writes the agent rules into
-AGENTS.md and the Claude Code one, plus a pre-commit config and the CI workflow.
-Cursor, Claude Desktop and other agents: [docs/guides/agents.md](https://github.com/Shivansh2703/lockwire/blob/main/docs/guides/agents.md).
+AGENTS.md and the Claude Code one, plus a pre-commit config and the CI workflow. In a git repository, run `pre-commit install` once so
+the hook runs on every commit.
+Cursor and other agents: [docs/guides/agents.md](https://github.com/Shivansh2703/lockwire/blob/main/docs/guides/agents.md).
 
 ## No robot file? Try an example
 

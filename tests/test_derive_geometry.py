@@ -62,6 +62,7 @@ def _arm_text(
     data["model"]["zero_mass_links"] = []
     param = {"name": "arm_length", "value": length}
     data["params"] = [{**param, "unit": unit} if unit else param]
+    data["lockfile_end"] = data.pop("lockfile_end")  # a section added above must not come after the end line
     out = StringIO()
     yml.dump(data, out)
     return out.getvalue()

@@ -1,9 +1,13 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setJointPose, zeroPose } from "./scene/viewState";
 import { setUnits } from "./units";
+import { UpgradeCopy } from "./RefusalNotice";
 import { DesignControls, rotateBy, PLACED_SOURCE, TipReadout, type DesignEditReply, type DesignEditRequest } from "./DesignControls";
 import type { CheckPayload, RobotJoint } from "../shared/api.gen";
 
@@ -44,10 +48,32 @@ function pick(label: string) {
 const addSource = () => act(() => [...container.querySelectorAll("button")].find((b) => b.textContent === "Add a source")!.click());
 async function submit() { await act(async () => { container.querySelector<HTMLFormElement>("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); }); }
 
+const OLD_LOCK = readFileSync(join(__dirname, "../../../tests/fixtures/legacy_move_refusal.txt"), "utf8").trim().replace("SHA", "b".repeat(64));
+
 describe("DesignControls", () => {
+  const typeMove = async () => { for (const k of ["g", "x", "5", "Enter"]) await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true })); }); };
+
+  it("a typed move refused for an old lock offers Upgrade a copy, not the terminal command", async () => {
+    const onEdit = vi.fn(async (_request: DesignEditRequest) => ({ written: false, refusal: OLD_LOCK }));
+    act(() => { root.render(<UpgradeCopy.Provider value={{ contract: "/r/robot.yaml", revision: "b".repeat(64), openCopy: vi.fn() }}><DesignControls contract="robot.yaml" expectedRevision="revision" selectedPartId="dev.gripper" positionMm={[100, 200, 300]} rpyRad={[0.1, 0.2, 0.3]} onEdit={onEdit} onReopen={async () => payload} onPayload={vi.fn()} /></UpgradeCopy.Provider>); });
+    await typeMove();
+    const toast = document.querySelector(".typed-move")!;
+    expect([...toast.querySelectorAll("button")].map((b) => b.textContent)).toContain("Upgrade a copy");
+    expect(toast.textContent).not.toContain("lockwire upgrade");
+  });
+
+  it("a typed move with an ordinary refusal still shows the plain toast", async () => {
+    const { onEdit } = render({ written: false, refusal: "refused: out of reach" });
+    await typeMove();
+    expect(onEdit).toHaveBeenCalled();
+    const toast = document.querySelector(".typed-move")!;
+    expect(toast.textContent).toBe("refused: out of reach");
+    expect(toast.querySelector("button")).toBeNull();
+  });
+
   it("distinguishes a saved write from refresh failure and retries only the read", async () => {
     const onEdit = vi.fn().mockResolvedValue({ written: true, refusal: null });
-    const onReopen = vi.fn().mockRejectedValueOnce(new Error("sidecar stopped")).mockResolvedValue(payload);
+    const onReopen = vi.fn().mockRejectedValueOnce(new Error("the engine stopped")).mockResolvedValue(payload);
     const onPayload = vi.fn();
     act(() => root.render(<DesignControls contract="robot.yaml" expectedRevision="revision" selectedPartId="dev.gripper" positionMm={[100, 200, 300]} onEdit={onEdit} onReopen={onReopen} onPayload={onPayload} />));
     expect(container.querySelector("button[type=submit]")).toBeNull(); // nothing changed: no Apply

@@ -98,7 +98,7 @@ def _loss_report(contract: Contract) -> list[str]:
     rail_totals, *_ = power_rollup(contract, "nominal")
     rails = ", ".join(sorted(rail_totals)) if rail_totals else "none declared"
     return [
-        f"shared-rail power budgets are not carried: this contract rolls up {rails}; "
+        f"shared-rail power budgets are not carried: this lockfile rolls up {rails}; "
         "a per-device manifest has no field for a rail's capacity or headroom.",
         "frame references are not carried: joint/link membership and the URDF frame tree "
         "(mount frames, drives_joint pairings) have no place in a per-device manifest.",

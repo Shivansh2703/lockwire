@@ -6,7 +6,9 @@ import { shownDiff, type AssistantComparison, type AssistantContext, type Assist
 import { inFolder } from "../shared/paths";
 import type { CheckFacePayload } from "./checkFacePayload";
 import { VERDICT } from "./FindingList";
+import { FormattedAnswer } from "./answerFormat";
 import { Button, Disclosure, Field, Icon, IconButton, Notice, Panel, StatusPill, type Status } from "./kit";
+import { RefusalNotice, oldLockReason } from "./RefusalNotice";
 
 /** One finding of a turn's check, in the Check screen's own words; `finding` is the engine's path, kept only to ask for it to be shown. */
 type Row = { severity: Status; title: string; line: string; finding: string };
@@ -72,11 +74,30 @@ function Answer({ text, ungrounded, proposed }: { text: string; ungrounded?: str
   const spelled = (list?: string[]) => (list ?? []).flatMap((u) => (SPACED[u] ? [u, SPACED[u]] : [u]));
   const after = new Set(spelled(proposed)), unverified = new Set(spelled(ungrounded));
   const items = [...new Set([...unverified, ...after])].sort((a, b) => b.length - a.length);
-  if (!items.length) return <>{text}</>;
+  if (!items.length) return <FormattedAnswer text={text} marker={(runs) => runs} />;
   const find = new RegExp(`(${items.map((u) => (/^[-−\d]/.test(u) ? `(?<![\\w.])${esc(u)}(?![A-Za-z])` : `(?<![\\w-])${esc(u)}(?![\\w-])`)).join("|")})`, "g");
   // The same dotted mark for both: an unverified word, or one only a proposal supports, whose words say which.
   const why = (part: string) => (after.has(part) && !unverified.has(part) ? AFTER : "unverified");
-  return <>{text.split(find).map((part, i) => (i % 2 ? <span key={i} className="assistant-unverified" title={why(part)}>{part}<span className="kit-sr"> ({why(part)})</span></span> : part))}</>;
+  // The dotted marks are found on the joined plain reading of a line (marks removed) and mapped back onto its runs, so "9 kg" written "**9** kg" is
+  // marked in both parts: each part gets the dotted span and only the last one carries the screen-reader label.
+  const marker = (runs: string[]): ReactNode[] => {
+    const hits = [...runs.join("").matchAll(find)].map((m) => [m.index, m.index + m[0].length, m[0]] as const);
+    let at = 0;
+    return runs.map((run, r) => {
+      const from = at, to = (at += run.length), out: ReactNode[] = [];
+      let cut = from;
+      for (const [s, e, word] of hits) {
+        if (e <= from || s >= to) continue;
+        const a = Math.max(s, from), b = Math.min(e, to);
+        if (a > cut) out.push(run.slice(cut - from, a - from));
+        out.push(<span key={`${s}-${r}`} className="assistant-unverified" title={why(word)}>{run.slice(a - from, b - from)}{e <= to && <span className="kit-sr"> ({why(word)})</span>}</span>);
+        cut = b;
+      }
+      if (cut < to) out.push(run.slice(cut - from));
+      return out;
+    });
+  };
+  return <FormattedAnswer text={text} marker={marker} />;
 }
 
 // --- a card: the change in plain words, the engine's before and after, one Apply ---
@@ -132,12 +153,12 @@ function sidesOf(c: AssistantComparison, cards: CheckCard[], labels: Labels): Si
   const shown = c.changes.slice(0, SHOWN_CHANGES).map((f) => {
     const card = cardOf(cards, f.quantity);
     const name = card?.title ?? plain(cards, f);
-    const now = card ? `${card.title}${card.observed ? `: ${card.observed.value} ${card.observed.unit}` : ""}` : `${name}: ${plainly(`${f.was ?? f.observed}${f.kind === "cleared" ? needs(f) : ""}`)}`;
+    const now = card ? `${card.title}${card.observed ? `: ${card.observed.value} ${card.observed.unit}` : ""}` : `${name}: ${plainly(`${f.was !== undefined ? (f.wasShown ?? f.was) : (f.observedShown ?? f.observed)}${f.kind === "cleared" ? needs(f) : ""}`)}`;
     return { f, name, now };
   });
   return {
     before: shown.filter(({ f }) => f.kind !== "new").map(({ now }) => now),
-    after: shown.map(({ f, name }) => (f.kind === "cleared" ? `${name}: cleared` : `${f.kind === "new" ? "New: " : ""}${name}: ${plainly(`${f.observed}${needs(f)}`)}`)),
+    after: shown.map(({ f, name }) => (f.kind === "cleared" ? `${name}: cleared` : `${f.kind === "new" ? "New: " : ""}${name}: ${plainly(`${f.observedShown ?? f.observed}${needs(f)}`)}`)),
   };
 }
 /** What the engine's check says a proposal does (main/proposalCheck.ts): its verdict before and after, side by side, with the findings that move. */
@@ -173,7 +194,7 @@ export function AllowScreen({ contract, hasKey, files, onSaved }: { contract: st
       {!hasKey && <Field label="Paste your Anthropic key" type="password" value={key} onChange={(e: { target: { value: string } }) => setKey(e.target.value)} />}
       {!hasKey && <span className="assistant-note">The Assistant reads your robot and proposes changes you apply. It needs your own Anthropic key (get one at console.anthropic.com). The key is saved encrypted on this computer and sent only to Anthropic.</span>}
       <span className="assistant-note">The Assistant can use this robot's check results{files ? " and files in this robot's folder" : ""}.</span>
-      <span className="assistant-note">Your robot's contract is sent to Anthropic with your key.</span>
+      <span className="assistant-note">Your robot's lockfile is sent to Anthropic with your key.</span>
       {error && <Notice kind="error">{error}</Notice>}
       <Button variant="primary" disabled={!hasKey && !key.trim()} onClick={() => void allow()}>{hasKey ? "Allow for this robot" : "Save key and allow for this robot"}</Button>
     </div>
@@ -285,7 +306,7 @@ export function AssistantPanel({ contract, revision, mode, witness, onName, chec
       onChat((c) => ({ ...c, cards: c.cards.map((x) => (x.id === card.id ? { ...x, comparison: fresh, sides: sidesOf(fresh, pageCards, withServos(labels, x)), recheck: r.error, proved: undefined } : x)) }));
       return;
     }
-    const result = r.ok ? "Applied" : r.error.includes("revision") ? "The robot file changed. Ask again." : r.error;
+    const result = r.ok ? "Applied" : r.error.includes("revision") && oldLockReason(r.error) === null ? "The robot file changed. Ask again." : r.error;
     onChat((c) => ({ ...c, cards: c.cards.map((x) => (x.id === card.id ? { ...x, result } : x)), ...(r.ok ? { verdict: undefined, appliedAt: new Date().toISOString() } : {}) })); // after a write the last turn's verdict is old: the page's own check shows
     if (r.ok) await onApplied(contract);
   };
@@ -326,7 +347,7 @@ export function AssistantPanel({ contract, revision, mode, witness, onName, chec
         {c.comparison && <BeforeAfter c={c.comparison} sides={c.sides ?? sidesOf(c.comparison, pageCards, withServos(labels, c))} />}
         {c.recheck && !c.result && <span className="assistant-note" role="status">{c.recheck}</span>}
         <Disclosure summary="The exact change"><Diff diff={here(shownDiff(c.diff, name))} /></Disclosure>
-        {c.result ? <span className="assistant-note">{here(c.result)}</span> : asking?.card === c.id ? nameField(() => void saveNameThenApply(c)) : (
+        {c.result ? (oldLockReason(c.result) !== null ? <RefusalNotice>{here(c.result)}</RefusalNotice> : <span className="assistant-note">{here(c.result)}</span>) : asking?.card === c.id ? nameField(() => void saveNameThenApply(c)) : (
           <>
             <div className="assistant-row">
               <Button variant="primary" disabled={busy !== null || applying.includes(c.id)} onClick={() => (name ? void apply(c, witness) : setAsking({ card: c.id, name: "" }))}>Apply</Button>
@@ -351,7 +372,7 @@ export function AssistantPanel({ contract, revision, mode, witness, onName, chec
           onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void send(); } }} />
         <button type="button" className="assistant-send" aria-label="Send" title="Send (Enter)" disabled={!text.trim() || !model.trim() || busy !== null} onClick={() => void send()}><Icon name="enter" /></button>
       </div>
-      {busy !== null && <div className="assistant-row"><Button variant="quiet" onClick={() => void window.lockwire.cancelAssistant()}>Cancel</Button></div>}
+      {busy !== null && <div className="assistant-row"><Button variant="quiet" onClick={() => void window.lockwire.cancelAssistant(contract)}>Cancel</Button></div>}
       <Disclosure summary="Advanced">
         <Field label="Model" placeholder="Model id, from your console" value={model} onChange={(e: { target: { value: string } }) => setModel(e.target.value)} />
         {asking?.card === "" ? nameField(() => void saveName()) : name && (
@@ -382,13 +403,13 @@ export function AssistantPanel({ contract, revision, mode, witness, onName, chec
               ))}
             </ul>,
           ] : []),
-          <p key={i} className="assistant-turn" data-who={t.who}>{t.who === "assistant" ? <Answer text={here(t.text)} ungrounded={t.ungrounded} proposed={t.proposedOnly} /> : t.text /* the person's own words stay as typed */}</p>,
+          <div key={i} className="assistant-turn" data-who={t.who}>{t.who === "assistant" ? <Answer text={here(t.text)} ungrounded={t.ungrounded} proposed={t.proposedOnly} /> : t.text /* the person's own words stay as typed */}</div>,
           ...(t.shown ? [<span key={`${i}-shown`} className="assistant-note assistant-shown">Showed: {here(t.shown.join(" "))}</span>] : []), // its own line under the answer
           ...cards.filter((c) => t.cards?.includes(c.id)).map(card),
         ])}
         {busy !== null && <span className="assistant-note" role="status">{busy ? "Working" : "Thinking"}</span>}
         {cards.filter((c) => !thread.some((t) => t.cards?.includes(c.id))).map(card) /* a card whose answer never came (a failed turn) belongs to no answer */}
-        {error && <Notice kind="error">{here(error)}</Notice>}
+        {error && <RefusalNotice>{here(error)}</RefusalNotice>}
         <span ref={end} />
       </div>
     </Panel>

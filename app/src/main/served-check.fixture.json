@@ -1,0 +1,951 @@
+{
+ "after": {
+  "cli_line": "lockwire check ROBOT/lockwire.yaml",
+  "exit_code": 1,
+  "payload": {
+   "artifact_type": "lockwire-check-report",
+   "counts": {
+    "advice": 4,
+    "not_scored": 2,
+    "violation": 2,
+    "warning": 3
+   },
+   "exit_code": 1,
+   "findings": [
+    {
+     "action": "none needed unless the robot will tilt or accelerate hard",
+     "advice_unsourced": true,
+     "alternatives": [],
+     "cluster_members": [],
+     "cluster_root": null,
+     "delta": null,
+     "dependent": null,
+     "expected": "no cited margin threshold yet",
+     "expected_quantity": null,
+     "locked_at": null,
+     "next_command": null,
+     "next_tool": null,
+     "observed": "centre of mass at (-0.006, 0.000) m over 4 contact points (wheel_left_link, wheel_right_link, caster_back_right_link, caster_back_left_link) is 6 mm inside the edge: tip margin 7%",
+     "observed_quantity": null,
+     "owner": null,
+     "quantity": "model/tip_margin",
+     "severity": "warning",
+     "source": null,
+     "stage": null,
+     "unsolved_poses": [],
+     "witness": null
+    },
+    {
+     "action": "none for pure frames",
+     "advice_unsourced": false,
+     "alternatives": [],
+     "cluster_members": [],
+     "cluster_root": null,
+     "delta": null,
+     "dependent": null,
+     "expected": "mass only on real bodies",
+     "expected_quantity": null,
+     "locked_at": null,
+     "next_command": null,
+     "next_tool": null,
+     "observed": "4 massless frames (sensor/mount frames, normal): imu_link, camera_link, ...",
+     "observed_quantity": null,
+     "owner": null,
+     "quantity": "model/links/massless_frames",
+     "severity": "warning",
+     "source": null,
+     "stage": null,
+     "unsolved_poses": [],
+     "witness": null
+    },
+    {
+     "action": "the model file's mass of caster_back_right_link changed after the lock; fix the model file; if the edit is on purpose, a person reviews it and re-locks (the command below updates the lock from the file and keeps what you declared)",
+     "advice_unsourced": false,
+     "alternatives": [],
+     "cluster_members": [],
+     "cluster_root": null,
+     "delta": null,
+     "dependent": null,
+     "expected": "locked mass 0.005 kg",
+     "expected_quantity": null,
+     "locked_at": null,
+     "next_command": "lockwire start ROBOT/turtlebot3_waffle_pi.urdf --out ROBOT/lockwire.yaml --force",
+     "next_tool": null,
+     "observed": "model file has mass 0.105 kg",
+     "observed_quantity": null,
+     "owner": null,
+     "quantity": "model/links/caster_back_right_link/mass",
+     "severity": "violation",
+     "source": "turtlebot3_waffle_pi.urdf",
+     "stage": null,
+     "unsolved_poses": [],
+     "witness": null
+    },
+    {
+     "action": "missing, or kept outside the robot's package folder; move the meshes into the robot's package folder (beside its package.xml), then re-lock. Looked for a folder of package 'turtlebot3_description' in the lockfile folder, found none. package://turtlebot3_description/meshes/bases/waffle_pi_base.stl expects turtlebot3_description/package.xml and turtlebot3_description/meshes/bases/waffle_pi_base.stl, next to the model file.",
+     "advice_unsourced": false,
+     "alternatives": [],
+     "cluster_members": [],
+     "cluster_root": null,
+     "delta": null,
+     "dependent": null,
+     "expected": "mesh files inside the robot's package folder, pinned at lock",
+     "expected_quantity": null,
+     "locked_at": null,
+     "next_command": "lockwire start ROBOT/turtlebot3_waffle_pi.urdf --out ROBOT/lockwire.yaml --force",
+     "next_tool": null,
+     "observed": "4 mesh files were not inside the robot's package folder at lock; their bytes are not compared",
+     "observed_quantity": null,
+     "owner": null,
+     "quantity": "model/meshes",
+     "severity": "not_scored",
+     "source": "turtlebot3_waffle_pi.urdf",
+     "stage": null,
+     "unsolved_poses": [],
+     "witness": null
+    },
+    {
+     "action": "check the URDF counts what the sheet counts; if the sheet is right, fix the URDF; to compare with another figure, run lockwire check <robot.urdf> --mass",
+     "advice_unsourced": false,
+     "alternatives": [],
+     "cluster_members": [],
+     "cluster_root": null,
+     "delta": "-8.1%",
+     "dependent": null,
+     "expected": "ROBOTIS TurtleBot3 Waffle Pi datasheet: 1.8 kg; the sheet's figure includes the battery, computer and sensors",
+     "expected_quantity": null,
+     "locked_at": null,
+     "next_command": "lockwire check ROBOT/turtlebot3_waffle_pi.urdf --mass '1.8 kg' --source https://emanual.robotis.com/docs/en/platform/turtlebot3/features/",
+     "next_tool": null,
+     "observed": "URDF sum of link masses: 1.654",
+     "observed_quantity": null,
+     "observed_shown": "URDF sum of link masses: 1.654 kg",
+     "owner": null,
+     "quantity": "datasheet/turtlebot3-waffle-pi/mass_total",
+     "severity": "violation",
+     "source": "https://emanual.robotis.com/docs/en/platform/turtlebot3/features/",
+     "stage": null,
+     "unsolved_poses": [],
+     "witness": null
+    },
+    {
+     "action": "if placeholders, compute the inertia from CAD, then re-lock",
+     "advice_unsourced": false,
+     "alternatives": [],
+     "cluster_members": [],
+     "cluster_root": null,
+     "delta": null,
+     "dependent": null,
+     "expected": "inertia computed from each part (placeholder inertia?)",
+     "expected_quantity": null,
+     "locked_at": null,
+     "next_command": "lockwire start turtlebot3_waffle_pi.urdf --out ROBOT/lockwire.yaml --force",
+     "next_tool": null,
+     "observed": "3 link(s) with three equal round-number moments: caster_back_right_link (0.001), caster_back_left_link (0.001), base_scan (0.001)",
+     "observed_quantity": null,
+     "owner": null,
+     "quantity": "model/links/placeholder_inertia",
+     "severity": "not_scored",
+     "source": null,
+     "stage": null,
+     "unsolved_poses": [],
+     "witness": null
+    },
+    {
+     "action": "check the units of caster_back_right_link's mass and shape, then re-lock",
+     "advice_unsourced": false,
+     "alternatives": [],
+     "cluster_members": [],
+     "cluster_root": null,
+     "delta": null,
+     "dependent": null,
+     "expected": "mass, CoM and inertia a solid of this link's shapes can have",
+     "expected_quantity": null,
+     "locked_at": null,
+     "next_command": "lockwire start ROBOT/turtlebot3_waffle_pi.urdf --out ROBOT/lockwire.yaml --force",
+     "next_tool": null,
+     "observed": "radius of gyration 0.4472 m exceeds the shapes' extent 0.01958 m from the CoM",
+     "observed_quantity": null,
+     "owner": null,
+     "quantity": "model/links/caster_back_right_link/mass_vs_size",
+     "severity": "warning",
+     "source": "turtlebot3_waffle_pi.urdf",
+     "stage": null,
+     "unsolved_poses": [],
+     "witness": null
+    },
+    {
+     "action": "check the units of caster_back_left_link's mass and shape, then re-lock",
+     "advice_unsourced": false,
+     "alternatives": [],
+     "cluster_members": [],
+     "cluster_root": null,
+     "delta": null,
+     "dependent": null,
+     "expected": "mass, CoM and inertia a solid of this link's shapes can have",
+     "expected_quantity": null,
+     "locked_at": null,
+     "next_command": "lockwire start ROBOT/turtlebot3_waffle_pi.urdf --out ROBOT/lockwire.yaml --force",
+     "next_tool": null,
+     "observed": "radius of gyration 0.4472 m exceeds the shapes' extent 0.01958 m from the CoM",
+     "observed_quantity": null,
+     "owner": null,
+     "quantity": "model/links/caster_back_left_link/mass_vs_size",
+     "severity": "warning",
+     "source": "turtlebot3_waffle_pi.urdf",
+     "stage": null,
+     "unsolved_poses": [],
+     "witness": null
+    },
+    {
+     "action": "declare camera_link's mass, or note it as a pure visual",
+     "advice_unsourced": true,
+     "alternatives": [],
+     "cluster_members": [],
+     "cluster_root": null,
+     "delta": null,
+     "dependent": null,
+     "expected": "a mass, or a material to weigh the shapes by",
+     "expected_quantity": null,
+     "locked_at": null,
+     "next_command": null,
+     "next_tool": null,
+     "observed": "link 'camera_link' has shapes but no mass and no material",
+     "observed_quantity": null,
+     "owner": null,
+     "quantity": "model/links/camera_link/material",
+     "severity": "warning",
+     "source": null,
+     "stage": null,
+     "unsolved_poses": [],
+     "witness": null
+    },
+    {
+     "action": "recompute caster_back_right_link's inertia from CAD",
+     "advice_unsourced": true,
+     "alternatives": [],
+     "cluster_members": [],
+     "cluster_root": null,
+     "delta": null,
+     "dependent": null,
+     "expected": "inertia of the same order as the shapes give",
+     "expected_quantity": null,
+     "locked_at": null,
+     "next_command": null,
+     "next_tool": null,
+     "observed": "declared inertia sums to 0.003 kg*m^2; its shapes at 0.005 kg give 1.151e-06 kg*m^2",
+     "observed_quantity": null,
+     "owner": null,
+     "quantity": "model/links/caster_back_right_link/inertia_sanity",
+     "severity": "warning",
+     "source": null,
+     "stage": null,
+     "unsolved_poses": [],
+     "witness": null
+    },
+    {
+     "action": "recompute caster_back_left_link's inertia from CAD",
+     "advice_unsourced": true,
+     "alternatives": [],
+     "cluster_members": [],
+     "cluster_root": null,
+     "delta": null,
+     "dependent": null,
+     "expected": "inertia of the same order as the shapes give",
+     "expected_quantity": null,
+     "locked_at": null,
+     "next_command": null,
+     "next_tool": null,
+     "observed": "declared inertia sums to 0.003 kg*m^2; its shapes at 0.005 kg give 1.151e-06 kg*m^2",
+     "observed_quantity": null,
+     "owner": null,
+     "quantity": "model/links/caster_back_left_link/inertia_sanity",
+     "severity": "warning",
+     "source": null,
+     "stage": null,
+     "unsolved_poses": [],
+     "witness": null
+    }
+   ],
+   "forces": {
+    "cg": {
+     "complete": true,
+     "frame": "base_footprint",
+     "kind": "derived-by-merge_inertia",
+     "note": "all joints at zero; the real centre of mass moves as the joints move",
+     "quantity": "budgets/mass/cg",
+     "unit": "m",
+     "value": [
+      -0.005834324190266463,
+      0.0,
+      0.019768246459563987
+     ]
+    },
+    "gravity": {
+     "kind": "declared",
+     "note": "standard gravity, the constant preflight scores |g| against",
+     "unit": "m/s^2",
+     "value": 9.81
+    },
+    "inertia": {
+     "frame": "base_footprint",
+     "kind": "derived-by-merge_inertia",
+     "note": "all joints at zero; the real centre of mass moves as the joints move",
+     "quantity": "budgets/mass/cg",
+     "unit": "kg*m^2",
+     "value": [
+      0.014524307141489976,
+      0.013967123062581011,
+      0.01958531989469105,
+      -4.758845940751506e-05,
+      0.0009060781428796819,
+      -3.5270388131216563e-06
+     ]
+    },
+    "joint_torques": [],
+    "mass_total": {
+     "complete": true,
+     "kind": "derived-by-compute_system_cg",
+     "limitation": null,
+     "quantity": "budgets/mass/cg",
+     "unit": "kg",
+     "value": 1.5539074800000001
+    },
+    "masses": [
+     {
+      "id": "model/links/base_footprint/mass",
+      "kind": "not_scored",
+      "mass_kind": "estimated",
+      "not_scored_because": "link 'base_footprint' declares no mass, so it is not summed as 0 kg",
+      "unit": "kg",
+      "value": null
+     },
+     {
+      "id": "model/links/base_link/mass",
+      "kind": "declared",
+      "mass_kind": "estimated",
+      "unit": "kg",
+      "value": 1.3729096
+     },
+     {
+      "id": "model/links/wheel_left_link/mass",
+      "kind": "declared",
+      "mass_kind": "estimated",
+      "unit": "kg",
+      "value": 0.02849894
+     },
+     {
+      "id": "model/links/wheel_right_link/mass",
+      "kind": "declared",
+      "mass_kind": "estimated",
+      "unit": "kg",
+      "value": 0.02849894
+     },
+     {
+      "id": "model/links/caster_back_right_link/mass",
+      "kind": "declared",
+      "mass_kind": "estimated",
+      "unit": "kg",
+      "value": 0.005
+     },
+     {
+      "id": "model/links/caster_back_left_link/mass",
+      "kind": "declared",
+      "mass_kind": "estimated",
+      "unit": "kg",
+      "value": 0.005
+     },
+     {
+      "id": "model/links/imu_link/mass",
+      "kind": "not_scored",
+      "mass_kind": "estimated",
+      "not_scored_because": "link 'imu_link' declares no mass, so it is not summed as 0 kg",
+      "unit": "kg",
+      "value": null
+     },
+     {
+      "id": "model/links/base_scan/mass",
+      "kind": "declared",
+      "mass_kind": "estimated",
+      "unit": "kg",
+      "value": 0.114
+     },
+     {
+      "id": "model/links/camera_link/mass",
+      "kind": "not_scored",
+      "mass_kind": "estimated",
+      "not_scored_because": "link 'camera_link' declares no mass, so it is not summed as 0 kg",
+      "unit": "kg",
+      "value": null
+     },
+     {
+      "id": "model/links/camera_rgb_frame/mass",
+      "kind": "not_scored",
+      "mass_kind": "estimated",
+      "not_scored_because": "link 'camera_rgb_frame' declares no mass, so it is not summed as 0 kg",
+      "unit": "kg",
+      "value": null
+     },
+     {
+      "id": "model/links/camera_rgb_optical_frame/mass",
+      "kind": "not_scored",
+      "mass_kind": "estimated",
+      "not_scored_because": "link 'camera_rgb_optical_frame' declares no mass, so it is not summed as 0 kg",
+      "unit": "kg",
+      "value": null
+     }
+    ],
+    "mount_shapes": [],
+    "mounts": [],
+    "not_scored": [
+     {
+      "id": "stress",
+      "kind": "not_scored",
+      "not_scored_because": "no stress is computed: stage one solves reactions, not plates, shells or bolt preload, and a mount shape is a plate rather than a beam",
+      "unit": "",
+      "value": null
+     },
+     {
+      "id": "deflection",
+      "kind": "not_scored",
+      "not_scored_because": "no deflection is computed: it needs Young's modulus and a section, which the lockfile schema declares nowhere",
+      "unit": "",
+      "value": null
+     },
+     {
+      "id": "shear_dominated_members",
+      "kind": "not_scored",
+      "not_scored_because": "a stubby member (span/depth under about 10) is shear-dominated and would read stiffer than reality under the Euler-Bernoulli beam model",
+      "unit": "",
+      "value": null
+     },
+     {
+      "id": "dynamics",
+      "kind": "not_scored",
+      "not_scored_because": "static loads only: no vibration, shock, fatigue or servo transient is scored",
+      "unit": "",
+      "value": null
+     }
+    ],
+    "stance": {
+     "balance_margin_m": null,
+     "cases": [],
+     "com_m": null,
+     "feet": [],
+     "reason": "no foot was found; name a collision on each foot link, <collision name=\"foot\"> with a sphere, box or cylinder, or name each foot link with the word foot or toe (a collision is a foot when one word of its name is foot (left_foot, foot_fl, leftFoot, foot2); with none, a link at the end of a leg is a foot when one word of its name is foot or toe (FL_foot, LF_FOOT, left_toe_link); a foot above the robot's centre of mass at the file's pose is not one)",
+     "weight_n": null
+    },
+    "standing": []
+   },
+   "format_version": "2",
+   "headline": "Don't power it on yet - 2 things do not add up",
+   "missing_inputs": {
+    "items": [
+     {
+      "covers": "1 link",
+      "how": "In ROBOT/turtlebot3_waffle_pi.urdf: give camera_link an <inertial> with a <mass value=...>, an <origin> for the centre of mass and an <inertia>. Then update the lock from the model: lockwire start ROBOT/turtlebot3_waffle_pi.urdf --out ROBOT/lockwire.yaml --force (what you declared is kept).",
+      "key": "link_masses",
+      "lines": [
+       "camera_link"
+      ],
+      "name": "link masses",
+      "unlocks": "total weight and centre of gravity; holding torque too, once the joints have effort limits"
+     },
+     {
+      "covers": "4 mesh files",
+      "how": "Put the mesh files where ROBOT/turtlebot3_waffle_pi.urdf looks for them (turtlebot3_description/meshes/bases/waffle_pi_base.stl), in a folder that has a package.xml. Then update the lock from the model: lockwire start ROBOT/turtlebot3_waffle_pi.urdf --out ROBOT/lockwire.yaml --force (what you declared is kept).",
+      "key": "meshes",
+      "lines": [
+       "model/meshes"
+      ],
+      "name": "mesh files",
+      "unlocks": "the mesh shapes, recorded and compared"
+     }
+    ]
+   },
+   "not_compared": [
+    {
+     "next_command": "lockwire start ROBOT/turtlebot3_waffle_pi.urdf --out ROBOT/lockwire.yaml --force",
+     "quantity": "model/meshes",
+     "reason": "4 mesh files were not inside the robot's package folder at lock; their bytes are not compared"
+    },
+    {
+     "next_command": "lockwire start turtlebot3_waffle_pi.urdf --out ROBOT/lockwire.yaml --force",
+     "quantity": "model/links/placeholder_inertia",
+     "reason": "3 link(s) with three equal round-number moments: caster_back_right_link (0.001), caster_back_left_link (0.001), base_scan (0.001)"
+    }
+   ],
+   "revision": "7bfd95f9462e69cc6723215543d31279d179d3f9e76b9c0f4cb77030d391c715",
+   "robot": "turtlebot3_waffle_pi",
+   "schema_version": "0.7",
+   "scored": 4,
+   "verdict": "NO-GO"
+  },
+  "refusal": null,
+  "verdict": "NO-GO",
+  "version": "0.1.0"
+ },
+ "before": {
+  "cli_line": "lockwire check ROBOT/lockwire.yaml",
+  "exit_code": 1,
+  "payload": {
+   "artifact_type": "lockwire-check-report",
+   "counts": {
+    "advice": 4,
+    "not_scored": 2,
+    "violation": 1,
+    "warning": 3
+   },
+   "exit_code": 1,
+   "findings": [
+    {
+     "action": "none needed unless the robot will tilt or accelerate hard",
+     "advice_unsourced": true,
+     "alternatives": [],
+     "cluster_members": [],
+     "cluster_root": null,
+     "delta": null,
+     "dependent": null,
+     "expected": "no cited margin threshold yet",
+     "expected_quantity": null,
+     "locked_at": null,
+     "next_command": null,
+     "next_tool": null,
+     "observed": "centre of mass at (-0.006, 0.000) m over 4 contact points (wheel_left_link, wheel_right_link, caster_back_right_link, caster_back_left_link) is 6 mm inside the edge: tip margin 7%",
+     "observed_quantity": null,
+     "owner": null,
+     "quantity": "model/tip_margin",
+     "severity": "warning",
+     "source": null,
+     "stage": null,
+     "unsolved_poses": [],
+     "witness": null
+    },
+    {
+     "action": "none for pure frames",
+     "advice_unsourced": false,
+     "alternatives": [],
+     "cluster_members": [],
+     "cluster_root": null,
+     "delta": null,
+     "dependent": null,
+     "expected": "mass only on real bodies",
+     "expected_quantity": null,
+     "locked_at": null,
+     "next_command": null,
+     "next_tool": null,
+     "observed": "4 massless frames (sensor/mount frames, normal): imu_link, camera_link, ...",
+     "observed_quantity": null,
+     "owner": null,
+     "quantity": "model/links/massless_frames",
+     "severity": "warning",
+     "source": null,
+     "stage": null,
+     "unsolved_poses": [],
+     "witness": null
+    },
+    {
+     "action": "missing, or kept outside the robot's package folder; move the meshes into the robot's package folder (beside its package.xml), then re-lock. Looked for a folder of package 'turtlebot3_description' in the lockfile folder, found none. package://turtlebot3_description/meshes/bases/waffle_pi_base.stl expects turtlebot3_description/package.xml and turtlebot3_description/meshes/bases/waffle_pi_base.stl, next to the model file.",
+     "advice_unsourced": false,
+     "alternatives": [],
+     "cluster_members": [],
+     "cluster_root": null,
+     "delta": null,
+     "dependent": null,
+     "expected": "mesh files inside the robot's package folder, pinned at lock",
+     "expected_quantity": null,
+     "locked_at": null,
+     "next_command": "lockwire start ROBOT/turtlebot3_waffle_pi.urdf --out ROBOT/lockwire.yaml --force",
+     "next_tool": null,
+     "observed": "4 mesh files were not inside the robot's package folder at lock; their bytes are not compared",
+     "observed_quantity": null,
+     "owner": null,
+     "quantity": "model/meshes",
+     "severity": "not_scored",
+     "source": "turtlebot3_waffle_pi.urdf",
+     "stage": null,
+     "unsolved_poses": [],
+     "witness": null
+    },
+    {
+     "action": "check the URDF counts what the sheet counts; if the sheet is right, fix the URDF; to compare with another figure, run lockwire check <robot.urdf> --mass",
+     "advice_unsourced": false,
+     "alternatives": [],
+     "cluster_members": [],
+     "cluster_root": null,
+     "delta": "-13.7%",
+     "dependent": null,
+     "expected": "ROBOTIS TurtleBot3 Waffle Pi datasheet: 1.8 kg; the sheet's figure includes the battery, computer and sensors",
+     "expected_quantity": null,
+     "locked_at": null,
+     "next_command": "lockwire check ROBOT/turtlebot3_waffle_pi.urdf --mass '1.8 kg' --source https://emanual.robotis.com/docs/en/platform/turtlebot3/features/",
+     "next_tool": null,
+     "observed": "URDF sum of link masses: 1.554",
+     "observed_quantity": null,
+     "observed_shown": "URDF sum of link masses: 1.554 kg",
+     "owner": null,
+     "quantity": "datasheet/turtlebot3-waffle-pi/mass_total",
+     "severity": "violation",
+     "source": "https://emanual.robotis.com/docs/en/platform/turtlebot3/features/",
+     "stage": null,
+     "unsolved_poses": [],
+     "witness": null
+    },
+    {
+     "action": "if placeholders, compute the inertia from CAD, then re-lock",
+     "advice_unsourced": false,
+     "alternatives": [],
+     "cluster_members": [],
+     "cluster_root": null,
+     "delta": null,
+     "dependent": null,
+     "expected": "inertia computed from each part (placeholder inertia?)",
+     "expected_quantity": null,
+     "locked_at": null,
+     "next_command": "lockwire start turtlebot3_waffle_pi.urdf --out ROBOT/lockwire.yaml --force",
+     "next_tool": null,
+     "observed": "3 link(s) with three equal round-number moments: caster_back_right_link (0.001), caster_back_left_link (0.001), base_scan (0.001)",
+     "observed_quantity": null,
+     "owner": null,
+     "quantity": "model/links/placeholder_inertia",
+     "severity": "not_scored",
+     "source": null,
+     "stage": null,
+     "unsolved_poses": [],
+     "witness": null
+    },
+    {
+     "action": "check the units of caster_back_right_link's mass and shape, then re-lock",
+     "advice_unsourced": false,
+     "alternatives": [],
+     "cluster_members": [],
+     "cluster_root": null,
+     "delta": null,
+     "dependent": null,
+     "expected": "mass, CoM and inertia a solid of this link's shapes can have",
+     "expected_quantity": null,
+     "locked_at": null,
+     "next_command": "lockwire start ROBOT/turtlebot3_waffle_pi.urdf --out ROBOT/lockwire.yaml --force",
+     "next_tool": null,
+     "observed": "radius of gyration 0.4472 m exceeds the shapes' extent 0.01958 m from the CoM",
+     "observed_quantity": null,
+     "owner": null,
+     "quantity": "model/links/caster_back_right_link/mass_vs_size",
+     "severity": "warning",
+     "source": "turtlebot3_waffle_pi.urdf",
+     "stage": null,
+     "unsolved_poses": [],
+     "witness": null
+    },
+    {
+     "action": "check the units of caster_back_left_link's mass and shape, then re-lock",
+     "advice_unsourced": false,
+     "alternatives": [],
+     "cluster_members": [],
+     "cluster_root": null,
+     "delta": null,
+     "dependent": null,
+     "expected": "mass, CoM and inertia a solid of this link's shapes can have",
+     "expected_quantity": null,
+     "locked_at": null,
+     "next_command": "lockwire start ROBOT/turtlebot3_waffle_pi.urdf --out ROBOT/lockwire.yaml --force",
+     "next_tool": null,
+     "observed": "radius of gyration 0.4472 m exceeds the shapes' extent 0.01958 m from the CoM",
+     "observed_quantity": null,
+     "owner": null,
+     "quantity": "model/links/caster_back_left_link/mass_vs_size",
+     "severity": "warning",
+     "source": "turtlebot3_waffle_pi.urdf",
+     "stage": null,
+     "unsolved_poses": [],
+     "witness": null
+    },
+    {
+     "action": "declare camera_link's mass, or note it as a pure visual",
+     "advice_unsourced": true,
+     "alternatives": [],
+     "cluster_members": [],
+     "cluster_root": null,
+     "delta": null,
+     "dependent": null,
+     "expected": "a mass, or a material to weigh the shapes by",
+     "expected_quantity": null,
+     "locked_at": null,
+     "next_command": null,
+     "next_tool": null,
+     "observed": "link 'camera_link' has shapes but no mass and no material",
+     "observed_quantity": null,
+     "owner": null,
+     "quantity": "model/links/camera_link/material",
+     "severity": "warning",
+     "source": null,
+     "stage": null,
+     "unsolved_poses": [],
+     "witness": null
+    },
+    {
+     "action": "recompute caster_back_right_link's inertia from CAD",
+     "advice_unsourced": true,
+     "alternatives": [],
+     "cluster_members": [],
+     "cluster_root": null,
+     "delta": null,
+     "dependent": null,
+     "expected": "inertia of the same order as the shapes give",
+     "expected_quantity": null,
+     "locked_at": null,
+     "next_command": null,
+     "next_tool": null,
+     "observed": "declared inertia sums to 0.003 kg*m^2; its shapes at 0.005 kg give 1.151e-06 kg*m^2",
+     "observed_quantity": null,
+     "owner": null,
+     "quantity": "model/links/caster_back_right_link/inertia_sanity",
+     "severity": "warning",
+     "source": null,
+     "stage": null,
+     "unsolved_poses": [],
+     "witness": null
+    },
+    {
+     "action": "recompute caster_back_left_link's inertia from CAD",
+     "advice_unsourced": true,
+     "alternatives": [],
+     "cluster_members": [],
+     "cluster_root": null,
+     "delta": null,
+     "dependent": null,
+     "expected": "inertia of the same order as the shapes give",
+     "expected_quantity": null,
+     "locked_at": null,
+     "next_command": null,
+     "next_tool": null,
+     "observed": "declared inertia sums to 0.003 kg*m^2; its shapes at 0.005 kg give 1.151e-06 kg*m^2",
+     "observed_quantity": null,
+     "owner": null,
+     "quantity": "model/links/caster_back_left_link/inertia_sanity",
+     "severity": "warning",
+     "source": null,
+     "stage": null,
+     "unsolved_poses": [],
+     "witness": null
+    }
+   ],
+   "forces": {
+    "cg": {
+     "complete": true,
+     "frame": "base_footprint",
+     "kind": "derived-by-merge_inertia",
+     "note": "all joints at zero; the real centre of mass moves as the joints move",
+     "quantity": "budgets/mass/cg",
+     "unit": "m",
+     "value": [
+      -0.005834324190266463,
+      0.0,
+      0.019768246459563987
+     ]
+    },
+    "gravity": {
+     "kind": "declared",
+     "note": "standard gravity, the constant preflight scores |g| against",
+     "unit": "m/s^2",
+     "value": 9.81
+    },
+    "inertia": {
+     "frame": "base_footprint",
+     "kind": "derived-by-merge_inertia",
+     "note": "all joints at zero; the real centre of mass moves as the joints move",
+     "quantity": "budgets/mass/cg",
+     "unit": "kg*m^2",
+     "value": [
+      0.014524307141489976,
+      0.013967123062581011,
+      0.01958531989469105,
+      -4.758845940751506e-05,
+      0.0009060781428796819,
+      -3.5270388131216563e-06
+     ]
+    },
+    "joint_torques": [],
+    "mass_total": {
+     "complete": true,
+     "kind": "derived-by-compute_system_cg",
+     "limitation": null,
+     "quantity": "budgets/mass/cg",
+     "unit": "kg",
+     "value": 1.5539074800000001
+    },
+    "masses": [
+     {
+      "id": "model/links/base_footprint/mass",
+      "kind": "not_scored",
+      "mass_kind": "estimated",
+      "not_scored_because": "link 'base_footprint' declares no mass, so it is not summed as 0 kg",
+      "unit": "kg",
+      "value": null
+     },
+     {
+      "id": "model/links/base_link/mass",
+      "kind": "declared",
+      "mass_kind": "estimated",
+      "unit": "kg",
+      "value": 1.3729096
+     },
+     {
+      "id": "model/links/wheel_left_link/mass",
+      "kind": "declared",
+      "mass_kind": "estimated",
+      "unit": "kg",
+      "value": 0.02849894
+     },
+     {
+      "id": "model/links/wheel_right_link/mass",
+      "kind": "declared",
+      "mass_kind": "estimated",
+      "unit": "kg",
+      "value": 0.02849894
+     },
+     {
+      "id": "model/links/caster_back_right_link/mass",
+      "kind": "declared",
+      "mass_kind": "estimated",
+      "unit": "kg",
+      "value": 0.005
+     },
+     {
+      "id": "model/links/caster_back_left_link/mass",
+      "kind": "declared",
+      "mass_kind": "estimated",
+      "unit": "kg",
+      "value": 0.005
+     },
+     {
+      "id": "model/links/imu_link/mass",
+      "kind": "not_scored",
+      "mass_kind": "estimated",
+      "not_scored_because": "link 'imu_link' declares no mass, so it is not summed as 0 kg",
+      "unit": "kg",
+      "value": null
+     },
+     {
+      "id": "model/links/base_scan/mass",
+      "kind": "declared",
+      "mass_kind": "estimated",
+      "unit": "kg",
+      "value": 0.114
+     },
+     {
+      "id": "model/links/camera_link/mass",
+      "kind": "not_scored",
+      "mass_kind": "estimated",
+      "not_scored_because": "link 'camera_link' declares no mass, so it is not summed as 0 kg",
+      "unit": "kg",
+      "value": null
+     },
+     {
+      "id": "model/links/camera_rgb_frame/mass",
+      "kind": "not_scored",
+      "mass_kind": "estimated",
+      "not_scored_because": "link 'camera_rgb_frame' declares no mass, so it is not summed as 0 kg",
+      "unit": "kg",
+      "value": null
+     },
+     {
+      "id": "model/links/camera_rgb_optical_frame/mass",
+      "kind": "not_scored",
+      "mass_kind": "estimated",
+      "not_scored_because": "link 'camera_rgb_optical_frame' declares no mass, so it is not summed as 0 kg",
+      "unit": "kg",
+      "value": null
+     }
+    ],
+    "mount_shapes": [],
+    "mounts": [],
+    "not_scored": [
+     {
+      "id": "stress",
+      "kind": "not_scored",
+      "not_scored_because": "no stress is computed: stage one solves reactions, not plates, shells or bolt preload, and a mount shape is a plate rather than a beam",
+      "unit": "",
+      "value": null
+     },
+     {
+      "id": "deflection",
+      "kind": "not_scored",
+      "not_scored_because": "no deflection is computed: it needs Young's modulus and a section, which the lockfile schema declares nowhere",
+      "unit": "",
+      "value": null
+     },
+     {
+      "id": "shear_dominated_members",
+      "kind": "not_scored",
+      "not_scored_because": "a stubby member (span/depth under about 10) is shear-dominated and would read stiffer than reality under the Euler-Bernoulli beam model",
+      "unit": "",
+      "value": null
+     },
+     {
+      "id": "dynamics",
+      "kind": "not_scored",
+      "not_scored_because": "static loads only: no vibration, shock, fatigue or servo transient is scored",
+      "unit": "",
+      "value": null
+     }
+    ],
+    "stance": {
+     "balance_margin_m": null,
+     "cases": [],
+     "com_m": null,
+     "feet": [],
+     "reason": "no foot was found; name a collision on each foot link, <collision name=\"foot\"> with a sphere, box or cylinder, or name each foot link with the word foot or toe (a collision is a foot when one word of its name is foot (left_foot, foot_fl, leftFoot, foot2); with none, a link at the end of a leg is a foot when one word of its name is foot or toe (FL_foot, LF_FOOT, left_toe_link); a foot above the robot's centre of mass at the file's pose is not one)",
+     "weight_n": null
+    },
+    "standing": []
+   },
+   "format_version": "2",
+   "headline": "Don't power it on yet - 1 thing does not add up",
+   "missing_inputs": {
+    "items": [
+     {
+      "covers": "1 link",
+      "how": "In ROBOT/turtlebot3_waffle_pi.urdf: give camera_link an <inertial> with a <mass value=...>, an <origin> for the centre of mass and an <inertia>. Then update the lock from the model: lockwire start ROBOT/turtlebot3_waffle_pi.urdf --out ROBOT/lockwire.yaml --force (what you declared is kept).",
+      "key": "link_masses",
+      "lines": [
+       "camera_link"
+      ],
+      "name": "link masses",
+      "unlocks": "total weight and centre of gravity; holding torque too, once the joints have effort limits"
+     },
+     {
+      "covers": "4 mesh files",
+      "how": "Put the mesh files where ROBOT/turtlebot3_waffle_pi.urdf looks for them (turtlebot3_description/meshes/bases/waffle_pi_base.stl), in a folder that has a package.xml. Then update the lock from the model: lockwire start ROBOT/turtlebot3_waffle_pi.urdf --out ROBOT/lockwire.yaml --force (what you declared is kept).",
+      "key": "meshes",
+      "lines": [
+       "model/meshes"
+      ],
+      "name": "mesh files",
+      "unlocks": "the mesh shapes, recorded and compared"
+     }
+    ]
+   },
+   "not_compared": [
+    {
+     "next_command": "lockwire start ROBOT/turtlebot3_waffle_pi.urdf --out ROBOT/lockwire.yaml --force",
+     "quantity": "model/meshes",
+     "reason": "4 mesh files were not inside the robot's package folder at lock; their bytes are not compared"
+    },
+    {
+     "next_command": "lockwire start turtlebot3_waffle_pi.urdf --out ROBOT/lockwire.yaml --force",
+     "quantity": "model/links/placeholder_inertia",
+     "reason": "3 link(s) with three equal round-number moments: caster_back_right_link (0.001), caster_back_left_link (0.001), base_scan (0.001)"
+    }
+   ],
+   "revision": "7bfd95f9462e69cc6723215543d31279d179d3f9e76b9c0f4cb77030d391c715",
+   "robot": "turtlebot3_waffle_pi",
+   "schema_version": "0.7",
+   "scored": 3,
+   "verdict": "NO-GO"
+  },
+  "refusal": null,
+  "verdict": "NO-GO",
+  "version": "0.1.0"
+ }
+}

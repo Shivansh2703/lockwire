@@ -23,7 +23,7 @@ def lock(tmp_path: Path, old: bool = False) -> tuple[Path, Path]:
     if old:  # what start wrote before 0.5.2: the follower without limits and mimic
         follower = next(j for j in doc["model"]["joints"] if j["name"] == "k")
         del follower["limits"], follower["mimic"]
-        out.write_text(yaml.safe_dump(doc))
+        out.write_text(yaml.safe_dump(doc, sort_keys=False))
     return model, out
 
 

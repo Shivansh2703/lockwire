@@ -36,7 +36,7 @@ note: Datasheet states allowed input voltage -0.3 to 3.6 V and no 5 V tolerance.
   while Wi-Fi runs (ESP-IDF docs).
 connectors:
 - id: J2
-  source: 'https://docs.espressif.com/projects/esp-dev-kits/en/latest/esp32/esp32-devkitc/user_guide.html (ESP32-DevKitC V4 - ESP32 - esp-dev-kits latest documentation: J2 header table)'
+  source: 'https://docs.espressif.com/projects/esp-dev-kits/en/latest/esp32/esp32-devkitc/user_guide.html (ESP32-DevKitC V4 - ESP32 - esp-dev-kits latest documentation: J2 header table); strapping pins: ESP32 datasheet, Table 3-1'
   type: header-2.54-1x19
   pins:
   - number: 1
@@ -195,7 +195,7 @@ connectors:
     - adc2
     - strapping
     reserved: true
-    reason: 'strapping pin, default pull-down: 0 (default) = VDD_SDIO from VDD3P3_RTC (3.3 V); 1 selects 1.8 V flash voltage (can stop a 3.3 V flash from booting) (Espressif ESP32 datasheet Table 3-1)'
+    reason: 'strapping pin, default pull-down: 0 (default) = VDD_SDIO from VDD3P3_RTC (3.3 V); 1 selects 1.8 V flash voltage (can stop a 3.3 V flash from booting)'
   - number: 14
     name: GND
     functions:
@@ -244,7 +244,7 @@ connectors:
     type: power_in
     voltage_v: 5
 - id: J3
-  source: 'https://docs.espressif.com/projects/esp-dev-kits/en/latest/esp32/esp32-devkitc/user_guide.html (ESP32-DevKitC V4 - ESP32 - esp-dev-kits latest documentation: J3 header table)'
+  source: 'https://docs.espressif.com/projects/esp-dev-kits/en/latest/esp32/esp32-devkitc/user_guide.html (ESP32-DevKitC V4 - ESP32 - esp-dev-kits latest documentation: J3 header table); strapping pins: ESP32 datasheet, Table 3-1'
   type: header-2.54-1x19
   pins:
   - number: 1
@@ -321,7 +321,7 @@ connectors:
     capabilities:
     - strapping
     reserved: true
-    reason: 'strapping pin, default pull-up: SDIO slave timing, with MTDO (Espressif ESP32 datasheet Table 3-1)'
+    reason: 'strapping pin, default pull-up: SDIO slave timing, with MTDO'
   - number: 11
     name: IO17
     aliases:
@@ -365,7 +365,7 @@ connectors:
     - adc2
     - strapping
     reserved: true
-    reason: 'strapping pin, default pull-up: 1 = SPI boot (normal run); 0 together with GPIO2=0 = download boot (Espressif ESP32 datasheet Table 3-1)'
+    reason: 'strapping pin, default pull-up: 1 = SPI boot (normal run); 0 together with GPIO2=0 = download boot'
   - number: 15
     name: IO2
     aliases:
@@ -380,7 +380,7 @@ connectors:
     - adc2
     - strapping
     reserved: true
-    reason: 'strapping pin, default pull-down: any value for SPI boot; must be 0 with GPIO0=0 for download boot (Espressif ESP32 datasheet Table 3-1)'
+    reason: 'strapping pin, default pull-down: any value for SPI boot; must be 0 with GPIO0=0 for download boot'
   - number: 16
     name: IO15
     aliases:
@@ -396,7 +396,7 @@ connectors:
     - adc2
     - strapping
     reserved: true
-    reason: 'strapping pin, default pull-up: controls U0TXD boot-log printing; also SDIO slave timing with GPIO5 (Espressif ESP32 datasheet Table 3-1)'
+    reason: 'strapping pin, default pull-up: controls U0TXD boot-log printing; also SDIO slave timing with GPIO5'
   - number: 17
     name: D1
     aliases:

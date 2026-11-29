@@ -64,6 +64,16 @@ def repo_root(path: Path) -> Path | None:
     return Path(out.strip())
 
 
+def git_path(path: Path, flag: str) -> Path | None:
+    """Absolute path git gives for ``rev-parse <flag>`` (e.g. --git-dir) run in ``path``, else None."""
+    if not path.is_dir():
+        return None
+    code, out = _git(["rev-parse", "--path-format=absolute", flag], cwd=path)
+    if code != 0 or not out.strip():
+        return None
+    return Path(out.strip()).resolve()
+
+
 def rev_parse(ref: str, *, repo: Path) -> str | None:
     """Full commit sha for ``ref``, or None when the ref is unsafe or unknown."""
     if not valid_ref(ref):

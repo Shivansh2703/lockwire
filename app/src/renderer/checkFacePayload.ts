@@ -35,6 +35,10 @@ export interface CheckFacePayload {
   adds_up?: AddsUpRow[];
   /** Findings the lockfile accepted on record (page payload); shown muted, never hidden. */
   accepted?: AcceptedRow[];
+  /** How many of `accepted` the command line counts as "accepted" (the rest: "other accepted"); page payload. */
+  accepted_scored?: number | null;
+  /** The plain lines `lockwire check` prints after its verdict (page payload); one line each, never counted. */
+  notes?: string[];
   /** Pro: each plan requirement and the check that proves it; empty (or absent) in the free app. */
   requirements?: RequirementRow[];
   cli_line: string | null;

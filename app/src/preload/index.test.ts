@@ -37,8 +37,19 @@ it("shows a failed command as a plain sentence", async () => {
   invokeFail = null;
 });
 
+it("setShownRobot sends the refusal flag only when it is true, so Undo and Redo stay off for a refusal", async () => {
+  await import("./index");
+  const bridge = exposed.lockwire as { setShownRobot: (c: string | null, refusedOnly?: boolean) => Promise<unknown> };
+  await bridge.setShownRobot("/a/lockwire.yaml", true);
+  await bridge.setShownRobot("/a/lockwire.yaml");
+  expect(invokeCalls).toEqual([
+    ["lockwire:run", "contract:shown", { contract: "/a/lockwire.yaml", refusedOnly: true }],
+    ["lockwire:run", "contract:shown", { contract: "/a/lockwire.yaml" }],
+  ]);
+});
+
 describe("preload exposes a small, explicitly enumerated API", () => {
-  it("test_exposed_surface_is_exactly_the_forty_six_named_methods", async () => {
+  it("test_exposed_surface_is_exactly_the_forty_seven_named_methods", async () => {
     await import("./index");
     expect(Object.keys(exposed.lockwire as object).sort()).toEqual([
       "applyAssistant",
@@ -61,6 +72,7 @@ describe("preload exposes a small, explicitly enumerated API", () => {
       "onAssistantShow",
       "onCloseRobot",
       "onOpenedFromMenu",
+      "onShowGuides",
       "onShowShortcuts",
       "onSidecarState",
       "onTerminalEvent",
@@ -76,11 +88,14 @@ describe("preload exposes a small, explicitly enumerated API", () => {
       "sendAssistant",
       "sendRobotCommand",
       "setAssistantSettings",
+      "setShownRobot",
       "showAssistantFinding",
       "startFromUrdf",
+      "startPlan",
       "startTerminal",
       "swapPreview",
       "undoContract",
+      "upgradeCopy",
       "writeContract",
       "writeTerminal",
     ]);

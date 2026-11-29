@@ -19,6 +19,8 @@ export interface ProMode {
   result?: boolean;
   /** The page publishes its own highlight through onHighlight. */
   highlights?: boolean;
+  /** The one or two lines the round "i" shows on this page. */
+  info?: string[];
 }
 
 export interface ProPagesProps {
@@ -28,6 +30,9 @@ export interface ProPagesProps {
   sceneIds: string[];
   result: ProResult | null;
   onResult: (result: ProResult | null) => void;
+  /** The recording picked on the Test page and not removed, kept for the robot on screen; reported again when the page goes away. */
+  testDraft?: string;
+  onKeepTestDraft?: (recording: string | null) => void;
   selected: number | null;
   onSelect: (index: number | null) => void;
   onHighlight: (highlights: Highlight[]) => void;

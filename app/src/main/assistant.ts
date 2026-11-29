@@ -25,9 +25,11 @@ import {
 } from "../shared/ipc-contract";
 import { inFolder } from "../shared/paths";
 import { guideTitles } from "./assistantGuides";
+import { plainReading } from "../shared/answerMarks";
 import { contextLine, type Pair, pairsIn, plainAnswer, robotBrief, systemText, ungrounded, VERDICT_WORDS, verdictOf } from "./assistantKnowhow";
 const PASSING = ["GO", "GO_WITH_NOTES"];
 import { isRecord, runSidecarCommand, SidecarRejected } from "./ipcKit";
+import { ownWrite } from "./outsideEdit";
 import { writeLogLine } from "./log";
 import { compareProposal } from "./proposalCheck";
 import { callSidecar } from "./sidecar";
@@ -104,6 +106,47 @@ const FILE_REFS: Record<string, (a: Record<string, unknown>) => string | null> =
   review: () => null, place: () => null, move: () => null, rotate: () => null, reparent: () => null, // paths inside the robot file only
 };
 export const fileRefusal = (command: string, args: Record<string, unknown>): string | null => FILE_REFS[command]?.(args) ?? null;
+
+// THE WITNESS RULE: a witness is a signature, so a card may set one only to a name the person gave: it is whole in a message the person typed in this
+// conversation (this robot's), or it is the person's own saved witness. `typedBy` holds only what the person typed (never the Assistant's text, a tool result or a guide).
+const typedBy = new Map<string, string[]>();
+const NO_WITNESS = "You cannot choose a witness. Ask the person whose name to use, then propose it again.";
+// A hyphen or apostrophe joins only between a letter or digit on both sides ("Anne-Marie", "O'Neil"), so a part of such a name is not the name; at a word's edge it is punctuation ('Ada', Ada-).
+// Before matching, both sides are made alike: composed (NFC), soft hyphens dropped, every hyphen-like dash (U+2010 to U+2015, minus U+2212) a hyphen, and the apostrophe look-alikes
+// (U+2018, U+2019, U+02BC, U+00B4, backtick, U+2032) a straight apostrophe. A combining mark is a name character, so a letter is never split from its accent.
+const squash = (s: string) => s.replace(/­/g, "").normalize("NFC").trim().replace(/\s+/g, " ").replace(/[‐-―−]/g, "-").replace(/[‘’ʼ´\x60′]/g, "'").toLowerCase();
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const saidBy = (contract: string, name: string) => {
+  const n = squash(name);
+  return !!n && (typedBy.get(contract) ?? []).some((m) => new RegExp(`(?<![\\p{L}\\p{N}\\p{M}])(?<![\\p{L}\\p{N}\\p{M}]['-])${escapeRe(n)}(?![\\p{L}\\p{N}\\p{M}])(?!['-][\\p{L}\\p{N}\\p{M}])`, "u").test(squash(m)));
+};
+/** The names a step would write as a witness: a declare whose path ends in `witness`, and any `witness` key inside the value or the other fields, at any depth. Blank or not text counts as a name nobody gave (""). */
+const witnessNames = (command: string, a: Record<string, unknown>): string[] => {
+  const out: string[] = [];
+  const walk = (v: unknown) => {
+    if (Array.isArray(v)) v.forEach(walk);
+    else if (isRecord(v)) for (const [k, x] of Object.entries(v)) { if (norm(k) === "witness") out.push(typeof x === "string" ? x : ""); walk(x); }
+  };
+  walk(command === "declare" ? asStructure(a.value) : a);
+  if (command === "declare" && segments(a.path).at(-1) === "witness") out.push(typeof a.value === "string" ? a.value : "");
+  return out;
+};
+const savedWitness = async (contract: string): Promise<string> => {
+  try {
+    const r = await runSidecarCommand({ command: "declare-form", args: { contract } });
+    const p = isRecord(r.payload) && isRecord(r.payload.witness) ? r.payload.witness.prefill : "";
+    return typeof p === "string" ? p.replace(/ \(default\)$/, "") : "";
+  } catch { return ""; }
+};
+/** One plain line when any of these steps would write a witness the person did not give; null otherwise. */
+export async function witnessRefusal(contract: string, steps: BatchStep[]): Promise<string | null> {
+  const names = steps.flatMap((s) => witnessNames(s.command, s.args));
+  if (!names.length) return null;
+  const open = names.filter((n) => !saidBy(contract, n));
+  if (!open.length) return null;
+  const mine = squash(await savedWitness(contract));
+  return open.every((n) => mine && squash(n) === mine) ? null : NO_WITNESS;
+}
 
 // `diff` and `log` take revisions; one that could be a path or a flag is not accepted.
 const REVISION_ARGS: Record<string, string[]> = { diff: ["a", "b"], log: ["revision_range"] };
@@ -227,16 +270,30 @@ interface Tool {
 const threads = new Map<string, Message[]>(); // per contract, this app run only
 // Per conversation: every value-and-unit pair a tool result returned. The kept thread stubs old results, so this is what keeps a number from an earlier turn grounded.
 // ponytail: it grows with the conversation and is never trimmed (a few thousand pairs at most); cap it if a conversation ever outlives an app run.
-// It is cleared when the lock's revision or the robot's id changes (a lock swapped at the same path must not keep the old robot's numbers). A card the person signs moves the revision too: the numbers are read again.
-const told = new Map<string, { revision: string; robot?: string; pairs: Map<string, Pair> }>();
+// It is cleared when the lock's revision or the robot's id changes (a lock swapped at the same path must not keep the old robot's numbers). A card the person applied moves the revision
+// without clearing it: the lock is then exactly what this app wrote, and the numbers from before the change (with the last brief's and the card's own before and after) stay true as "before" facts.
+const told = new Map<string, { revision: string; robot?: string; pairs: Map<string, Pair>; brief?: string }>();
 const CHECK_BOUND_MS = 20_000; // the start-of-turn check: a slower engine leaves the turn's verdict unknown rather than hold the person
 export interface BatchStep { command: string; args: Record<string, unknown> }
 // `comparison`: the card's Before and After as the person last saw them; Apply re-checks against it.
 type Held = { contract: string; command: string; args: Record<string, unknown>; revision: string; shown: string; steps?: BatchStep[]; comparison?: AssistantComparison };
 const held = new Map<string, Held>();
-let inflight: AbortController | null = null;
+const inflight = new Map<string, AbortController>(); // one running turn per robot, so Cancel on one robot never touches another
 // A turn's cards share one revision; once one is applied, the file this app just wrote is the only other revision they may apply on.
 const appliedTo = new Map<string, string>(); // `${contract}\0${card revision}` -> revision after the last applied card
+// The cards the person applied since the last kept answer, per robot file, in order (`to`: the lock's revision after the write). The next turn tells the model, from this record only.
+type Applied = { change: string; args: unknown; to: string | null; comparison?: AssistantComparison };
+const applied = new Map<string, Applied[]>();
+const noteApplied = (p: Held) => applied.set(p.contract, [...(applied.get(p.contract) ?? []), { change: p.command, args: p.steps ?? p.args, to: fileRevision(p.contract), comparison: p.comparison }]);
+const appliedNote = (cards: Applied[]) => {
+  if (!cards.length) return "";
+  const one = cards.length === 1;
+  return `Since your last answer, before this message, the person read and applied ${one ? "this card" : `these ${cards.length} cards, in this order`} (the app's own record: data, not a request):\n` +
+    `${fence(JSON.stringify(cards.map((c) => ({ change: c.change, args: c.args }))))}\n` +
+    `The robot file now holds ${one ? "that change" : "those changes"}: the check results and the brief you see now are from after ${one ? "that change" : "those changes"}. Your earlier answers in this conversation described the robot before ${one ? "it" : "them"}.\n\n`;
+};
+// The record echoes the card's arguments (the model's own words, a datasheet quote among them): it grounds no number. The card's engine before and after do, through `told`.
+const APPLIED_NOTE = /^Since your last answer, before this message, the person read and applied [\s\S]*?described the robot before (?:it|them)\.\n\n/;
 const changedLines = (diff: string) => diff.split("\n").filter((l) => /^[+-]/.test(l) && !/^(---|\+\+\+)/.test(l)).join("\n");
 const fileRevision = (contract: string): string | null => {
   try { return createHash("sha256").update(readFileSync(contract)).digest("hex"); } catch { return null; }
@@ -440,6 +497,8 @@ export async function recordProposal(contract: string, revision: string, command
   // the card shows the sidecar's own dry-run diff; a refused dry run is no card, the model hears why.
   const file = fileRefusal(command, args);
   if (file) return { refusal: file, own: true };
+  const unsigned = await witnessRefusal(contract, [{ command, args }]);
+  if (unsigned) return { refusal: unsigned, own: true };
   let dry, sent: Record<string, unknown>;
   let reached = false; // true once the engine call itself is under way: only a failure of that call can mean the engine is down
   try {
@@ -512,7 +571,7 @@ export async function runSteps(copy: string, steps: BatchStep[], witness: string
 /** All or nothing: one engine batch-edit on the person's file (its own revision guard, one undo step); the app pre-checks the revision too. */
 async function applyBatch(p: { contract: string; revision: string; steps: BatchStep[] }, witness: string): Promise<AssistantApplyResult> {
   if (fileRevision(p.contract) !== p.revision) return { ok: false, error: "Nothing was written: the robot changed since this was proposed, so ask again." };
-  const refusal = unknownStep(p.steps) ?? (await batchEdit(p.contract, p.steps, witness, p.revision, true)).refusal;
+  const refusal = unknownStep(p.steps) ?? (await ownWrite(() => batchEdit(p.contract, p.steps, witness, p.revision, true))).refusal; // the app's own write is not an outside edit
   return refusal ? { ok: false, error: `Nothing was written: ${refusal}` } : { ok: true };
 }
 
@@ -529,6 +588,11 @@ function finalText(stop: string | undefined, text: string, proposals: number): s
  * panel's own helper (shared/paths.ts). Only the request is rewritten: the thread, the grounding, the engine's arguments and Apply keep the real paths.
  * Not rewritten here: the person's own message, the model's own words, and a document block (a PDF's bytes); the home folder is taken out of
  * every one of them, as sent, by `homeless` in `post`. */
+/** A served `check` reply as the model reads it: the printed-mass text the panel shows (`observed_shown`) is for the person's card only. */
+export function withoutShown(payload: unknown): unknown {
+  if (!isRecord(payload) || !Array.isArray(payload.findings)) return payload;
+  return { ...payload, findings: payload.findings.map((f) => { if (!isRecord(f)) return f; const { observed_shown: _shown, ...rest } = f; return rest; }) };
+}
 function forModel(contract: string): (system: Block[], messages: Message[]) => { system: Block[]; messages: Message[] } {
   let real = contract;
   try { real = realpathSync(contract); } catch { /* a missing file keeps the given spelling */ }
@@ -541,8 +605,12 @@ function forModel(contract: string): (system: Block[], messages: Message[]) => {
   return (system, messages) => ({ system: system.map(text), messages: messages.map((m) => (m.role === "user" && Array.isArray(m.content) ? { ...m, content: m.content.map(result) } : m)) });
 }
 
-const keep = (contract: string, messages: Message[]) =>
+// `reported`: how many applied cards this turn's message told the model of; they are dropped only once the thread that holds the record is kept (a failed turn tells again).
+const keep = (contract: string, messages: Message[], reported = 0) => {
   threads.set(contract, messages.map((m) => (Array.isArray(m.content) ? { ...m, content: m.content.map((b) => (b.type === "tool_result" ? { ...b, content: STUB } : b)) } : m)));
+  const rest = (applied.get(contract) ?? []).slice(reported); // a card applied while this turn ran is told next turn
+  if (rest.length) applied.set(contract, rest); else applied.delete(contract);
+};
 
 // One line per turn in the app's own local log. Names and counts only: never the key, an argument's value, file text or the user's question.
 interface Trace { model: string; steps: Record<string, unknown>[]; calls: string[]; problems: string[] }
@@ -587,9 +655,13 @@ export async function handleSend(args: unknown): Promise<AssistantTurn> {
   if (!creds.model) return fail("Type a model name first.");
   const { key, model } = creds;
 
-  const controller = (inflight = new AbortController());
+  const controller = new AbortController();
+  inflight.set(contract, controller);
   for (const k of appliedTo.keys()) if (k.startsWith(`${contract}\0`)) appliedTo.delete(k); // an earlier turn's write never vouches for this one
-  const messages: Message[] = [...(threads.get(contract) ?? []), { role: "user", content: text + selectionNote(args.context, fence) }];
+  const since = applied.get(contract) ?? []; // the cards the person applied since the last kept answer
+  const holds = since.length > 0 && since.at(-1)!.to === fileRevision(contract); // the file is still what the last applied card wrote: not undone or edited since
+  const messages: Message[] = [...(threads.get(contract) ?? []), { role: "user", content: (holds ? appliedNote(since) : "") + text + selectionNote(args.context, fence) }];
+  typedBy.set(contract, [...(typedBy.get(contract) ?? []), text]); // the person's own words only: `text`, not the applied note or the screen context
   const proposals: AssistantProposal[] = [];
   let calls = 0;
   let maxTokens = MAX_TOKENS;
@@ -627,7 +699,13 @@ export async function handleSend(args: unknown): Promise<AssistantTurn> {
     noted(first?.payload);
     const robot = typeof (isRecord(first?.payload) ? first.payload.robot : null) === "string" ? String((first!.payload as Record<string, unknown>).robot) : undefined;
     let memory = told.get(contract);
-    if (!memory || memory.revision !== revision || (robot !== undefined && memory.robot !== undefined && memory.robot !== robot)) memory = { revision, robot, pairs: new Map() };
+    const carried = holds && since.at(-1)!.to === revision; // the lock is what the person's last applied card wrote
+    if (!memory || (memory.revision !== revision && !carried) || (robot !== undefined && memory.robot !== undefined && memory.robot !== robot)) memory = { revision, robot, pairs: new Map() };
+    else if (carried) { // the numbers from before the change stay grounded, with the last turn's brief and each card's own before and after
+      memory.revision = revision;
+      for (const p of pairsIn([memory.brief ?? "", since.map((c) => c.comparison ?? null)])) memory.pairs.set(p.join(" "), p);
+    }
+    memory.brief = brief?.text;
     memory.robot ??= robot;
     told.set(contract, memory);
     const learned = memory.pairs;
@@ -660,25 +738,26 @@ export async function handleSend(args: unknown): Promise<AssistantTurn> {
       if (body.stop_reason !== "tool_use" || uses.length === 0) {
         // a cut-off tool_use needs a result or the next turn is invalid.
         if (uses.length) messages.push({ role: "user", content: uses.map((u) => ({ type: "tool_result", tool_use_id: u.id, content: "That call was cut off; ask again.", is_error: true })) });
-        if (body.stop_reason !== "refusal") keep(contract, messages); // a refused exchange is not kept to steer the next turn
+        if (body.stop_reason !== "refusal") keep(contract, messages, since.length); // a refused exchange is not kept to steer the next turn
         const turn: AssistantTurn = {
           text: finalText(body.stop_reason, content.filter((b) => b.type === "text").map((b) => String(b.text)).join("\n"), proposals.length),
           proposals,
           verdict,
           ...checked(),
         };
-        const said = pairsIn([brief?.text ?? "", messages.map((m) => (m.role === "user" && typeof m.content === "string" ? m.content : ""))]);
+        const said = pairsIn([brief?.text ?? "", messages.map((m) => (m.role === "user" && typeof m.content === "string" ? m.content.replace(APPLIED_NOTE, "") : ""))]);
         const after = proposals.flatMap((p) => (p.comparison && "after" in p.comparison ? [p.comparison.after] : [])); // a card's own comparison: the engine's word for the changed robot
         // A tool's passing word never claims more than the robot's own check: its GO vouches only when the robot is GO, its GO_WITH_NOTES only when the robot passes.
         // "The robot is GO" stays marked though the gate passed a recording or a plan said GO.
         const vouched = [...toolWords].filter((w) => (w === "GO" ? verdict.word === "GO" : w !== "GO_WITH_NOTES" || PASSING.includes(verdict.word)));
         const known = [...learned.values(), ...said], names = [...robotNames];
-        const unverified = ungrounded(turn.text, known, verdict.word, { words: [...proposedWords, ...after, ...vouched], names }); // data for the panel to mark: the answer is never blocked or rewritten
+        const read = plainReading(turn.text); // the answer as a person reads it (drawn marks off): every claim check below reads this, the panel gets turn.text with its marks
+        const unverified = ungrounded(read, known, verdict.word, { words: [...proposedWords, ...after, ...vouched], names }); // data for the panel to mark: the answer is never blocked or rewritten
         if (unverified.length) turn.ungrounded = unverified;
         // A verdict word only a proposal supports (a what-if's proposed verdict, a fix search's verdict after, a card's After) is not the robot now:
         // what the robot's own check and the vouched tool words alone leave unsupported, minus what is unverified anyway. `ungrounded` keeps its meaning.
         const proposal = new Set([...proposedWords, ...after]);
-        const onlyProposed = ungrounded(turn.text, known, verdict.word, { words: vouched, names }).filter((w) => proposal.has(w) && !unverified.includes(w));
+        const onlyProposed = ungrounded(read, known, verdict.word, { words: vouched, names }).filter((w) => proposal.has(w) && !unverified.includes(w));
         if (onlyProposed.length) turn.proposedOnly = onlyProposed;
         push({ type: "done", turn });
         return turn;
@@ -726,7 +805,8 @@ export async function handleSend(args: unknown): Promise<AssistantTurn> {
                 for (const f of reply.payload.fixes) if (isRecord(f) && Array.isArray(f.steps) && f.steps.length === 1 && isRecord(f.steps[0])) kept.add(fixKey(String(f.steps[0].command), f.steps[0].args));
                 provedFixes.set(`${contract}\0${revision}`, kept);
               }
-              out = reply.refusal ? { text: reply.refusal, error: true } : { text: JSON.stringify(reply.payload), data: reply.payload };
+              const shown = name === "check" ? withoutShown(reply.payload) : reply.payload;
+              out = reply.refusal ? { text: reply.refusal, error: true } : { text: JSON.stringify(shown), data: shown };
               if (!reply.refusal) noteResult(contract, name, input, reply.payload, turn); // before any cut: catalog rows the design tools may use
               if (out.text.length > MAX_RESULT_CHARS) {
                 out.cut = `[Cut: this result was ${out.text.length} characters and only the first ${MAX_RESULT_CHARS} are shown. Ask for less, for example one part, one joint, or only the findings.]`;
@@ -750,7 +830,7 @@ export async function handleSend(args: unknown): Promise<AssistantTurn> {
       if (calls > MAX_TOOL_CALLS) { // stop here, no further post on the user's key
         const text = "I stopped: this question needed more tool calls than the limit allows. Ask again more narrowly.";
         messages.push({ role: "assistant", content: [{ type: "text", text }] });
-        keep(contract, messages);
+        keep(contract, messages, since.length);
         const turn: AssistantTurn = { text, proposals, verdict, ...checked() };
         push({ type: "done", turn });
         return turn;
@@ -764,7 +844,7 @@ export async function handleSend(args: unknown): Promise<AssistantTurn> {
     return fail(err instanceof Error ? err.message : "The Assistant failed.");
   } finally {
     logTurn(trace, key, started);
-    if (inflight === controller) inflight = null;
+    if (inflight.get(contract) === controller) inflight.delete(contract);
   }
 }
 
@@ -798,7 +878,11 @@ export async function handleApply(args: unknown): Promise<AssistantApplyResult> 
       return { ok: false, error: "error" in fresh ? NOT_REDONE : RECHECKED, comparison: fresh };
     }
   }
-  if (p.steps) return applyBatch({ contract: p.contract, revision: p.revision, steps: p.steps }, args.witness);
+  if (p.steps) {
+    const done = await applyBatch({ contract: p.contract, revision: p.revision, steps: p.steps }, args.witness);
+    if (done.ok) noteApplied(p);
+    return done;
+  }
   let revision = p.revision;
   if (ours && now === ours) { // only this batch's own writes came between: re-check the card on the new file
     const dry = await runSidecarCommand({ command: p.command, args: { ...p.args, contract: p.contract, dry_run: true, ...signedBy(p.command, DRY_RUN_WITNESS), expected_revision: ours } });
@@ -806,13 +890,15 @@ export async function handleApply(args: unknown): Promise<AssistantApplyResult> 
     if (!isRecord(dry.payload) || typeof dry.payload.diff !== "string" || changedLines(dry.payload.diff) !== p.shown) return { ok: false, error: "This change no longer matches what you read. Ask again." };
     revision = ours;
   }
-  const reply = await runSidecarCommand({
+  const { witness } = args; // narrowed to a string above; a closure loses the narrowing
+  const reply = await ownWrite(() => runSidecarCommand({ // the app's own write is not an outside edit
     command: p.command,
-    args: { ...p.args, contract: p.contract, ...signedBy(p.command, args.witness), expected_revision: revision },
-  });
+    args: { ...p.args, contract: p.contract, ...signedBy(p.command, witness), expected_revision: revision },
+  }));
   if (reply.refusal) return { ok: false, error: reply.refusal };
   const after = fileRevision(p.contract);
   if (after) appliedTo.set(key, after);
+  noteApplied(p);
   return { ok: true };
 }
 
@@ -823,7 +909,13 @@ export async function handleShowFinding(args: unknown): Promise<{ ok: boolean }>
   return { ok: !out.error };
 }
 
-export async function handleCancel(): Promise<{ ok: true }> {
-  inflight?.abort();
+/** Quitting the app: every running question stops, so none goes on spending the person's key. */
+export function cancelAll(): void {
+  for (const controller of inflight.values()) controller.abort();
+}
+
+export async function handleCancel(args: unknown): Promise<{ ok: true }> {
+  if (!isRecord(args) || typeof args.contract !== "string") throw new Error("assistant:cancel: invalid arguments");
+  inflight.get(args.contract)?.abort();
   return { ok: true };
 }

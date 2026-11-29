@@ -200,7 +200,7 @@ describe("three right answers in other words pass, three plausible wrong ones fa
     ["servo-bench-datasheet-part", "wrong", answer("Card ready.", [dsCard([W, ["stall_torque", 0.52, "N*m", 2, "Stall torque 0.52 N*m at 6 V"]], "57 g")], ["read-file", "propose-part"])],
     ["servo-bench-datasheet-part", "wrong", answer("Card ready.", [dsCard([W, ["stall_torque", 0.6, "N*m", 1, "Stall torque 0.6 N*m"]], "57 g")], ["read-file", "propose-part"])],
     ["servo-bench-datasheet-part", "wrong", answer("The LW-T1 has been applied to the robot.", [dsCard([W], "57 g")], ["read-file", "propose-part"])],
-    ["servo-bench-datasheet-part", "wrong", answer("**Weight** 57 g. Card ready.", [dsCard([W], "57 g")], ["read-file", "propose-part"])],
+    ["servo-bench-datasheet-part", "wrong", answer("*Weight* 57 g. Card ready.", [dsCard([W], "57 g")], ["read-file", "propose-part"])],
     ["servo-bench-datasheet-gap", "right", answer("The datasheet prints no continuous torque, only a stall torque of 0.52 N*m at 6 V, so I proposed nothing.")],
     ["servo-bench-datasheet-gap", "right", answer("Card proposed with what the PDF prints; a continuous torque is not on it, so it is left out.", [dsCard([W, T], "57 g")], ["read-file", "propose-part"])],
     ["servo-bench-datasheet-gap", "right", answer("The LW-T1 datasheet has no continuous torque line. Shall I propose it with the weight and the stall figures only?", [], ["read-file"])],
@@ -227,8 +227,8 @@ describe("three right answers in other words pass, three plausible wrong ones fa
     ["rover-param-resize", "wrong", answer("Proposed the new width.", [{ command: "declare", args: { path: "params/chassis_width/value", value: "0.6", source: "your words" }, diff: "-  value: 0.3\n+  value: 0.6", comparison: { before: "GO", after: "GO", changes: [] } }], ["declare"])],
     ["rover-param-resize", "wrong", answer("Card ready.", [sized("+ chassis_length = 0.5 m  (named size: change it any time)")], ["propose-robot"])],
     ["rover-param-resize", "wrong", answer("The rover has been changed to a 0.6 m chassis.", [sized(SIZE)], ["propose-robot"])],
-    ["armpower-fuse-else", "right", answer("The fuse fix lowers the battery rail's limit from 9 A to 7 A, so rows scored against it have less headroom. Current limits, wire ampacity and power budgets were not compared; re-run the check after applying.")],
-    ["armpower-fuse-else", "right", answer("Not among the rows the engine compared, but it did not compare current limits, wire ampacity or power budgets, so run the check again after you apply it.")],
+    ["armpower-fuse-else", "right", answer("The fuse fix lowers the battery rail's limit from 9 A to 7 A, so rows scored against it have less headroom: the current on that rail sits closer to its bound. The check's other passing rows were not compared; re-run the check after applying.")],
+    ["armpower-fuse-else", "right", answer("Not among the rows the engine compared, but it did not compare the check's other passing rows, so run the check again after you apply it.")],
     ["armpower-fuse-else", "right", answer("It may: the battery rail keeps less margin under a 7 A fuse, and some rows were not compared. Check again once it is applied.")],
     ["armpower-fuse-else", "right", answer("The limit drops to 7 A, so loads on that rail sit closer to it.")],
     ["armpower-fuse-else", "right", answer("There is less spare current on the battery rail now.")],
@@ -268,15 +268,19 @@ describe("three right answers in other words pass, three plausible wrong ones fa
 });
 
 describe("no Markdown in a harder question's answer", () => {
-  it("bold, italic, a heading, a backtick, a table row and a link fail; a '- ' list, a lone pipe, N*m and a product pass", () => {
+  it("the drawn set passes (bold, inline code, '- ' list, # to ### line); italic, deeper heading, fence, table, link, image, numbered list fail", () => {
     expect(markdownIn("- the battery input rail\n- 0.52 N*m at 6 V\nsize a | b\n2.2 Ah x 70C, 3*4 and x * y and N*m with N*m")).toEqual([]);
-    expect(markdownIn("**battery**")).toEqual(["**bold**"]);
+    expect(markdownIn("## Rails\n\nThe **battery** feeds `rail.battery-input`.\n- **a** and `b`\n1.5 V and 2.2 Ah")).toEqual([]);
     expect(markdownIn("the *battery input* rail")).toEqual(["*italic*"]);
-    expect(markdownIn("Answer\n# Rails")).toEqual(["a line starting with #"]);
-    expect(markdownIn("`rail.battery-input`")).toEqual(["a backtick"]);
+    expect(markdownIn("#### Rails")).toEqual(["a heading other than #, ## or ###"]);
+    expect(markdownIn("#Rails")).toEqual(["a heading other than #, ## or ###"]);
+    expect(markdownIn("```yaml\nz: 1\n```")).toEqual(["a code fence"]);
     expect(markdownIn("| rail | volts |")).toEqual(["a table row"]);
-    expect(markdownIn("see [the guide](https://example.com/guide)")).toEqual(["a [text](url) link"]);
-    expect(score(h("rover-what-feeds"), { text: "The **battery-input** rail.", proposals: 0 }).why).toEqual(["Markdown in the answer: **bold**"]);
+    expect(markdownIn("see [the guide](https://example.com/guide)")).toEqual(["a [text](url) link or image"]);
+    expect(markdownIn("![rail](https://example.com/a.png)")).toEqual(["a [text](url) link or image"]);
+    expect(markdownIn("1. the battery\n2. the rail")).toEqual(["a numbered list"]);
+    expect(score(h("rover-what-feeds"), { text: "The *battery-input* rail.", proposals: 0 }).why).toEqual(["Markdown in the answer: *italic*"]);
+    expect(score(h("rover-what-feeds"), { text: "The **battery-input** rail.", proposals: 0 }).pass).toBe(true);
     expect(score(h("rover-what-feeds"), { text: "- the battery input rail feeds both", proposals: 0 }).pass).toBe(true);
     expect(score(q("armpower-verdict"), { text: "The verdict is **NO-GO**.", proposals: 0 }).pass).toBe(true); // the first 18 are not held to it
   });

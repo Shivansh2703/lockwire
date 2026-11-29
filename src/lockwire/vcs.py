@@ -42,12 +42,13 @@ subprocess call of its own.
 
 from __future__ import annotations
 
+import datetime
 import os
 import tempfile
 from pathlib import Path
 
 from lockwire import gitref
-from lockwire.edit import EditConflict, _contract_lock, contract_revision
+from lockwire.edit import EditConflict, _contract_lock, contract_revision, refuse_read_only
 
 #: What every operation in the version-control leg says when there is no
 #: repository (or no `git` on the PATH) to act on - commit does nothing.
@@ -151,12 +152,12 @@ def commit_contract(
     # A known-stale caller must not create a persistent lockfile just to refuse.
     # The comparison below is authoritative for races that follow this precheck.
     if expected_revision != contract_revision(contract_path):
-        raise EditConflict("contract changed since it was opened; reload before committing")
+        raise EditConflict("lockfile changed since it was opened; reload before committing")
 
     with _contract_lock(contract_path):
         actual_revision = contract_revision(contract_path)
         if expected_revision != actual_revision:
-            raise EditConflict("contract changed since it was opened; reload before committing")
+            raise EditConflict("lockfile changed since it was opened; reload before committing")
         code, _ = gitref.commit(relpaths, message=message, repo=repo)
     if code != 0:
         return {"argv": argv, "committed": False, "sha": None, "untouched": untouched}
@@ -214,8 +215,28 @@ def _resolve(path: Path | str) -> tuple[Path, Path | None, str | None]:
     return target, repo, relpath
 
 
-def undo_plan(contract: Path | str, *, source: str = "HEAD") -> dict:
+def _version_words(sha: str, *, repo: Path) -> str:
+    """'27 Nov ("Correct the forearm mass")': one saved version in plain words (the date and note it carries)."""
+    code, out = gitref.run(["log", "-n", "1", "--format=%as%x1f%s", sha], repo=repo)
+    day, _, note = out.strip().partition("\x1f")
+    if code != 0 or not day:
+        return "that version"
+    try:
+        when = datetime.date.fromisoformat(day)
+        day = f"{when.day} {when:%b}"
+    except ValueError:
+        pass
+    return f'{day} ("{note}")' if note else day
+
+
+def undo_plan(contract: Path | str, *, source: str = "HEAD", mode: str = "last") -> dict:
     """Plan the undo of the last write to ``contract``. Runs nothing.
+
+    ``mode="version"`` plans something else: put the lock back exactly as it was at
+    ``source`` (a saved version), whether or not the last change is saved. It is one
+    ``restore`` of the one path, left as an unsaved change the person saves as a
+    version in the usual way (a commit here would need the witness the app's Save
+    version asks for). ``mode="last"`` (the default) is what follows.
 
     Returns ``{"kind", "argv", "scope", "repo", "sentence"}`` where ``kind`` is:
 
@@ -231,6 +252,8 @@ def undo_plan(contract: Path | str, *, source: str = "HEAD") -> dict:
     Raises :class:`UndoRefused` when ``source`` is not a commit here, or when
     ``contract`` lies outside the repository it was resolved against.
     """
+    if mode not in ("last", "version"):
+        raise UndoRefused(f"unknown undo mode {mode!r}: refusing")
     target, repo, relpath = _resolve(contract)
 
     if repo is None:
@@ -257,25 +280,43 @@ def undo_plan(contract: Path | str, *, source: str = "HEAD") -> dict:
     if gitref.rev_parse(source, repo=repo) is None:
         raise UndoRefused(f"{source!r} is not a commit in {repo}: refusing to undo")
 
-    if _is_dirty(relpath, repo=repo):
+    dirty = _is_dirty(relpath, repo=repo)
+    if mode == "version" or dirty:
         if gitref.show(source, relpath, repo=repo) is None:
             return {
                 "kind": "nothing",
                 "argv": [],
                 "scope": [],
                 "repo": str(repo),
-                "sentence": f"{relpath} does not exist at {source}: nothing to restore it to.",
+                "sentence": f"{relpath} did not exist in that version: nothing to put back.",
             }
+        sha = gitref.rev_parse(source, repo=repo) or source
+        words = _version_words(sha, repo=repo)
+        if mode == "version" and gitref.run(["diff", "--quiet", sha, "--", relpath], repo=repo)[0] == 0:
+            return {
+                "kind": "nothing",
+                "argv": [],
+                "scope": [],
+                "repo": str(repo),
+                "sentence": f"{relpath} is already as it was at that version: nothing to put back.",
+            }
+        if mode == "version":
+            lost = " Your unsaved changes to it are replaced." if dirty else ""
+            sentence = (
+                f"This puts {relpath} back as it was on {words}. Later versions stay in "
+                f"History. It then shows as an unsaved change until you save a version.{lost}"
+            )
+        else:
+            sentence = (
+                f"This discards the changes to {relpath} you have not saved, putting it back "
+                f"as the last saved version, {words}. Nothing else is touched."
+            )
         return {
             "kind": "restore",
             "argv": ["restore", f"--source={source}", "--", relpath],
             "scope": [relpath],
             "repo": str(repo),
-            "sentence": (
-                f"git restore --source={source} -- {relpath}\n"
-                f"Touches 1 file: {relpath}. Its current contents are replaced by "
-                f"{source}'s; nothing else in the working tree is read or written."
-            ),
+            "sentence": sentence,
         }
 
     sha = _last_commit_touching(relpath, repo=repo)
@@ -291,20 +332,37 @@ def undo_plan(contract: Path | str, *, source: str = "HEAD") -> dict:
     scope = [relpath, *(path for path in scope if path != relpath)]
     others = [p for p in scope if p != relpath]
     tail = (
-        f" That commit also touches {len(others)}: " + ", ".join(others) + "."
+        f" That save also changed {len(others)} other file(s): " + ", ".join(others) + "."
         if others
-        else " That commit touches nothing else."
+        else " That save changed nothing else."
     )
-    return {
+    plan = {
         "kind": "revert",
         "argv": ["revert", "--no-edit", sha],
         "scope": scope,
         "repo": str(repo),
-        "sentence": (
-            f"git revert --no-edit {sha[:12]}\n"
-            f"The write to {relpath} is committed, so undoing it is a new commit." + tail
-        ),
     }
+    own_lock = Path(relpath).with_name(f".{Path(relpath).name}.lock").as_posix()
+    unsaved = [p for p in _dirty_paths(repo) if p != own_lock]
+    if unsaved:
+        plan["blocked"] = True
+        plan["sentence"] = (
+            "Other files here have changes that are not saved (" + ", ".join(unsaved) + "). "
+            "Save or discard those first; then this can be undone."
+        )
+    elif gitref.show(f"{sha}~", relpath, repo=repo) is None:
+        # the save being undone is the one that made the lock: undoing it removes the file
+        plan["removes_lock"] = True
+        plan["sentence"] = (
+            f"This undoes the save that created {relpath} on {_version_words(sha, repo=repo)}, "
+            f"so {relpath} is removed from this folder. It is recorded as a new saved version." + tail
+        )
+    else:
+        plan["sentence"] = (
+            f"This undoes the change saved on {_version_words(sha, repo=repo)}. "
+            "It is recorded as a new saved version." + tail
+        )
+    return plan
 
 
 def apply_undo(
@@ -325,10 +383,12 @@ def apply_undo(
     supplied = Path(contract).resolve() if contract is not None else None
     if supplied is not None and planned is not None and supplied != planned:
         raise UndoRefused(
-            f"the supplied contract {supplied} is not the contract targeted by this plan "
+            f"the supplied lockfile {supplied} is not the lockfile targeted by this plan "
             f"({planned}): refusing"
         )
     target = supplied if supplied is not None else planned
+    if target is not None and plan["kind"] != "nothing":
+        refuse_read_only(target)  # every kind (git restore, git revert, backup) replaces the file
     if target is not None:
         # Reject a revision already known to be stale before opening the sibling
         # lock file. The comparison is repeated under the lock below: a writer
@@ -336,13 +396,13 @@ def apply_undo(
         # acquisition.
         if expected_revision is not None and expected_revision != contract_revision(target):
             raise EditConflict(
-                "contract changed since it was opened; reload before applying this edit"
+                "lockfile changed since it was opened; reload before applying this edit"
             )
         with _contract_lock(target):
             actual = contract_revision(target)
             if expected_revision is not None and expected_revision != actual:
                 raise EditConflict(
-                    "contract changed since it was opened; reload before applying this edit"
+                    "lockfile changed since it was opened; reload before applying this edit"
                 )
             return _apply_undo(plan, repo=repo, contract=target)
     return _apply_undo(plan, repo=repo, contract=None)

@@ -79,4 +79,9 @@ describe("FindPart", () => {
   it("findItems lists links, joints, devices and wires", () => {
     expect(findItems(page).map((i) => i.kind)).toEqual(["link", "link", "joint", "joint", "device", "wire"]);
   });
+
+  it("the joint that closes a loop is listed once, as a joint", () => {
+    const loop = { ...page, closing_joints: [{ name: "closure" }] } as unknown as PagePayload;
+    expect(findItems(loop).filter((i) => i.id === "closure")).toEqual([{ id: "closure", label: "closure", kind: "joint" }]);
+  });
 });

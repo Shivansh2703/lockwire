@@ -19,6 +19,7 @@ let root: Root;
 beforeEach(() => {
   mockMatchMedia();
   setSelectedPartId(null);
+  localStorage.clear(); // the last robot is kept for the next launch: a test's robot must not be reopened by the next test's mount
   container = document.createElement("div");
   document.body.appendChild(container);
 });
@@ -111,5 +112,259 @@ describe("an edit during Re-check of the same robot", () => {
     await act(async () => button("Re-check")!.click());
     expect(openLockfile).toHaveBeenCalledTimes(2); // never a loop
     expect(container.textContent).toContain("The robot changed while it was being checked. Press Re-check for the current result.");
+  });
+});
+
+const MODEL_GONE = "the model file robot.urdf is missing, so there is no verdict; put it back, or re-lock from the model you have with lockwire start <your model> --force";
+const refused = (error: string) => ({ opened: true, path: "/a.yaml", error });
+
+describe("a refused or failed re-check of the robot on screen", () => {
+  it("shows the refusal and no verdict, then the verdict returns when the file is back", async () => {
+    const openLockfile = vi.fn().mockResolvedValueOnce(refused(MODEL_GONE)).mockResolvedValueOnce(doc("r0", "GO"));
+    mount(openLockfile);
+    await act(async () => button("Open robot")!.click());
+    expect(word()).toBe("GO");
+    await act(async () => button("Re-check")!.click());
+    expect(word()).toBeUndefined();
+    expect(container.textContent).not.toContain("GO");
+    expect(container.textContent).toContain(MODEL_GONE);
+    await act(async () => button("Retry opening")!.click());
+    expect(word()).toBe("GO");
+    expect(container.textContent).not.toContain(MODEL_GONE);
+  });
+
+  it("does the same when the re-check throws", async () => {
+    const openLockfile = vi.fn().mockRejectedValueOnce(new Error("the engine stopped")).mockResolvedValueOnce(doc("r0", "GO"));
+    mount(openLockfile);
+    await act(async () => button("Open robot")!.click());
+    await act(async () => button("Re-check")!.click());
+    expect(word()).toBeUndefined();
+    expect(container.textContent).toContain("the engine stopped");
+    await act(async () => button("Retry opening")!.click());
+    expect(word()).toBe("GO");
+  });
+
+  // The rule main's menu follows: Undo and Redo are on while a verdict shows and off while only a refusal shows. The
+  // window says which each time an open ends, whatever began it; the path is named either way, `true` marks refusal-only.
+  describe("what the window tells main, so Undo and Redo follow the screen", () => {
+    function bridge(openLockfile: ReturnType<typeof vi.fn>) {
+      const shown = vi.fn().mockResolvedValue(null);
+      let menu: (reply: unknown) => void = () => undefined;
+      let close: () => void = () => undefined;
+      mount(openLockfile, "r0", { setShownRobot: shown, onOpenedFromMenu: (cb: typeof menu) => { menu = cb; return () => undefined; }, onCloseRobot: (cb: typeof close) => { close = cb; return () => undefined; } });
+      return { shown, menu: (r: unknown) => menu(r), close: () => close(), last: () => shown.mock.calls.at(-1) };
+    }
+
+    it.each([["a refused re-check", () => refused(MODEL_GONE)], ["a re-check that throws", () => Promise.reject(new Error("the engine stopped"))]])("%s: refusal only, then the verdict back after Retry", async (_name, bad) => {
+      const t = bridge(vi.fn().mockImplementationOnce(() => Promise.resolve(bad())).mockResolvedValueOnce(doc("r0", "GO")));
+      await act(async () => button("Open robot")!.click());
+      expect(t.last()).toEqual(["/a.yaml"]);
+      await act(async () => button("Re-check")!.click());
+      expect(t.last()).toEqual(["/a.yaml", true]);
+      await act(async () => button("Retry opening")!.click());
+      expect(t.last()).toEqual(["/a.yaml"]);
+    });
+
+    it("a refusal that arrives by a menu step (Undo, an outside edit) is the same refusal-only state", async () => {
+      const t = bridge(vi.fn().mockResolvedValueOnce(refused(MODEL_GONE)));
+      await act(async () => button("Open robot")!.click());
+      await act(async () => t.menu({ stepped: "/a.yaml" }));
+      expect(word()).toBeUndefined();
+      expect(t.last()).toEqual(["/a.yaml", true]);
+    });
+
+    it("Close robot after a refusal says no robot, with no refusal flag; opening another robot says a verdict shows", async () => {
+      const t = bridge(vi.fn().mockResolvedValueOnce(refused(MODEL_GONE)));
+      await act(async () => button("Open robot")!.click());
+      await act(async () => button("Re-check")!.click());
+      expect(t.last()).toEqual(["/a.yaml", true]);
+      await act(async () => t.close());
+      expect(t.last()).toEqual([null]);
+      await act(async () => button("Open robot")!.click());
+      expect(t.last()).toEqual(["/a.yaml"]);
+    });
+
+    it("a refusal of a first open names no robot at all", async () => {
+      const t = bridge(vi.fn());
+      Object.assign(window.lockwire, { startFromUrdf: () => Promise.resolve(picked(refused(MODEL_GONE))) });
+      await act(async () => button("Open robot")!.click());
+      expect(t.last()).toEqual([null]);
+    });
+  });
+});
+
+describe("the verdict is marked busy while a Re-check of the robot on screen runs", () => {
+  const busy = () => container.querySelector(".check-headline")?.getAttribute("aria-busy");
+  const recheck = () => button("Re-check") as HTMLButtonElement | undefined;
+
+  it("busy and Re-check off until the reply; neither after", async () => {
+    const reply = deferred<unknown>();
+    const openLockfile = vi.fn().mockReturnValueOnce(reply.promise);
+    mount(openLockfile);
+    await act(async () => button("Open robot")!.click());
+    expect(busy()).toBeNull();
+    expect(recheck()!.disabled).toBe(false);
+    await act(async () => recheck()!.click());
+    expect(word()).toBe("GO"); // the verdict and findings stay on screen
+    expect(busy()).toBe("true");
+    expect(recheck()!.disabled).toBe(true);
+    await act(async () => reply.resolve(doc("r0", "GO")));
+    expect(busy()).toBeNull();
+    expect(recheck()!.disabled).toBe(false);
+  });
+
+  // The engine's real reply: the check document carries no `cards` (checkPayloadToFace leaves them []);
+  // the rows come from the page read (getContractPage), as in the running app.
+  const real = (rev: string, v: "GO" | "NO-GO" = "GO") => ({ opened: true, path: "/a.yaml", payload: { ...verdict(v), cards: [] }, checkPayload: { ...verdict(v), cards: undefined, scene: null, revision: rev } });
+  const pressed = () => container.querySelector(".finding-card .kit-finding[aria-pressed='true']")?.textContent;
+  async function openOther(second: (cards: typeof PAGE.cards, openTitle: string) => typeof PAGE.cards) {
+    const reply = deferred<unknown>();
+    let reads = 0;
+    mount(vi.fn().mockReturnValueOnce(reply.promise), "r0", { getContractPage: () => Promise.resolve({ ...PAGE, revision: "r0", cards: reads++ ? second(PAGE.cards, openTitle) : PAGE.cards }) });
+    await act(async () => button("Open robot")!.click());
+    const other = [...container.querySelectorAll<HTMLButtonElement>(".finding-card .kit-finding")].find((r) => r.textContent !== pressed())!; // not the one opened first
+    await act(async () => other.click());
+    expect(pressed()).toBe(other.textContent);
+    openTitle = other.querySelector(".kit-finding-title")!.textContent!;
+    await act(async () => button("Re-check")!.click());
+    await act(async () => reply.resolve(real("r0")));
+    return other.textContent;
+  }
+  let openTitle = "";
+
+  it("the finding a person has open is still open after the re-check (a real-shaped reply)", async () => {
+    expect(await openOther((c) => c)).toBe(pressed());
+  });
+
+  it("the findings come back in another order: the same finding is open, not the same position", async () => {
+    expect(await openOther((c) => [...c].reverse())).toBe(pressed());
+  });
+
+  it("the open finding is gone after the re-check: it is not shown as open", async () => {
+    const was = await openOther((c, title) => c.filter((x) => !x.title.startsWith(title)));
+    expect(pressed()).not.toBe(was);
+  });
+
+  it("busy belongs to the robot being re-checked: another robot opened meanwhile is not busy, and A is again when shown", async () => {
+    const reply = deferred<unknown>();
+    let menu: (r: unknown) => void = () => undefined;
+    const docAt = (path: string) => ({ ...doc("r0", "GO"), path, payload: { ...verdict("GO"), robot: path } });
+    mount(vi.fn().mockReturnValueOnce(reply.promise), "r0", { onOpenedFromMenu: (cb: typeof menu) => { menu = cb; return () => undefined; }, getContractPage: () => Promise.resolve({ ...PAGE, revision: "r0" }) });
+    await act(async () => button("Open robot")!.click());
+    await act(async () => recheck()!.click());
+    expect(busy()).toBe("true");
+    await act(async () => menu({ result: picked(docAt("/b.yaml")) })); // robot B opened from the menu while A's re-check is pending
+    expect(busy()).toBeFalsy();
+    expect(recheck()!.disabled).toBe(false);
+    await act(async () => menu({ result: picked(docAt("/a.yaml")) })); // back to A, whose re-check has not replied
+    expect(busy()).toBe("true");
+    expect(recheck()!.disabled).toBe(true);
+    await act(async () => reply.resolve(doc("r0", "GO")));
+    expect(busy()).toBeNull();
+    expect(recheck()!.disabled).toBe(false);
+  });
+
+  it("a menu reload that arrives during the re-check changes nothing: busy ends with the button's own reply, never stuck", async () => {
+    const reply = deferred<unknown>();
+    const openLockfile = vi.fn().mockReturnValueOnce(reply.promise);
+    let menu: (r: unknown) => void = () => undefined;
+    mount(openLockfile, "r0", { onOpenedFromMenu: (cb: typeof menu) => { menu = cb; return () => undefined; } });
+    await act(async () => button("Open robot")!.click());
+    await act(async () => recheck()!.click());
+    await act(async () => menu({ stepped: "/a.yaml" })); // an Undo or file-watcher reload while the check runs
+    expect(openLockfile).toHaveBeenCalledTimes(1);
+    expect(busy()).toBe("true");
+    await act(async () => reply.resolve(doc("r0", "GO")));
+    expect(busy()).toBeNull();
+  });
+
+  it("a refusal clears it too", async () => {
+    const reply = deferred<unknown>();
+    const openLockfile = vi.fn().mockReturnValueOnce(reply.promise);
+    mount(openLockfile);
+    await act(async () => button("Open robot")!.click());
+    await act(async () => recheck()!.click());
+    expect(busy()).toBe("true");
+    await act(async () => reply.resolve(refused(MODEL_GONE)));
+    expect(container.textContent).toContain(MODEL_GONE);
+    expect(busy()).toBeFalsy(); // the verdict is gone with the refusal, so is the mark
+  });
+
+  it("the automatic re-run after an outside edit stays busy until it shows", async () => {
+    const rerun = deferred<unknown>();
+    const openLockfile = vi.fn().mockReturnValueOnce(Promise.resolve(doc("r0", "NO-GO"))).mockReturnValueOnce(rerun.promise);
+    const file = mount(openLockfile);
+    await act(async () => button("Open robot")!.click());
+    file.rev = "r1";
+    await act(async () => recheck()!.click()); // reads r0, the page says r1: re-runs at once
+    expect(openLockfile).toHaveBeenCalledTimes(2);
+    expect(busy()).toBe("true");
+    await act(async () => rerun.resolve(doc("r1", "GO")));
+    expect(busy()).toBeNull();
+    expect(word()).toBe("GO");
+  });
+});
+
+// Main acts on the robot the window shows (menu Undo, Export, the file watcher): after every open ends, and on Close,
+// the window says which robot that is, so main cannot be left on a robot whose reply the window dropped.
+describe("the window tells main which robot it shows", () => {
+  const at = (path: string, v: "GO" | "NO-GO" = "GO") => ({ ...doc("r0", v), path });
+  const drop = () => window.dispatchEvent(Object.assign(new Event("drop", { cancelable: true }), { dataTransfer: { files: [{}] } }));
+  function bridge(extra: object = {}) {
+    const shown = vi.fn().mockResolvedValue(null);
+    const getContractPage = vi.fn(() => Promise.resolve({ ...PAGE, revision: "r0" }));
+    let menu: (reply: unknown) => void = () => undefined;
+    let close: () => void = () => undefined;
+    mount(vi.fn(), "r0", {
+      setShownRobot: shown, getContractPage, pathForFile: () => "/d.urdf",
+      onOpenedFromMenu: (cb: typeof menu) => { menu = cb; return () => undefined; },
+      onCloseRobot: (cb: typeof close) => { close = cb; return () => undefined; }, ...extra,
+    });
+    const pages = () => (extra as { getContractPage?: typeof getContractPage }).getContractPage ?? getContractPage;
+    return { shown, menu: (r: unknown) => menu(r), close: () => close(), paged: () => pages().mock.calls.map((c) => (c as unknown as [{ contract: string }])[0].contract) };
+  }
+
+  it("a menu result shown, then a window open begun before it replies: the reply is dropped and the window says it shows the menu's robot", async () => {
+    const slow = deferred<unknown>();
+    const t = bridge({ startFromUrdf: () => slow.promise });
+    await act(async () => button("Open robot")!.click());
+    await act(async () => t.menu({ result: picked(at("/m.yaml")) }));
+    t.shown.mockClear();
+    await act(async () => slow.resolve(picked(at("/e.yaml", "NO-GO"))));
+    expect(word()).toBe("GO");
+    expect(t.paged()).not.toContain("/e.yaml");
+    expect(t.shown.mock.calls.at(-1)).toEqual(["/m.yaml"]);
+  });
+
+  it.each([["the drop replies last", "drop"], ["the window open replies last", "window"]])("a file dropped, then a window open, %s: the window open is shown", async (_order, last) => {
+    const dropped = deferred<unknown>(), opened = deferred<unknown>();
+    const t = bridge({ openDroppedPath: () => dropped.promise, startFromUrdf: () => opened.promise });
+    await act(async () => drop());
+    await act(async () => button("Open robot")!.click());
+    const replies = [() => dropped.resolve(picked(at("/d.yaml", "NO-GO"))), () => opened.resolve(picked(at("/a.yaml")))];
+    for (const reply of last === "drop" ? replies.reverse() : replies) { t.shown.mockClear(); await act(async () => reply()); }
+    expect(word()).toBe("GO");
+    expect(t.paged()).not.toContain("/d.yaml");
+    expect(t.shown.mock.calls.at(-1)).toEqual(["/a.yaml"]);
+  });
+
+  it("File > Close robot: the window says it shows no robot", async () => {
+    const t = bridge();
+    await act(async () => button("Open robot")!.click());
+    expect(t.shown.mock.calls.at(-1)).toEqual(["/a.yaml"]);
+    await act(async () => t.close());
+    expect(t.shown.mock.calls.at(-1)).toEqual([null]);
+  });
+
+  it("a robot whose page is loading, overtaken by a drop that is refused: the window shows no robot and says so", async () => {
+    const page = deferred<unknown>();
+    const getContractPage = vi.fn(({ contract }: { contract: string }) => contract === "/x.yaml" ? page.promise : Promise.resolve({ ...PAGE, revision: "r0" }));
+    const t = bridge({ getContractPage, openDroppedPath: () => Promise.reject(new Error("Can't open that file.")) });
+    await act(async () => button("Open robot")!.click());
+    await act(async () => t.menu({ result: picked(at("/x.yaml")) })); // the screen leaves the first robot while this page loads
+    await act(async () => drop());
+    await act(async () => page.resolve({ ...PAGE, revision: "r0" }));
+    expect(word()).toBeUndefined();
+    expect(t.shown.mock.calls.at(-1)).toEqual([null]);
   });
 });

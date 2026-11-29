@@ -19,6 +19,8 @@
 import { createHash } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
 
+const GONE = "gone";
+
 export interface ContractWatcher {
   stop(): void;
 }
@@ -48,9 +50,14 @@ export function watchContractMtime(path: string, onChange: () => void, intervalM
       }
       lastMtimeMs = info.mtimeMs;
       lastHash = hash;
-    } catch {
-      // The file may be mid-write (unlink+rename) or briefly missing; skip this tick rather
-      // than treating a transient stat/read failure as a change.
+    } catch (error) {
+      // A file that disappears is a change (the app must re-check and refuse); one that comes back
+      // differs from the marker and fires again. Any other stat/read failure is skipped this tick.
+      if ((error as NodeJS.ErrnoException).code === "ENOENT" && lastMtimeMs !== null && lastHash !== GONE) {
+        lastMtimeMs = -1;
+        lastHash = GONE;
+        onChange();
+      }
     }
     if (!stopped) timer = setTimeout(poll, intervalMs);
   }

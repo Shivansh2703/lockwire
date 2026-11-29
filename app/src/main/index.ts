@@ -1,13 +1,16 @@
 import { writeFile } from "node:fs/promises";
 
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 
 import { BrowserWindow, Menu, app, screen } from "electron";
 
-import { forwardSidecarState, registerIpc } from "./ipc";
+import { MENU_OPENED_CHANNEL } from "../shared/ipc-contract";
+import { cancelAll } from "./assistant";
+import { forwardSidecarState, lockSource, registerIpc } from "./ipc";
 import { writeLogLine } from "./log";
 import { buildMenu } from "./menu";
-import { onMenuState } from "./menuState";
+import { forgetShownOnLoad, onMenuState } from "./menuState";
+import { followOpenRobot } from "./outsideEdit";
 import {
   registerRendererProtocol,
   registerRendererScheme,
@@ -45,6 +48,7 @@ function createWindow(hidden: boolean, onRendererLoaded?: () => void): BrowserWi
       if (!rendererLoadFailed) onRendererLoaded();
     });
   }
+  forgetShownOnLoad(win.webContents);
   void win.loadURL(rendererUrl());
   // Push every sidecar state change to this window (FailureBanner/CheckFace's
   // side of the same bridge that "sidecar:state"/"sidecar:restart" answer on request).
@@ -65,6 +69,11 @@ void app
     registerRendererProtocol();
     registerIpc();
     Menu.setApplicationMenu(buildMenu());
+    // A change to the open lockfile (or its model) from outside the app refreshes the page like an undo does.
+    followOpenRobot({
+      push: (contract) => { for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send(MENU_OPENED_CHANNEL, { stepped: contract, outside: true }); },
+      modelOf: (lock) => { const src = lockSource(lock); return src ? resolve(dirname(lock), src) : undefined; },
+    });
     onMenuState(() => Menu.setApplicationMenu(buildMenu())); // an open or a recent-list change rebuilds the menu
     startSidecar();
     createWindow(hidden, readyFile ? () => void writeFile(readyFile, "") : undefined);
@@ -85,6 +94,7 @@ app.on("window-all-closed", () => {
 // unaffected by this handler): stop the sidecar before this process actually exits,
 // on every quit path -- clean quit, quit-from-dock, Cmd+Q, app.quit().
 app.on("before-quit", () => {
+  cancelAll();
   stopSidecar();
   killTerminal();
 });

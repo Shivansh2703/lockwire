@@ -12,11 +12,15 @@
  * (a clickable div) would need its own onKeyDown to pass this same proof; none of the
  * seven faces' primary controls are.
  */
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DesignControls, EditKeys, type DesignEditRequest } from "./DesignControls";
+import { UpgradeCopy } from "./RefusalNotice";
 import { shortcutRows } from "./shortcuts";
 import { DeclareFace, type DeclareFormPayload } from "./DeclareFace";
 import { OpenFace } from "./OpenFace";
@@ -113,7 +117,7 @@ describe("each face's primary control is reachable and Enter-operable", () => {
   // The Shell's theme toggle is the one always-present, self-contained control, so it stands in as the primary one.
   it("Shell: the theme toggle", () => {
     root = createRoot(container);
-    act(() => root.render(<Shell mode="Declare" onModeChange={() => {}} connected={false} />));
+    act(() => root.render(<Shell mode="Declare" onModeChange={() => {}} engine="stopped" />));
     const button = container.querySelector(".theme-toggle") as HTMLButtonElement;
     const before = button.textContent;
     focusThenEnter(button);
@@ -253,6 +257,18 @@ describe("delete and undo keys (GAP-delkey)", () => {
     (document.activeElement as HTMLElement | null)?.blur();
     await key("Delete");
     expect(onEdit).not.toHaveBeenCalled();
+  });
+
+  it("an old-lock refusal of a delete offers Upgrade a copy, not the terminal command", async () => {
+    const old = readFileSync(join(__dirname, "../../../tests/fixtures/legacy_move_refusal.txt"), "utf8").trim().replace("SHA", "b".repeat(64));
+    const onEdit = vi.fn(async (_r: DesignEditRequest) => ({ written: false, refusal: old }));
+    root = createRoot(container);
+    act(() => root.render(<UpgradeCopy.Provider value={{ contract: "/r/robot.yaml", revision: "b".repeat(64), openCopy: vi.fn() }}><div className="kit-tree"><button id="row">row</button></div><EditKeys contract="robot.yaml" expectedRevision="rev1" target={{ current: { kind: "device", name: "dev.cam", label: "Camera" } }} onEdit={onEdit} onReopen={async () => payload} onPayload={vi.fn()} /></UpgradeCopy.Provider>));
+    focus("row");
+    await key("Delete");
+    const toast = document.querySelector(".typed-move")!;
+    expect([...toast.querySelectorAll("button")].map((b) => b.textContent)).toContain("Upgrade a copy");
+    expect(toast.textContent).not.toContain("lockwire upgrade");
   });
 
   it("shows the engine's refusal as-is", async () => {

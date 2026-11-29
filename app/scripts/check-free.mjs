@@ -21,6 +21,7 @@ export const PAID = [
   "run:start", "run:poll", "run:cancel", "contract:preflight", "choose-recording",
   "RunPanel", "TestFace", "TestInput", "PreflightPayload", "RunStatePayload", "HealthSummary",
   "health_words", "actuator-review-draft", "analysis:start",
+  "while the robot is off", "live or from a recording",
 ];
 // Command-class strings that must not survive into a free build's bundles.
 export const BUNDLE_PAID = ["run:start", "run:poll", "run:cancel", "contract:preflight", "file:choose-recording", "analysis:start", "contract:actuator-review-draft", "analysis:poll", "analysis:cancel", "tuner:autotune", "contract:at", "assistant:review", "assistant:part-search", "assistant:brownout", "assistant:pack-fit"];

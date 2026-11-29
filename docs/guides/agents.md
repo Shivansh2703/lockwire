@@ -21,6 +21,12 @@ Lockwire's MCP server offers tools only, so every agent above gets the same tool
 `tools/list` is the live list; the [MCP page](../mcp_server.md) describes each one. To check
 a model with no lockfile, an agent calls `check_model(path="robot.urdf")`.
 
+The tools that change the lockfile (`add_link`, `add_joint` and the rest) show a diff first and
+return its `revision`. With `apply=true` the agent must pass that revision as
+`expected_revision`, and a file that changed since is refused, so a change is only written
+over the version its diff was made from. `review_value` without the revision only previews and
+returns it; pass it to write.
+
 ## Claude Code
 
 In your robot's repo, with its model in `robot.urdf`:
@@ -35,6 +41,15 @@ The second line locks the model's physics in `lockwire.yaml`. The third writes t
 pre-commit hook, a CI workflow, and the edit hook in `.claude/settings.local.json`. Before Claude Code
 writes or edits a URDF, SDF or `lockwire.yaml`, `lockwire hook-check` checks the new content
 against the lock. If it breaks the locked physics, the edit is blocked and the agent sees why.
+
+Run for a subfolder of a git repository (`lockwire agent-setup robots/arm`), the rules stay in that
+folder, but the pre-commit config and the CI workflow go to the repository root, because pre-commit
+and GitHub read only there: each robot gets its own hook entry and its own
+`.github/workflows/lockwire-robots-arm.yml`, both naming that folder's `lockwire.yaml`. If the root
+config is one the command cannot add to, it writes nothing there and prints the lines to add.
+
+The pre-commit hook runs on commit only after you run `pre-commit install` once in each clone; the
+last line `agent-setup` prints says so.
 
 To try it, save the
 [SO-101 arm model](https://raw.githubusercontent.com/TheRobotStudio/SO-ARM100/a758567c3978dfeefe282ede0500085a48fe8f78/Simulation/SO101/so101_new_calib.urdf)
@@ -59,7 +74,7 @@ lockwire could not be run, so this robot-model edit is blocked: install or repai
 
 The hook goes in `.claude/settings.local.json`, Claude Code's file for this machine
 only, because it can name a Python on your machine: add that file to `.gitignore` and commit the
-other files `agent-setup` writes; each teammate runs `lockwire agent-setup --claude`. Claude Code
+other files `agent-setup` writes; each teammate runs `lockwire agent-setup --claude`. Run in a git worktree, it writes the file in the main checkout, as Claude Code's documentation says it reads it there, and says so; on Windows, or when the main checkout is your home folder, it writes in the folder you ran it in. Run in a subfolder of a git repository, it writes the file at the repository root, where Claude Code reads it, and says so (same exceptions). Claude Code
 reads hooks from both `.claude/settings.json` and `.claude/settings.local.json`. A hook an older
 Lockwire wrote into `.claude/settings.json` is moved out the next time you run
 `lockwire agent-setup --claude`, which prints

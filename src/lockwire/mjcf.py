@@ -25,7 +25,7 @@ from lockwire.schema import (
     Quantity,
     _model_structure_hash,
 )
-from lockwire.urdf import UrdfTopology, _principal, _refuse_doctype_entity
+from lockwire.urdf import UrdfTopology, _note_included, _principal, _refuse_doctype_entity
 
 _UNREAD = ("axisangle", "xyaxes", "zaxis")  # rotations named in the not-compared note
 
@@ -85,6 +85,7 @@ def _splice_includes(root: ET.Element, folder: Path) -> None:
         target = (folder / inc.get("file", "")).resolve()
         if not target.is_relative_to(folder) or not target.is_file():
             raise ValueError(f"<include file={inc.get('file')!r}> is not a file inside {folder}")
+        _note_included(target)
         at = list(root).index(inc)
         root.remove(inc)
         for i, el in enumerate(_read_root(target)):
@@ -230,7 +231,6 @@ def parse_mjcf(
     if warnings is not None:
         every = list(root.iter("body"))
         has = {
-            "actuators and gear": root.find("actuator") is not None,
             "tendons": root.find("tendon") is not None,
             "joint damping, armature and friction": any(j.extras for j in joint_values.values()),
             "rotations as axisangle, xyaxes or zaxis": any(

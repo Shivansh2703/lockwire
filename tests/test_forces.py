@@ -13,11 +13,11 @@ wrong:
 
 from __future__ import annotations
 
-import shutil
 from pathlib import Path
 from typing import Any
 
 import pytest
+from conftest import lockfile_only
 
 from lockwire import api
 from lockwire.forces import (
@@ -82,14 +82,14 @@ def test_three_supports_are_refused_rather_than_split():
 # ---------------------------------------------------------------- the claims
 
 
-def test_every_force_number_carries_its_kind():
+def test_every_force_number_carries_its_kind(tmp_path):
     """Every figure the payload carries, on every path, went through ``number()``.
 
     The library door is exercised here (``api.check``); the CLI writes the same
     document from the same builder. The claim is *every*, so it walks the whole
     document recursively rather than checking named keys.
     """
-    document = api.check(TWO_MASS)["forces"]
+    document = api.check(lockfile_only(TWO_MASS, tmp_path))["forces"]
     figures = _every_figure(document)
     assert len(figures) >= 9, figures
     missing = [figure for figure in figures if "kind" not in figure]
@@ -107,14 +107,14 @@ def test_every_force_number_carries_its_kind():
         number(1.0, "kg", "vibes")
 
 
-def test_cg_matches_the_hand_computed_value_for_the_two_mass_fixture():
+def test_cg_matches_the_hand_computed_value_for_the_two_mass_fixture(tmp_path):
     """dev.fore 2 kg at x=0, dev.aft 6 kg at x=1.
 
     total = 2 + 6 = 8 kg; CG_x = (2*0.0 + 6*1.0) / 8 = 0.75 m exactly (both
     masses and both offsets are exact binary fractions, so no tolerance is
     needed). This literal is the anchor: it does not come from the check.
     """
-    document = api.check(TWO_MASS)["forces"]
+    document = api.check(lockfile_only(TWO_MASS, tmp_path))["forces"]
     assert document["cg"]["value"] == [0.75, 0.0, 0.0]
     assert document["cg"]["unit"] == "m"
     assert document["mass_total"]["value"] == 8.0
@@ -143,9 +143,9 @@ def test_a_catalog_figure_is_never_labelled_measured():
             assert kind != "measured", f"{source!r} must not be labelled measured"
 
 
-def test_an_indeterminate_mount_set_is_not_scored_and_names_why():
+def test_an_indeterminate_mount_set_is_not_scored_and_names_why(tmp_path):
     """Three mounts on one rigid body: NOT SCORED, with the missing input named."""
-    document = api.check(THREE_MOUNTS)["forces"]
+    document = api.check(lockfile_only(THREE_MOUNTS, tmp_path))["forces"]
     mounts = document["mounts"]
     assert [mount["id"] for mount in mounts] == ["mount_a", "mount_b", "mount_c"]
     for mount in mounts:
@@ -205,8 +205,7 @@ def test_an_incomplete_cg_prints_marked_rather_than_as_a_plain_figure():
 
 def test_forces_reads_and_renders_the_declared_mount_shape(tmp_path):
     """The force lane consumes the shape stored on ``Physical``."""
-    contract = tmp_path / "lockwire.yaml"
-    shutil.copy(TWO_MASS, contract)
+    contract = lockfile_only(TWO_MASS, tmp_path)
     api.mount_shape(
         contract,
         "dev.fore",
@@ -241,11 +240,11 @@ def test_forces_reads_and_renders_the_declared_mount_shape(tmp_path):
     ) in rendered
 
 
-def test_merged_inertia_includes_the_parallel_axis_term():
+def test_merged_inertia_includes_the_parallel_axis_term(tmp_path):
     """2 kg at x=0 and 6 kg at x=1 (CG x=0.75): point masses, so Ixx=0 and
     Iyy=Izz = 2*0.75^2 + 6*0.25^2 = 1.125 + 0.375 = 1.5 kg*m^2. Without the parallel-axis
     term every entry would be 0."""
-    figure = api.check(TWO_MASS)["forces"]["inertia"]
+    figure = api.check(lockfile_only(TWO_MASS, tmp_path))["forces"]["inertia"]
     assert figure["unit"] == "kg*m^2"
     assert figure["value"] == pytest.approx([0.0, 1.5, 1.5, 0.0, 0.0, 0.0], abs=1e-12)
 
@@ -273,3 +272,94 @@ def test_a_robot_with_moving_joints_gets_its_zero_pose_centre_of_mass_and_says_s
     assert document["cg"]["value"] == pytest.approx([0.0823 / 0.46, 0.0, 0.018 / 0.46])
     assert "joints at zero" in document["cg"]["note"]
     assert document["inertia"]["value"][1] > 0.02  # the arm's spread dominates Iyy
+
+
+def _rover_with_device(budget: bool = False, device_frame: str | None = "body"):
+    """A 5 kg body link at the origin plus a 20 kg device mounted on it; no mass budget unless asked."""
+    import datetime as dt
+
+    from lockwire.schema import (
+        Budget, Contract, DeviceInstance, Link, ModelRecord, Physical, Provenance, Quantity, RobotInfo,
+    )
+
+    prov = Provenance(witness="human", source="datasheet", locked_at=dt.date(2026, 1, 1))
+    model = ModelRecord(
+        source="x", source_sha256="0", structure_hash="0", provenance=prov,
+        links=[Link(name="body", mass=Quantity(value=5.0, unit="kg"), com=(0.0, 0.0, 0.0))],
+    )
+    zero = (Quantity(value=0, unit="m"),) * 3 if device_frame else None
+    phys = Physical(mass=Quantity(value=20.0, unit="kg"), mount_frame=device_frame, mount_xyz=zero)
+    budgets = (
+        [Budget(id="b", kind="mass_total", limit={"value": 30, "unit": "kg"}, sources="links", owner="o")]
+        if budget
+        else []
+    )
+    return Contract(
+        robot=RobotInfo(name="t"), model=model, budgets=budgets,
+        devices=[DeviceInstance(id="dev.tool", model="m", owner="o", physical=phys)],
+    )
+
+
+def test_budgetless_forces_count_links_and_the_mounted_device_once():
+    from lockwire.checks import compute_system_cg
+
+    c = _rover_with_device()
+    document = force_document(c, compute_system_cg(c))
+    assert document["mass_total"]["value"] == pytest.approx(25.0)  # 5 + 20, once
+    assert sorted(m["id"] for m in document["masses"]) == ["devices/dev.tool/physical/mass", "model/links/body/mass"]
+    (mount,) = document["mounts"]  # one support frame: it carries the standing weight, 25 kg * 9.81
+    assert mount["reaction_n"] == pytest.approx(245.25)
+
+
+def test_budgetless_forces_without_a_mounted_device_stay_links_only():
+    from lockwire.checks import compute_system_cg
+
+    c = _rover_with_device(device_frame=None)  # a mass with no mount frame is not a mounted device
+    assert force_document(c, compute_system_cg(c))["mass_total"]["value"] == pytest.approx(5.0)
+
+
+def test_a_declared_mass_budget_still_decides_its_own_sources():
+    from lockwire.checks import compute_system_cg
+
+    c = _rover_with_device(budget=True)  # sources: links, so the device stays out
+    assert force_document(c, compute_system_cg(c))["mass_total"]["value"] == pytest.approx(5.0)
+
+
+def test_budgetless_articulated_robot_zero_pose_places_a_mounted_device_at_its_mount():
+    """Base 2 kg at the origin; a revolute joint puts the arm frame at x=0.3 (zero pose). The arm link
+    (1 kg, com 0) and a 1 kg device mounted on it at offset 0 both sit at x=0.3.
+    Hand: CG x = (2*0 + 1*.3 + 1*.3) / 4 = 0.15; Iyy = Izz = 2*.15^2 + 2*.15^2 = 0.09 kg*m^2; Ixx = 0."""
+    from lockwire.checks import compute_system_cg
+    from lockwire.schema import Joint, JointOrigin, Link, Quantity
+
+    c = _rover_with_device()
+    kg = lambda v: Quantity(value=v, unit="kg")  # noqa: E731
+    c.model.links = [
+        Link(name="body", mass=kg(2.0), com=(0.0, 0.0, 0.0)),
+        Link(name="arm", mass=kg(1.0), com=(0.0, 0.0, 0.0)),
+    ]
+    c.model.joints = [
+        Joint(name="j", type="revolute", parent="body", child="arm", axis=(0, 0, 1), origin=JointOrigin(xyz=(0.3, 0, 0)))
+    ]
+    phys = c.devices[0].physical
+    phys.mass, phys.mount_frame = kg(1.0), "arm"
+    document = force_document(c, compute_system_cg(c))
+    assert document["cg"]["value"] == pytest.approx([0.15, 0.0, 0.0])
+    assert document["inertia"]["value"] == pytest.approx([0.0, 0.09, 0.09, 0.0, 0.0, 0.0], abs=1e-9)
+
+
+def test_budgetless_device_without_mount_xyz_counts_at_its_link_origin():
+    """Body 5 kg at x=0.1, device 20 kg mounted on it with no mount_xyz (origin of the link).
+    Hand: CG x = (5*.1 + 20*0) / 25 = 0.02, complete; the one support frame carries 25 kg * 9.81 = 245.25 N
+    (the mount rows are built from the engine's own CG report, which is where this offset matters)."""
+    from lockwire.checks import compute_system_cg
+
+    c = _rover_with_device()
+    c.model.links[0].com = (0.1, 0.0, 0.0)
+    c.devices[0].physical.mount_xyz = None
+    document = force_document(c, compute_system_cg(c))
+    assert document["mass_total"]["value"] == pytest.approx(25.0)
+    assert document["cg"]["complete"] is True
+    assert document["cg"]["value"] == pytest.approx([0.02, 0.0, 0.0])
+    (mount,) = document["mounts"]
+    assert mount["reaction_n"] == pytest.approx(245.25)

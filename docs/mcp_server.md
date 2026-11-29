@@ -35,8 +35,8 @@ Then ask the agent: "Check my robot's lockwire.yaml and explain the NO-GO."
 
 ## Tools
 
-- **`check_contract`**: run every check on a lockfile; returns the verdict, exit code and findings, each with a `next_command` where one applies.
-- **`check_model`**: check a URDF, xacro or SDF on its own, no lockfile needed, optionally against a datasheet mass. Writes nothing. `path` (required) is the model file; `model` is an optional `list_robots` id to compare with, recognised from the file when left out.
+- **`check_contract`**: run every check on a lockfile; returns the verdict, exit code and findings, each with a `next_command` where one applies. The bulky `forces` block (masses, joint torques, standing rows) is left out unless you pass `include_forces: true`.
+- **`check_model`**: check a URDF, xacro or SDF on its own, no lockfile needed, optionally against a datasheet mass. Writes nothing. `path` (required) is the model file; `model` is an optional `list_robots` id to compare with, recognised from the file when left out. `include_forces: true` also returns the `forces` block, as for `check_contract`.
 - **`check_sim_config`**: compare a MuJoCo (MJCF) or SDF sim file with the lock, value by value. Never runs a simulation.
 - **`list_robots`**: the catalog robots whose vendor datasheet the checks compare with.
 - **`list_parts`**: the catalog parts (private ones too) with their sourced numbers, then the stock shapes (`kind` "stock": `recipe`, `dimensions`, `named_dimensions`, `mass_basis`, `material_required`); `query` words narrow the list.
@@ -47,18 +47,18 @@ Then ask the agent: "Check my robot's lockwire.yaml and explain the NO-GO."
 - **`describe_system`**: the whole robot's reference: rails, buses, budgets, joints.
 - **`validate_plan`**: score an intended plan (same shape as `plan.yaml`) before it runs.
 - **`list_devices`**: every device's id, model and role.
-- **`review_value`**: approve or question one declared value, with a note and a human witness.
-- **`add_link`**: add a link (a shape with a mass) to the robot model. A proposal (a diff, nothing written) until you pass `apply=true`; needs a `source` and a real person as `witness`; `expected_revision` refuses a stale file.
+- **`review_value`**: approve or question one declared value, with a note and a human witness. Without `expected_revision` it only previews and returns the revision; pass that revision to write.
+- **`add_link`**: add a link (a shape with a mass) to the robot model. A proposal (a diff and its `revision`, nothing written) until you pass `apply=true` with that `expected_revision`; `apply` without it is refused, and a file changed since is refused too. Needs a `source` and a real person as `witness`.
 - **`add_joint`**: join two existing links with a joint. Same proposal, `apply`, witness and revision rules; refuses a second parent or a loop.
 - **`add_device`**: add a device to the lockfile. Same proposal, `apply`, witness and revision rules.
-- **`add_shape`**: add one box, cylinder, sphere or mesh shape to an existing link. A proposal (a diff, nothing written) until you pass `apply=true`; needs a `source` and a real person as `witness`; `expected_revision` refuses a stale file.
+- **`add_shape`**: add one box, cylinder, sphere or mesh shape to an existing link. A proposal (a diff and its `revision`, nothing written) until you pass `apply=true` with that `expected_revision`; `apply` without it is refused, and a file changed since is refused too. Needs a `source` and a real person as `witness`.
 - **`add_param`**: declare a named dimension (value, optional unit, min and max) that shapes and joint origins can use by name. Same proposal, `apply`, witness and revision rules; refuses a duplicate name or a value outside min..max.
 - **`set_dimension`**: set an existing named dimension to a new value; every shape and joint using it follows. Same rules; refuses an unknown name or a value outside min..max.
 - **`attach_part`**: attach a catalog part to a link at a given frame, joined by a joint you name; no offset or limit is guessed. Same rules; refuses an unknown part or link or a missing frame.
-- **`delete_part`**: delete a link, joint or device. Same rules; refuses a link a joint still holds. Then `export_model` writes the URDF.
+- **`delete_part`**: delete a link, joint or device. Same rules; deleting a link also removes the joint that only attached it, and it refuses a link that still holds other parts or carries a device. Then `export_model` writes the URDF.
 - **`rename`**: rename a link, joint, device, rail, wire, param or group and every reference to it in one write. Same proposal, `apply`, witness and revision rules; refuses an unknown name or one already taken.
 - **`match_parts_list`**: match a pasted parts list to the catalog. Writes nothing.
-- **`swap`**: rank catalog servos for one joint by its real gravity load and list the joints above it, load before and after ([Part swap](guides/part-swap.md)). Previews by default; writes only with a `part_id` and an `expected_revision`.
+- **`swap`**: rank catalog servos for one joint by its load (in the air, or standing for a leg joint) and list the joints above it, load before and after ([Part swap](guides/part-swap.md)). Previews by default; writes only with a `part_id` and an `expected_revision`.
 
 The free server has 24 tools, all listed above. The Pro build adds 22 more (for example `preflight`, `health`, `prepare_actuator_review_draft`, `plate_drawing`, `tip_sweep`); Pro is waitlist only
 (https://lockwirerobotics.com) and none of them is part of free lockwire.
@@ -96,7 +96,7 @@ efficiency, and lands over its capacity. The answer, shortened to one finding an
     {
       "severity": "violation",
       "quantity": "plan/steps/0/rail_load/draw",
-      "observed": "1196.68 W rolled-up draw on rail.motor-power (contract plus this plan's rail loads)",
+      "observed": "1196.68 W rolled-up draw on rail.motor-power (lockfile plus this plan's rail loads)",
       "expected": "<= 888.00 W capacity",
       "action": "shed load on rail 'rail.motor-power' or raise its capacity"
     }

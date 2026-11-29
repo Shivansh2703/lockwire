@@ -4,7 +4,7 @@ Is this joint's servo strong enough, and what would a different one change?
 ## The idea
 - Lockwire scores each joint's static gravity torque at its worst pose against the joint's effort limit (check `gravity_reach`). A link's declared payload and a device mounted on a link count as mass.
 - A joint's effort limit is also compared with the stall torque of the servo that drives it (`servo_stall`), and its modelled demand with the actuator's continuous geared output (`torque_budgets`).
-- Part swap ranks catalog servos against the joint's real gravity load with the candidate's own mass added: fit is a stall torque of at least 2x the load, tight is at least 1x, too weak is below it.
+- Part swap ranks catalog servos against the joint's load: its in-air gravity load with the candidate's own mass added, or for a leg joint its standing load at the file's pose when that is larger: fit is a stall torque of at least 2x the load, tight is at least 1x, too weak is below it.
 - A heavier servo is more load for the joints above it. Part swap lists each of them before and after.
 - `gravity_reach` holds the base fixed with no ground contact. A robot standing on its feet loads its legs with its whole weight: `standing_load` (needs declared contacts) and `standing_sweep` cover that.
 

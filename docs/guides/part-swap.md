@@ -33,14 +33,26 @@ note: supply 5 V, as declared for its power rail
 preview only; write it with: lockwire swap lockwire.yaml wrist --use dynamixel.xl330-m288
 ```
 
-The preview lists every candidate (17 here; shortened above). Each row is a servo from the catalog with a stall torque and a mass: its status, whether its
+The preview lists every candidate (18 here; shortened above). Each row is a servo from the catalog with a stall torque and a mass: its status, whether its
 numbers are cited, its stall torque, stall over load (rounded down, so 1.97 shows as 1.9x), its
 mass, and flags.
 
 ## How candidates are judged
 
-Every servo is judged against the joint's real gravity load: the worst-pose torque `check`
-already scores, with the candidate's own mass added.
+Every servo is judged against the joint's in-air gravity load (the worst-pose torque `check`
+already scores, with the candidate's own mass added), or for a leg joint its standing load at
+the file's pose when that is larger.
+
+A leg joint of a robot that stands on its feet carries more standing than in the air. When
+`check` gives the joint a standing load with all feet down at the file's pose and it is the
+larger, swap judges against that instead and says so in its first line, with the in-air load
+beside it. Whenever `check` has standing figures for the joint, the next line shows them: the
+worst pose in the leg's range, and the diagonal-pair and one-leg loads. None of those decide fit.
+A servo whose stall is below the worst-pose load is marked `below worst pose`. When the standing
+load of a leg joint is not known (for example the joint has no effort limit), swap says so
+instead of passing over it. When the robot has feet that `check` could not score (a mesh foot,
+for example), swap says the standing load was not checked for this robot, with check's reason,
+so its ratios use the in-air load only.
 
 | Status | Rule |
 | --- | --- |
@@ -99,7 +111,7 @@ lockwire swap lockwire.yaml wrist --use feetech.sts3032
 One accepted swap is one edit to the lockfile:
 
 - the joint's `servo:` entry now names the part;
-- the file's `schema_version` line is left as it is;
+- the file's `schema_version` line says `0.8` and the file ends with `lockfile_end: complete` (an older lock is moved up by this write);
 - one device, `dev.<joint>-servo-swap`, carries the extra mass (new servo minus old) on the
   joint's child link; when the old servo's mass is unknown it carries the new servo's full
   mass, and the output says so. When the new servo is lighter, no device is written. Its model is the
@@ -107,7 +119,7 @@ One accepted swap is one edit to the lockfile:
   it is `mdl.part-swap.servo-mass` (mass only), added in the same edit and named in the output;
 - a second swap on the same joint replaces that device, it does not stack.
 
-A swap does not change the version line: `schema_version` stays as it was. New files from `start` and `upgrade` are written at `0.7`.
+Every write moves an older lock to format 0.8 (the version line and the end line change, nothing else). New files from `start` and `upgrade` are written at `0.8`.
 The device is a mass difference, not a part, and its note says so. Your model file is never touched.
 
 ## Worked example

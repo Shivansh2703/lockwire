@@ -1,0 +1,10 @@
+<robot name="actuator test">
+  <link name="base"/>
+  <link name="arm"/>
+  <joint name="elbow" type="revolute">
+    <parent link="base"/>
+    <child link="arm"/>
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+    <limit lower="-1" upper="1" effort="3" velocity="2"/>
+  </joint>
+</robot>

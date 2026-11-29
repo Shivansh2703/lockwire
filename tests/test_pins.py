@@ -1,5 +1,6 @@
 import datetime as dt
 
+from conftest import lock_appender
 from lockwire import checks, pins
 from lockwire.schema import (
     Connector,
@@ -212,3 +213,50 @@ def test_power_in_pin_is_judged_by_its_own_declared_range_max():
     assert pins.check_voltage(esp_rx(Pin(number=19, voltage_range=rng(24)))) == []
     (f,) = pins.check_voltage(esp_rx(Pin(number=19, voltage_range=rng(6))))
     assert "<= 6 V" in f.expected
+
+
+def test_no_pin_reason_carries_a_citation():
+    # the citation belongs in the connector source the finding carries, not in the sentence
+    for name, card in pins._cards().items():
+        for conn in card.connectors:
+            for p in conn.pins or []:
+                for bad in ("datasheet", "Table", "manual", "http"):
+                    assert bad not in (p.reason or ""), (name, p.number, bad)
+
+
+def test_arm_power_boot_pin_sentence_is_plain_and_source_cites_the_datasheet():
+    from pathlib import Path
+
+    from lockwire.cli import load_contract
+
+    c = load_contract(
+        Path(__file__).parents[1] / "src/lockwire/examples/arm-power/contract.yaml"
+    )
+    (f,) = [x for x in pins.check_special_pins(c) if "IO12 is reserved" in x.observed]
+    assert "Espressif" not in f.observed and "datasheet" not in f.observed
+    assert "datasheet" in f.source and "Table 3-1" in f.source
+
+
+def test_an_accepted_boot_pin_warning_in_0_5_1_words_stays_accepted(tmp_path, monkeypatch):
+    import json
+    from pathlib import Path
+
+    from typer.testing import CliRunner
+
+    from lockwire.cli import app
+
+    q = "topology/wires/w.bus-data"
+    old = json.loads((Path(__file__).parent / "fixtures/observed_0_5_1.json").read_text())
+    said = next(o for o in old["example:arm-power"][q] if "IO12 is reserved" in o)
+    assert "Espressif ESP32 datasheet Table 3-1" in said
+    monkeypatch.chdir(tmp_path)
+    run = CliRunner().invoke
+    assert run(app, ["start", "--example", "arm-power"]).exit_code == 0
+    with lock_appender("lockwire.yaml") as lock:
+        lock.write(
+            f"accepted:\n- id: {q}\n  observed: {json.dumps(said)}\n  reason: known\n"
+            "  provenance:\n    witness: Maya Chen\n    source: review\n    locked_at: 2026-11-01\n"
+        )
+    doc = json.loads(run(app, ["check", "--json", "-"]).stdout)
+    assert not [f for f in doc["findings"] if "IO12 is reserved" in f["observed"]]
+    assert [f for f in doc["accepted"] if "IO12 is reserved" in f["observed"]]

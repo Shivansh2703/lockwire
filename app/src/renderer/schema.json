@@ -767,6 +767,230 @@
         "title": "CardPin",
         "type": "object"
       },
+      "CheckFinding": {
+        "additionalProperties": false,
+        "description": "A finding as the served ``check`` door sends it: the stored finding plus ``observed_shown``,\nits ``observed`` as printed (a datasheet figure with its unit), present only when that differs.\n``exclude=True``: declared so the app accepts it, never written by a dump, so ``check --json``\nand the MCP tool keep exactly the stored keys.",
+        "properties": {
+          "action": {
+            "title": "Action",
+            "type": "string"
+          },
+          "advice_unsourced": {
+            "default": false,
+            "title": "Advice Unsourced",
+            "type": "boolean"
+          },
+          "alternatives": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/Alternative"
+            },
+            "title": "Alternatives",
+            "type": "array"
+          },
+          "cluster_members": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Cluster Members",
+            "type": "array"
+          },
+          "cluster_root": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cluster Root"
+          },
+          "delta": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Delta"
+          },
+          "dependent": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Dependent"
+          },
+          "expected": {
+            "title": "Expected",
+            "type": "string"
+          },
+          "expected_quantity": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Quantity"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "locked_at": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Locked At"
+          },
+          "next_command": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Next Command"
+          },
+          "next_tool": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Next Tool"
+          },
+          "observed": {
+            "title": "Observed",
+            "type": "string"
+          },
+          "observed_quantity": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Quantity"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "observed_shown": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Observed Shown"
+          },
+          "owner": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Owner"
+          },
+          "quantity": {
+            "title": "Quantity",
+            "type": "string"
+          },
+          "severity": {
+            "enum": [
+              "violation",
+              "warning",
+              "not_scored"
+            ],
+            "title": "Severity",
+            "type": "string"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Source"
+          },
+          "stage": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Stage"
+          },
+          "unsolved_poses": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/UnsolvedPose"
+            },
+            "title": "Unsolved Poses",
+            "type": "array"
+          },
+          "witness": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Witness"
+          }
+        },
+        "required": [
+          "severity",
+          "quantity",
+          "observed",
+          "expected",
+          "action"
+        ],
+        "title": "CheckFinding",
+        "type": "object"
+      },
       "CheckPayload": {
         "additionalProperties": false,
         "description": "``api.check`` / ``lockwire check --json``.\n\n``scene`` is a sidecar-only addition (not a CLI field - scene discovery keeps\n``lockwire check`` scene-free by design, ``cli.py:454``): present only on\nthe ``/v1/run`` reply, and only when a scene sits beside the contract.\n``None`` when there is no scene to offer; ``SceneUnchanged`` when the\ncaller's ``scene.have`` already matches the current hash.\n\n``headline`` is the plain-words sentence for the verdict --\n``api.check``'s own field, not shared with ``PlanPayload``\n(its door does not fill it), computed once by ``report.verdict_headline``\nand reused, never re-derived by a consumer.\n\n``graph`` rides beside ``scene`` for the same reason and on the same\ncondition: the app's Design tab needs the lens bar's words\n(``GraphLens.label``/``.caption``) next to the scene it labels, and\n``report_html._graph`` already computes exactly this dict for the page\npayload (``gui.py:1019``) - this is the same call, not a second one.\n``None`` when there is no contract to derive it from (a refusal never\nreaches this far) or no scene sits beside the contract, matching\n``scene``'s own condition so the two never disagree about whether a\nDesign tab has anything to show.",
@@ -785,6 +1009,21 @@
             ],
             "default": null,
             "title": "Accepted"
+          },
+          "accepted_unmatched": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/UnmatchedAccepted"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Accepted Unmatched"
           },
           "artifact_type": {
             "const": "lockwire-check-report",
@@ -812,7 +1051,7 @@
           },
           "findings": {
             "items": {
-              "$ref": "#/components/schemas/Finding"
+              "$ref": "#/components/schemas/CheckFinding"
             },
             "title": "Findings",
             "type": "array"
@@ -860,6 +1099,14 @@
             "title": "Not Compared",
             "type": "array"
           },
+          "notes": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Notes",
+            "type": "array"
+          },
           "revision": {
             "anyOf": [
               {
@@ -890,6 +1137,18 @@
             ],
             "default": null,
             "title": "Scene"
+          },
+          "scene_note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Scene Note"
           },
           "schema_version": {
             "title": "Schema Version",
@@ -3496,6 +3755,18 @@
             "title": "Accepted",
             "type": "array"
           },
+          "accepted_scored": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Accepted Scored"
+          },
           "adds_up": {
             "items": {
               "$ref": "#/components/schemas/AddsUpRow"
@@ -3527,6 +3798,14 @@
               }
             ],
             "title": "Cli Line"
+          },
+          "closing_joints": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/RobotJoint"
+            },
+            "title": "Closing Joints",
+            "type": "array"
           },
           "collision_pairs": {
             "default": [],
@@ -3595,6 +3874,14 @@
             "title": "Headline",
             "type": "string"
           },
+          "included_files": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Included Files",
+            "type": "array"
+          },
           "joints": {
             "items": {
               "$ref": "#/components/schemas/RobotJoint"
@@ -3642,6 +3929,14 @@
               "type": "string"
             },
             "title": "Modes",
+            "type": "array"
+          },
+          "notes": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Notes",
             "type": "array"
           },
           "params": {
@@ -3901,6 +4196,21 @@
             ],
             "default": null,
             "title": "Accepted"
+          },
+          "accepted_unmatched": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/UnmatchedAccepted"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Accepted Unmatched"
           },
           "artifact_type": {
             "const": "lockwire-plan-report",
@@ -4528,6 +4838,21 @@
             "default": null,
             "title": "Accepted"
           },
+          "accepted_unmatched": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/UnmatchedAccepted"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Accepted Unmatched"
+          },
           "artifact_type": {
             "const": "lockwire-record-comparison",
             "title": "Artifact Type",
@@ -5097,6 +5422,21 @@
             },
             "title": "Position",
             "type": "array"
+          },
+          "rotation": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "number"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rotation"
           },
           "solids": {
             "default": [],
@@ -6230,7 +6570,7 @@
       },
       "SwapPreviewPayload": {
         "additionalProperties": false,
-        "description": "The sidecar's ``swap-preview``: ``swap.preview`` for one joint, the knock-on for ``chosen``.",
+        "description": "The sidecar's ``swap-preview``: ``swap.preview`` for one joint, the knock-on for ``chosen``.\n``load_basis`` is None for the in-air gravity load, else it names the standing load used.",
         "properties": {
           "candidates": {
             "items": {
@@ -6276,6 +6616,17 @@
             "title": "Knock On",
             "type": "array"
           },
+          "load_basis": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Load Basis"
+          },
           "load_nm": {
             "title": "Load Nm",
             "type": "number"
@@ -6292,6 +6643,7 @@
           "joint",
           "current",
           "load_nm",
+          "load_basis",
           "chosen",
           "delta_g",
           "candidates",
@@ -6364,6 +6716,35 @@
           "per_unit"
         ],
         "title": "TipReadout",
+        "type": "object"
+      },
+      "UnmatchedAccepted": {
+        "additionalProperties": false,
+        "description": "An accepted row of the lockfile that matches no current finding.",
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "fires_again",
+              "not_in_this_run"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "observed": {
+            "title": "Observed",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "observed",
+          "kind"
+        ],
+        "title": "UnmatchedAccepted",
         "type": "object"
       },
       "UnsolvedPose": {
@@ -6762,7 +7143,7 @@
   },
   "info": {
     "title": "lockwire",
-    "version": "0.5.3"
+    "version": "0.5.4"
   },
   "openapi": "3.1.0",
   "paths": {},
@@ -7020,6 +7401,10 @@
       "by": "scene.load_scene",
       "kind": "measured"
     },
+    "PagePayload.accepted_scored": {
+      "by": "report.accepted_scored",
+      "kind": "derived"
+    },
     "PagePayload.scored": {
       "by": "checks.run_record_checks",
       "kind": "derived"
@@ -7181,6 +7566,10 @@
       "by": "gui._robot_model",
       "kind": "derived"
     },
+    "RobotLink.rotation": {
+      "by": "page._robot_model",
+      "kind": "derived"
+    },
     "RobotParam.value": {
       "by": "schema.Param",
       "kind": "declared"
@@ -7316,7 +7705,7 @@
       "kind": "derived"
     },
     "SwapPreviewPayload.load_nm": {
-      "by": "checks.gravity_loads",
+      "by": "swap.preview",
       "kind": "derived"
     },
     "TipReadout.per_unit": {

@@ -3,6 +3,7 @@ import { useState } from "react";
 import type { RobotLink, RobotParam } from "../shared/api.gen";
 import type { DeclareSubmitResult } from "./DeclareFace";
 import { Button, Field, Notice } from "./kit";
+import { RefusalNotice } from "./RefusalNotice";
 import { kept, shown, useUnits } from "./units";
 
 // Change a named size (arm_length = 220 mm): one number per name. Saving declares it, the page reloads,
@@ -46,7 +47,7 @@ export function NamedSizes({ params, links, onSave }: { params: RobotParam[]; li
         </div>
       ))}
       {notes.map((l) => <small key={l.name} className="add-part-help">{l.name}: {l.mass_note}</small>)}
-      {result && result !== "busy" && (result.written ? <Notice kind="info">Size saved</Notice> : <Notice kind="error">{result.refusal ?? "Refused"}</Notice>)}
+      {result && result !== "busy" && (result.written ? <Notice kind="info">Size saved</Notice> : <RefusalNotice>{result.refusal ?? "Refused"}</RefusalNotice>)}
     </div>
   );
 }

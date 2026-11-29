@@ -2,16 +2,33 @@ import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import { Button, Field, Notice, PanelFooter, Segmented } from "./kit";
+import { RefusalNotice, useIsOldLock } from "./RefusalNotice";
 import type { CheckPayload, PagePayload, RobotJoint } from "../shared/api.gen";
 import type { ContractWriteRequest } from "../shared/ipc-contract";
 import { isPosed, useViewState } from "./scene/viewState";
 import { setSelectedPartId } from "./scene/selectionStore";
-import { angleToRad, angleUnit, angleWord, lenNum, lenToMm, lenUnit, useUnits } from "./units";
+import { angleToRad, angleUnit, angleWord, getUnits, lenNum, lenToMm, lenUnit, useUnits, type Units } from "./units";
 import { isMoveKey, onMac, typedMoveStep, typing, type TypedMove } from "./shortcuts";
 
 type Command = "place" | "move" | "rotate" | "reparent" | "mount-shape";
 type Triple = [number, number, number];
 type ShapeKind = "plate" | "bracket" | "tube" | "custom-mesh";
+
+/** What was typed into the placement form and not applied: kept per robot above this form, so it comes back when the form mounts again for the same robot. */
+export interface DesignDraft { command: Command; parent: string; typedBy: Partial<Record<Command, Triple>>; kind: ShapeKind; meshPath: string; fastenerPattern: string; source: string; addSource: boolean; /** the units the numbers were typed in */ units: Units }
+
+const round6 = (v: number) => Math.round(v * 1e6) / 1e6;
+/** Kept numbers come back exactly as typed; only when the units in use now differ from those they were typed in are they converted (same physical size). */
+const fromKept = (draft?: DesignDraft): Partial<Record<Command, Triple>> => {
+  if (!draft) return {};
+  const now = getUnits(), was = draft.units;
+  return Object.fromEntries(Object.entries(draft.typedBy).map(([c, t]) => {
+    const rotary = c === "rotate";
+    if (rotary ? was.angle === now.angle : was.length === now.length) return [c, t];
+    const si = (v: number) => (rotary ? (was.angle === "rad" ? v : (v * Math.PI) / 180) : was.length === "m" ? v * 1000 : v); // radians or mm
+    return [c, (t as Triple).map((v) => round6(si(v) / (rotary ? angleToRad(1) : lenToMm(1))))];
+  })) as Partial<Record<Command, Triple>>;
+};
 
 type Mat = number[][];
 const rotX = (a: number): Mat => [[1, 0, 0], [0, Math.cos(a), -Math.sin(a)], [0, Math.sin(a), Math.cos(a)]];
@@ -40,6 +57,11 @@ export type DeleteTarget = { kind: "device" | "link"; name: string; label: strin
 const inPartsOrView = (el: Element | null) => !!el && (el.tagName === "CANVAS" || !!el.closest(".kit-tree"));
 /** The source every in-app edit records unless the builder types one (also what a drop or "Place on…" records). */
 export const PLACED_SOURCE = "placed in the app";
+/** A toast's words: the old-lock refusal gets its "Upgrade a copy" action, any other text shows as given. */
+function ToastText({ text }: { text: string }) {
+  return useIsOldLock(text) ? <RefusalNotice>{text}</RefusalNotice> : <>{text}</>;
+}
+
 export type DesignEditReply = { written: boolean; refusal: string | null; diagnostic?: string | null };
 
 const mm = (metres: number) => lenNum(metres * 1000); // shown in the chosen length unit
@@ -72,6 +94,8 @@ export function DesignControls({
   onEdit,
   onReopen,
   onPayload,
+  draft,
+  onKeepDraft,
 }: {
   contract: string;
   expectedRevision: string;
@@ -85,21 +109,26 @@ export function DesignControls({
   onEdit: (request: DesignEditRequest) => Promise<DesignEditReply>;
   onReopen: (contract: string) => Promise<CheckPayload | PagePayload>;
   onPayload: (payload: CheckPayload | PagePayload) => void;
+  /** The kept draft for this robot AND this part, shown as it was typed; the form reports the one to keep, with the part it is for, when it unmounts. Numbers are kept in mm and radians, so a unit change in between does not rescale them. */
+  draft?: DesignDraft;
+  onKeepDraft?: (target: string, draft: DesignDraft | null) => void;
 }) {
-  const [command, setCommand] = useState<Command>("move");
+  const [command, setCommand] = useState<Command>(draft?.command ?? "move");
   const [target, setTarget] = useState(selectedPartId ?? "");
-  const [parent, setParent] = useState("");
-  const [typedBy, setTypedBy] = useState<Partial<Record<Command, Triple>>>({}); // Move, Rotate, Place and Mount each keep their own numbers
+  const [parent, setParent] = useState(draft?.parent ?? "");
+  const [typedBy, setTypedBy] = useState<Partial<Record<Command, Triple>>>(() => fromKept(draft)); // Move, Rotate, Place and Mount each keep their own numbers
   const values = typedBy[command] ?? [0, 0, 0];
-  const setValues = (next: Triple) => setTypedBy((t) => ({ ...t, [command]: next }));
+  const touched = useRef(false); // the person typed into this form since it last showed its part
+  const setValues = (next: Triple) => { touched.current = true; setTypedBy((t) => ({ ...t, [command]: next })); };
   useUnits(); // the one Units setting (View menu): typed numbers are in it, requests go out in mm and radians
   const [snap, setSnap] = useState(false); // GAP-snap: off by default; rounds a move distance to the nearest step
   const [snapStep, setSnapStep] = useState(5); // always mm; shown in the chosen length unit
-  const [kind, setKind] = useState<ShapeKind>("plate");
-  const [meshPath, setMeshPath] = useState("");
-  const [fastenerPattern, setFastenerPattern] = useState("");
-  const [source, setSource] = useState("");
-  const [addSource, setAddSource] = useState(false);
+  const [kind, setKind] = useState<ShapeKind>(draft?.kind ?? "plate");
+  const [meshPath, setMeshPath] = useState(draft?.meshPath ?? "");
+  const [fastenerPattern, setFastenerPattern] = useState(draft?.fastenerPattern ?? "");
+  const [source, setSource] = useState(draft?.source ?? "");
+  const [addSource, setAddSource] = useState(draft?.addSource ?? false);
+  const savedAs = useRef({ parent: "", kind: "plate" as ShapeKind, meshPath: "", fastenerPattern: "", source: "" }); // the fields as last applied: a form holding only those holds no draft
   const [refusal, setRefusal] = useState<string | null>(null);
   const [diagnostic, setDiagnostic] = useState<string | null>(null);
   const [refreshPending, setRefreshPending] = useState(false);
@@ -153,7 +182,7 @@ export function DesignControls({
         : command === "rotate" ? { command, args: { ...provenance, contract, target, rpy: rotateBy(rpyRad!, values.map(angleToRad) as Triple), unit: "rad" } }
           : command === "reparent" ? { command, args: { ...provenance, contract, target, to: parent } }
             : { command, args: { ...provenance, contract, target, shape: { kind, dimensions_mm: values.map(lenToMm) as Triple, ...(fastenerPattern ? { fastener_pattern: fastenerPattern } : {}), ...(meshPath ? { mesh_path: meshPath } : {}) } } };
-    void apply(request).then((refused) => { if (refused === null) setValues([0, 0, 0]); }); // a second Apply is not a repeat
+    void apply(request).then((refused) => { if (refused === null) { setValues([0, 0, 0]); savedAs.current = { parent, kind, meshPath, fastenerPattern, source }; } }); // a second Apply is not a repeat
   }
 
   // The form says "Move by", so the engine (which SETS the position) gets the current position plus the typed distance; a blank axis keeps its coordinate.
@@ -189,18 +218,41 @@ export function DesignControls({
     return () => window.removeEventListener("keydown", down, true);
   }, []);
 
+  // Leaving the form (another tab, a refused re-check, another robot) keeps what was typed and not applied.
+  const latest = useRef<DesignDraft | null>(null);
+  const base = savedAs.current;
+  latest.current = parent === base.parent && kind === base.kind && meshPath === base.meshPath && fastenerPattern === base.fastenerPattern && source === base.source && !Object.values(typedBy).some((t) => t.some((v) => v !== 0))
+    ? null
+    : { command, parent, typedBy, kind, meshPath, fastenerPattern, source, addSource, units: getUnits() };
+  // A kept draft changes only by what the person did: this form writes one only when they typed into it (under the part showing then),
+  // an untouched form writes nothing and erases nothing. A direct switch to another part flushes what was typed for the old one.
+  const targetNow = useRef(selectedPartId ?? "");
+  const flush = (target: string) => {
+    if (!touched.current) return;
+    touched.current = false;
+    onKeepDraft?.(target, latest.current && { ...latest.current, units: getUnits() });
+  };
+  const flushRef = useRef(flush);
+  flushRef.current = flush;
+  useEffect(() => { // the part changed while the form stayed mounted: the numbers carry over as before, what was typed stays with the part it was typed for
+    const before = targetNow.current;
+    targetNow.current = selectedPartId ?? "";
+    if (before !== targetNow.current) flushRef.current(before);
+  }, [selectedPartId]);
+  useEffect(() => () => flushRef.current(targetNow.current), []);
+
   const formId = useId();
   const dirty = !!(source || parent || meshPath || fastenerPattern || values.some((v) => v !== 0) || command !== "move" || kind !== "plate");
   const more = command === "place" || command === "reparent";
   const needsValues = command !== "reparent";
   const text = (label: string, value: string, set: (v: string) => void, required = false, placeholder?: string, hint?: string) =>
-    <Field label={label} aria-label={label} placeholder={placeholder} hint={hint} value={value} onChange={(event: React.ChangeEvent<HTMLInputElement>) => set(event.target.value)} required={required} />;
+    <Field label={label} aria-label={label} placeholder={placeholder} hint={hint} value={value} onChange={(event: React.ChangeEvent<HTMLInputElement>) => { touched.current = true; set(event.target.value); }} required={required} />;
   const num = (index: number, axis: string) => { const label = command === "move" ? `Move by ${axis}` : command === "rotate" ? `Rotate by ${["roll", "pitch", "yaw"][index]}` : axis; return (
     <Field label={label} aria-label={label} type="number" value={values[index]} onChange={(event: React.ChangeEvent<HTMLInputElement>) => setValues(values.map((value, i) => i === index ? Number(event.target.value) : value) as Triple)} />); };
   const label = selectedPartName ?? "the selected part";
   const prompt = (typed || toast) && createPortal(
     <div className="typed-move" role="status">
-      {typed ? (typed.axis === null ? `Move ${label}: press X, Y or Z` : `Move ${label}: ${"xyz"[typed.axis]} ${typed.text || "…"} ${lenUnit()}`) : toast}
+      {typed ? (typed.axis === null ? `Move ${label}: press X, Y or Z` : `Move ${label}: ${"xyz"[typed.axis]} ${typed.text || "…"} ${lenUnit()}`) : <ToastText text={toast!} />}
       {typed && <span>Enter to apply, Esc to cancel</span>}
     </div>, document.body);
   return (
@@ -220,7 +272,7 @@ export function DesignControls({
         {snap && <Segmented label="Grid step" value={String(snapStep)} onChange={(v) => setSnapStep(Number(v))} options={[1, 5, 10].map((mm) => ({ value: String(mm), label: `${lenNum(mm)} ${lenUnit()}` }))} />}
       </div>}
       {command === "mount-shape" && <>
-        <Field label="Primitive" aria-label="Primitive" control="select" value={kind} onChange={(event: React.ChangeEvent<HTMLSelectElement>) => setKind(event.target.value as ShapeKind)}>
+        <Field label="Primitive" aria-label="Primitive" control="select" value={kind} onChange={(event: React.ChangeEvent<HTMLSelectElement>) => { touched.current = true; setKind(event.target.value as ShapeKind); }}>
           <option value="plate">Plate</option><option value="bracket">Bracket</option><option value="tube">Tube</option><option value="custom-mesh">Custom mesh</option>
         </Field>
         {text("Fastener pattern", fastenerPattern, setFastenerPattern)}
@@ -229,7 +281,7 @@ export function DesignControls({
       {addSource ? text("Source", source, setSource, false, "e.g. caliper, CAD file", "Where the number came from") : <Button variant="quiet" onClick={() => setAddSource(true)}>Add a source</Button>}
       {dirty && <PanelFooter><Button type="submit" form={formId} variant="primary" disabled={busy || refreshPending || !target}>Apply</Button></PanelFooter>}
       {refreshPending && <Button disabled={busy} onClick={() => void refresh()}>Retry refresh</Button>}
-      {refusal && <div className="design-controls-refusal"><Notice kind="error">{refusal}</Notice></div>}
+      {refusal && <div className="design-controls-refusal"><RefusalNotice>{refusal}</RefusalNotice></div>}
       {prompt}
       {diagnostic && <div className="design-controls-diagnostic"><Notice kind="info">{diagnostic}</Notice></div>}
     </form>
@@ -286,5 +338,5 @@ export function EditKeys({ contract, expectedRevision, target, onEdit, onReopen,
     window.addEventListener("keydown", down);
     return () => window.removeEventListener("keydown", down);
   }, []);
-  return toast ? createPortal(<div className="typed-move" role="status">{toast}</div>, document.body) : null;
+  return toast ? createPortal(<div className="typed-move" role="status"><ToastText text={toast} /></div>, document.body) : null;
 }

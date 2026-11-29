@@ -14,7 +14,7 @@ from pydantic import Field
 from lockwire import fieldpath, units
 from lockwire.advice import Alternative
 from lockwire.controls import reach_findings
-from lockwire.copy import human_name, label_name
+from lockwire.copy import human_name, label_name, with_names
 from lockwire.checks import (
     crash_is_a_bug,
     _worst_rail_power,
@@ -390,6 +390,7 @@ def _score_max_rate(
 
 
 @crash_is_a_bug
+@with_names
 def validate_plan(contract: Contract, plan: "Plan") -> PlanReport:
     """Check an agent's intended plan against the contract before anything executes.
 
@@ -470,8 +471,8 @@ def validate_plan(contract: Contract, plan: "Plan") -> PlanReport:
                         severity="not_scored",
                         quantity=path,
                         observed=f"joint {step.joint!r} not found",
-                        expected="a joint declared in the contract model",
-                        action="check the joint name against the contract",
+                        expected="a joint declared in the lockfile model",
+                        action="check the joint name against the lockfile",
                         alternatives=tuple(
                             Alternative(
                                 text=f"use declared model joint {candidate!r}",
@@ -497,7 +498,7 @@ def validate_plan(contract: Contract, plan: "Plan") -> PlanReport:
                             severity="not_scored",
                             quantity=path,
                             observed=f"{step.position} {pos_u}",
-                            expected="the contract declares no position limits for this joint",
+                            expected="the lockfile declares no position limits for this joint",
                             action="declare limits.lower/upper for this joint to score position",
                         )
                     )
@@ -528,7 +529,7 @@ def validate_plan(contract: Contract, plan: "Plan") -> PlanReport:
                             severity="not_scored",
                             quantity=path,
                             observed=f"{step.velocity} {vel_u}",
-                            expected="the contract declares no velocity limit for this joint",
+                            expected="the lockfile declares no velocity limit for this joint",
                             action="declare limits.velocity for this joint to score velocity",
                         )
                     )
@@ -558,13 +559,14 @@ def validate_plan(contract: Contract, plan: "Plan") -> PlanReport:
                             severity="not_scored",
                             quantity=path,
                             observed=f"{step.effort} {eff_u}",
-                            expected="the contract declares no effort limit for this joint",
+                            expected="the lockfile declares no effort limit for this joint",
                             action="declare limits.effort for this joint to score effort",
                         )
                     )
                     record(path, "UNSCORED")
                 elif limits.effort_limit is None:
-                    out.append(unusable_effort_finding(path, limits.effort))
+                    if joint.type != "fixed":  # same rule as check_unusable_effort
+                        out.append(unusable_effort_finding(path, limits.effort))
                     # no outcome row; the warning alone says torque is not checked
                 elif abs(step.effort) > limits.effort_limit:
                     out.append(
@@ -693,7 +695,7 @@ def validate_plan(contract: Contract, plan: "Plan") -> PlanReport:
                         severity="not_scored",
                         quantity=path,
                         observed=f"rail {step.rail!r} not found",
-                        expected="a rail declared in the contract topology",
+                        expected="a rail declared in the lockfile topology",
                         action=f"This robot has no rail named {human_name(step.rail)}",
                     )
                 )
@@ -712,7 +714,7 @@ def validate_plan(contract: Contract, plan: "Plan") -> PlanReport:
                         Finding(
                             severity="violation",
                             quantity=path,
-                            observed=f"{total_w:.2f} W rolled-up draw on {checked_rail.id} (contract plus this plan's rail loads)",
+                            observed=f"{total_w:.2f} W rolled-up draw on {checked_rail.id} (lockfile plus this plan's rail loads)",
                             expected=_with_enforcement_provenance(
                                 f"<= {capacity_w:.2f} W capacity",
                                 ("capacity", checked_rail.capacity_enforced_by),
@@ -788,7 +790,7 @@ def validate_plan(contract: Contract, plan: "Plan") -> PlanReport:
                         quantity=path,
                         observed=(
                             f"mode {step.mode!r} is declared on {step.device!r} "
-                            "but not allowed by this contract"
+                            "but not allowed by this lockfile"
                         ),
                         expected="one of: " + ", ".join(device.power.choices),
                         action=f"pick an allowed power mode for {step.device!r}",
@@ -804,7 +806,7 @@ def validate_plan(contract: Contract, plan: "Plan") -> PlanReport:
                         severity="not_scored",
                         quantity=path,
                         observed=f"rail {device.power.rail!r} not found",
-                        expected="a rail declared in the contract topology",
+                        expected="a rail declared in the lockfile topology",
                         action="fix the device's rail reference",
                     )
                 )
@@ -856,7 +858,7 @@ def validate_plan(contract: Contract, plan: "Plan") -> PlanReport:
                         quantity=path,
                         observed=f"no driver declares topic {step.topic!r}",
                         expected="a device driver with a matching topic",
-                        action="check the topic name against the contract's drivers",
+                        action="check the topic name against the lockfile's drivers",
                     )
                 )
                 record(path, "UNSCORED")
@@ -938,7 +940,7 @@ def validate_plan(contract: Contract, plan: "Plan") -> PlanReport:
                             expected=(
                                 "the signal and its hard limit declare the same physical dimension"
                             ),
-                            action="fix the contract: the signal's unit and hard_limits[...] "
+                            action="fix the lockfile: the signal's unit and hard_limits[...] "
                             "unit must share a dimension",
                         )
                     )
@@ -950,7 +952,7 @@ def validate_plan(contract: Contract, plan: "Plan") -> PlanReport:
                             severity="violation",
                             quantity=path,
                             observed=f"{value} {source.unit}",
-                            expected=f"inside the contract's declared hard limit {band}",
+                            expected=f"inside the lockfile's declared hard limit {band}",
                             action=(
                                 "correct the value or the declared range before publishing; "
                                 "physical truth is indeterminate from this comparison"

@@ -210,7 +210,7 @@ if (!urdfKeep.staged.before.equals(urdfKeep.after)) throw new Error("packaged UR
 const urdfOverwrite = await runUrdf("overwrite");
 if (urdfOverwrite.staged.before.equals(urdfOverwrite.after)) throw new Error("packaged URDF overwrite did not change the existing lockfile revision");
 const urdfStale = await runUrdf("stale");
-if (!urdfStale.after.equals(Buffer.from(urdfExternalBytes)) || !urdfStale.result.renderedError?.includes("changed since")) {
+if (!urdfStale.after.equals(Buffer.from(urdfExternalBytes)) || !(urdfStale.result.renderedError?.includes("changed since") || urdfStale.result.followedOutsideEdit)) {
   throw new Error(`packaged stale URDF overwrite was not refused or wrote after the external byte change: ${JSON.stringify(urdfStale.result)}`);
 }
 

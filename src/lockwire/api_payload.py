@@ -131,7 +131,7 @@ from lockwire.plan_payload import (
     _Strict,
     _VerdictDocument,
 )
-from lockwire.report import ScoredRecord, UnsolvedPose
+from lockwire.report import Finding, ScoredRecord, UnsolvedPose
 from lockwire.report_json import (
     CHECK_ARTIFACT_TYPE,
     PLAN_ARTIFACT_TYPE,
@@ -250,7 +250,7 @@ NUMBER_KINDS: dict[str, dict[str, str]] = {
     "SwapKnockOn.before_nm": _build_kind_declaration("derived", "checks.gravity_loads"),
     "SwapKnockOn.after_nm": _build_kind_declaration("derived", "checks.gravity_loads"),
     "SwapKnockOn.ratio": _build_kind_declaration("derived", "swap.status"),
-    "SwapPreviewPayload.load_nm": _build_kind_declaration("derived", "checks.gravity_loads"),
+    "SwapPreviewPayload.load_nm": _build_kind_declaration("derived", "swap.preview"),
     "SwapPreviewPayload.delta_g": _build_kind_declaration("derived", "swap.preview"),
     # --- the Add part picker: a catalog number; its own `kind` field says datasheet or assumed
     "AddPartNumber.value": _build_kind_declaration(
@@ -351,6 +351,7 @@ NUMBER_KINDS: dict[str, dict[str, str]] = {
     "SupportPolygon.points": _build_kind_declaration("derived", "page._support_polygon"),
     "RobotLink.position": _build_kind_declaration("derived", "gui._robot_model"),
     "RobotLink.com": _build_kind_declaration("derived", "page._robot_model"),
+    "RobotLink.rotation": _build_kind_declaration("derived", "page._robot_model"),
     "LinkSolid.size": _build_kind_declaration("declared", "schema.Shape"),
     "LinkSolid.radius": _build_kind_declaration("declared", "schema.Shape"),
     "LinkSolid.length": _build_kind_declaration("declared", "schema.Shape"),
@@ -358,7 +359,8 @@ NUMBER_KINDS: dict[str, dict[str, str]] = {
     "LinkSolid.rotation": _build_kind_declaration("derived", "gui._robot_model"),
     "RobotParam.value": _build_kind_declaration("declared", "schema.Param"),
     # --- the page dict
-    "PagePayload.scored": _build_kind_declaration("derived", "checks.run_record_checks"),
+    "PagePayload.accepted_scored": _build_kind_declaration("derived", "report.accepted_scored"),
+    "PagePayload.scored":_build_kind_declaration("derived", "checks.run_record_checks"),
     "PagePayload.violations": _build_kind_declaration("derived", "report.verdict"),
     "PagePayload.warnings": _build_kind_declaration("derived", "report.verdict"),
     "PagePayload.unchecked": _build_kind_declaration("derived", "report.verdict"),
@@ -571,6 +573,15 @@ class MissingInputs(_Strict):
     not_declared: NotDeclared | None = None
 
 
+class CheckFinding(Finding):
+    """A finding as the served ``check`` door sends it: the stored finding plus ``observed_shown``,
+    its ``observed`` as printed (a datasheet figure with its unit), present only when that differs.
+    ``exclude=True``: declared so the app accepts it, never written by a dump, so ``check --json``
+    and the MCP tool keep exactly the stored keys."""
+
+    observed_shown: str | None = Field(None, exclude=True)
+
+
 class CheckPayload(_VerdictDocument):
     """``api.check`` / ``lockwire check --json``.
 
@@ -597,13 +608,18 @@ class CheckPayload(_VerdictDocument):
     """
 
     artifact_type: Literal["lockwire-check-report"]
+    findings: list[CheckFinding]
     scene: ScenePayload | SceneUnchanged | None = None
+    #: Why there is no 3D scene when one was found beside the lockfile but refused (the sidecar sets it).
+    scene_note: str | None = None
     headline: Annotated[str, Field(min_length=1, pattern=r"\S")]
     graph: Graph | None = None
     forces: ForceDocument
     revision: str | None = None
     #: What a bare file lacks; absent when nothing is missing. The app and site read this.
     missing_inputs: MissingInputs | None = None
+    #: Plain lines `lockwire check` prints after the verdict (never a finding, never counted); absent when none.
+    notes: list[str] = []
 
 
 class DescribePayload(_Document):
@@ -712,6 +728,9 @@ class RobotParam(_Strict):
 class RobotLink(_Strict):
     name: str
     position: list[float]  # link origin, metres, robot frame
+    #: the link frame's rotation to the robot frame, row-major 3x3 (the form LinkSolid.rotation uses);
+    #: a point p in the link's own axes sits at position + rotation * p. Absent in older replies (read as identity).
+    rotation: list[float] | None = None
     solids: list[LinkSolid] = []  # collision primitives, else visual ones
     #: the link's centre of mass (its inertial origin), metres, robot frame; none when the file gives none.
     #: Lets a link with no drawable shape (missing mesh files) show a bone past its joint.
@@ -1264,11 +1283,13 @@ class SwapKnockOn(_Strict):
 
 
 class SwapPreviewPayload(_Strict):
-    """The sidecar's ``swap-preview``: ``swap.preview`` for one joint, the knock-on for ``chosen``."""
+    """The sidecar's ``swap-preview``: ``swap.preview`` for one joint, the knock-on for ``chosen``.
+    ``load_basis`` is None for the in-air gravity load, else it names the standing load used."""
 
     joint: str
     current: str | None
     load_nm: float
+    load_basis: str | None
     chosen: str | None
     delta_g: float
     candidates: list[SwapCandidate]
@@ -1496,9 +1517,19 @@ class PagePayload(_Strict):
     adds_up: list[AddsUpRow]
     cards: list[Card]
     accepted: list[AcceptedRow] = []
+    #: How many of ``accepted`` the command line counts as "accepted" (the rest: "other accepted"); ``None`` when it prints no split.
+    accepted_scored: int | None = None
+    #: The plain lines `lockwire check` prints after its verdict (never a finding, never counted).
+    notes: list[str] = []
+    #: Files the model includes (xacro, MJCF, SDF), absolute and resolved, which the app watches beside
+    #: the model. Absent when the model includes none.
+    included_files: list[str] = []
     #: The model file no longer matches its lock (`checks.is_lock_drift`): only re-locking clears it.
     model_changed: bool = False
     joints: list[RobotJoint]
+    #: Joints that close a loop (a five-bar's pin): their child is already placed by a joint in
+    #: ``joints``. The 3D view draws them; nothing else reads them. Absent on an open chain.
+    closing_joints: list[RobotJoint] = []
     links: list[RobotLink]
     #: pairs declared as not to be checked for overlap (`collision_pairs`).
     collision_pairs: list[CollisionPairRow] = []

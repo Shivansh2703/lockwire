@@ -1,6 +1,6 @@
 [project]
 name = "lockwire"
-version = "0.5.3"
+version = "0.5.4"
 description = "The physical-assumption contract for robots: checks that a robot's declared parts (power, weight, bus, torque) add up"
 readme = "README.md"
 authors = [
@@ -111,6 +111,9 @@ dev = [
 # passed while `ruff format` wanted to rewrite 12 files. At 100 the sweep is a net
 # reduction (83 insertions / 105 deletions); at 88 it was +219/-80.
 line-length = 100
+# The launch kit under docs/community holds the GTM lead's one-off recording and render scripts
+# (merged 2026-11-26). They are not product code and never ship; lint does not govern them.
+extend-exclude = ["docs/community"]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]

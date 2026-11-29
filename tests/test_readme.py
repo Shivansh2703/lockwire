@@ -73,15 +73,9 @@ def test_readme_matches_the_live_start_force_field_revert(tmp_path):
     second = runner.invoke(app, ["start", str(urdf), "--out", str(contract), "--force"])
     assert second.exit_code == 0, second.output
 
-    after = contract.read_text(encoding="utf-8")
-    assert "HAND_EDITED_NAME" not in after, (
-        "start --force no longer silently reverts a hand-edited robot.name — "
-        "update docs/guides/users.md, this test documents the current behaviour"
-    )
-
-    readme_text = USERS.read_text(encoding="utf-8")
-    assert "re-declare every fact in the lockfile by hand" in readme_text
-    assert "silently overwritten back to the URDF-derived value" in readme_text
+    # S3: an update keeps the lock's name and says the file's differs (the guide's words).
+    assert "HAND_EDITED_NAME" in contract.read_text(encoding="utf-8")
+    assert "the model file names it 'testbot'" in second.output
 
 
 def test_readme_quick_start_matches_reality():
@@ -110,7 +104,7 @@ def test_readme_leads_with_your_robot_then_lock_ci_agents():
     assert [text.index(s) for s in order] == sorted(text.index(s) for s in order)
     assert text.index(order[0]) < text.index("--example")
     features = text.split("\n## Features\n\n")[1].split("\n\n")[0]
-    assert features.count("- **") == 4  # check, lock, CI, agents; the rest lives in docs/guides
+    assert features.count("- **") == 7  # the seven-item list as pushed to public 0.5.3 (README commit 2026-11-18 22:14)
 
 
 def test_mcp_registry_name_is_the_same_in_every_place():

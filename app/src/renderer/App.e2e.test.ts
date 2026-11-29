@@ -229,7 +229,7 @@ describe("the app opens real lockfiles through the IPC door and both tabs read t
       expect(result.themes?.map(({ theme }) => theme)).toEqual(["dark", "light"]);
       expect(result.themes?.every(({ background, color }) => Boolean(background && color))).toBe(true);
     },
-    90_000,
+    180_000, // own limit: measured 44 s quiet, up to 98 s under load on a shared machine
   );
 
   it("test_hidden_real_ipc_page_mounts_a_scene_with_declared_external_mesh_bytes", async () => {

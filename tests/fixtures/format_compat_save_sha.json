@@ -1,9 +1,9 @@
 {
- "src/lockwire/examples/arm/contract.yaml": "3f155ed4e2062f68b71a17d887d2b1d72d58252781479a1fe43b14fee458fa53",
+ "src/lockwire/examples/arm/contract.yaml": "5233681a37904109aaab6dcac0f28fc5743132f963a9bdb6f8e4959241c79467",
  "src/lockwire/examples/drone/contract.yaml": "7e6e6e85ecae12c8db7e5d83720081831902fea2be520d4916e792fa04cafe68",
  "src/lockwire/examples/humanoid/contract.yaml": "ec55d61bd935fa1362f7c8187fc29588d445cfb041c0bef849fe5b9f3ad5f788",
- "src/lockwire/examples/quadruped/contract.yaml": "9ee81e08269413bc01bd26f484ac092aec9e3504de908e631f3bd9d394250002",
- "src/lockwire/examples/rover/contract.yaml": "66f82f37d879093fd714c6647df2bff59bd37967e60d61d6bdace44e5d32b0eb",
+ "src/lockwire/examples/quadruped/contract.yaml": "e1ba99c96fc41de8bd1ec773f7a479f6fd01b6219fb073320c5aeb9cb17a0e31",
+ "src/lockwire/examples/rover/contract.yaml": "3ffeeb6647c86eeddf8f4ad574d002bc1f7e1c40b60c9657a25eacc44df93821",
  "src/lockwire/examples/servo-bench.yaml": "eb9a6c7b70ec08cb722eb12d3f52f49a2435ecaa1683e8ef97d5bc4a6908996a",
  "tests/fixtures/actuator_review_e2e/contract.yaml": "e46448efdd1136fb2f0f5c09ea6fd6aff26eb045c4b68c921046e3503d812bf5",
  "tests/fixtures/anymal/contract.yaml": "327a7fe9b7baf10ec57d71f80db7de9c3103260b095347522ebc7210e2f312eb",

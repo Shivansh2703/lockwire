@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 
 import type { Mode } from "./Frame";
 import { PRODUCT_NAME as P } from "../shared/branding";
+import { pro } from "./proRegistry";
 
 /** Close a popover on Esc or a press outside `ref`; focus goes back to what had it when it opened,
  * unless the user has already moved focus to another control outside it. */
@@ -56,8 +57,6 @@ const INFO: Record<string, string[]> = {
   Check: [`${P} compares your robot with physics and the makers' datasheets. Red means it will not work as built.`, "Click a finding to see the number and where it came from."],
   Plan: [`Describe what the robot has to do. ${P} checks the robot can do it.`, "Next: fix what is red, then run Check again."],
   Declare: [`Give ${P} a number it should check against, like the weight on the datasheet.`, "Say where the number came from so others can trust it."],
-  Test: [`${P} checks the robot's recorded numbers against the model while the robot is off.`, "Next: fix what is red, then test again."],
-  Run: [`${P} compares what your robot reports, live or from a recording, with the model.`, "Green means it matches. Red means something has drifted."],
   Reference: ["Look up a part: what it is, what it needs, and where its numbers came from."],
 };
 
@@ -65,7 +64,7 @@ const INFO: Record<string, string[]> = {
 export function ModeInfo({ mode }: { mode: Mode }) {
   const [open, setOpen] = useState(false);
   const ref = useDismiss(open, () => setOpen(false));
-  const lines = INFO[mode];
+  const lines = INFO[mode] ?? pro?.modes.find((m) => m.id === mode)?.info;
   if (!lines) return null;
   return (
     <div className="shell-info-wrap" ref={ref}>

@@ -116,7 +116,7 @@ describe("FailureBanner", () => {
       });
       sidecar.stopSidecar();
       await waitFor(() => sidecar.getSidecarState().phase === "stopped");
-      await expect(inFlight).rejects.toThrow(/sidecar stopped/);
+      await expect(inFlight).rejects.toThrow(/engine stopped/);
       expect(settled).toBe(true);
     } finally {
       server.close();

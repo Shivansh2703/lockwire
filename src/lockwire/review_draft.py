@@ -192,7 +192,7 @@ def prepare_review_draft(
     raw_contract = contract.read_bytes()
     if hashlib.sha256(raw_contract).hexdigest() != base_raw_revision:
         raise ReviewDraftRefusal(
-            "base_raw_revision is stale or does not name the current raw contract bytes"
+            "base_raw_revision is stale or does not name the current raw lockfile bytes"
         )
     if correction_category not in {"physical", "model_calibration", "spec_design"}:
         raise ReviewDraftRefusal(

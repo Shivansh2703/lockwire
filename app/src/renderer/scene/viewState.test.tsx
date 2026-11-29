@@ -71,7 +71,7 @@ describe("VIEW-1 keys and Show everything", () => {
     viewAction("hide");
     expect(getViewState().hidden).toEqual([]);
     viewAction("showAll");
-    expect(getViewState()).toEqual({ hidden: [], only: [], pose: {}, compare: null, ortho: false, seeThrough: false, wireframe: false, frames: false, com: true });
+    expect(getViewState()).toEqual({ hidden: [], only: [], pose: {}, shown: null, compare: null, ortho: false, seeThrough: false, wireframe: false, frames: false, com: true });
   });
   it("hide with nothing selected does nothing", () => {
     viewAction("hide");

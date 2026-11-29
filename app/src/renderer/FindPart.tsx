@@ -13,7 +13,7 @@ export function findItems(page: PagePayload | null | undefined): FindItem[] {
   if (!page) return [];
   return [
     ...page.links.map((l): FindItem => ({ id: l.name, label: l.name, kind: "link" })),
-    ...page.joints.map((j): FindItem => ({ id: j.name, label: j.name, kind: "joint" })),
+    ...[...page.joints, ...(page.closing_joints ?? [])].map((j): FindItem => ({ id: j.name, label: j.name, kind: "joint" })),
     ...(page.wiring_devices ?? []).map((d): FindItem => ({ id: d.id, label: d.name || d.id, kind: "device" })),
     ...(page.wiring_wires ?? []).map((w): FindItem => ({ id: w.id, label: w.name || w.id, kind: "wire" })),
   ];

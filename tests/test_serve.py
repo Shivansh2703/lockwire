@@ -26,12 +26,15 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.testclient import TestClient
 
 from conftest import FIXTURES
+from tests.test_api_library import review_expected_bytes
 from lockwire import __version__
 from lockwire import api, plugins
 from lockwire import serve
+from lockwire import api_payload
 from lockwire.api_payload import EditPayload
 from lockwire.edit import Change, contract_revision
 from lockwire.api import contract_sha
+from lockwire.plan import load_plan
 from lockwire.schema import load_contract
 from lockwire.serve import create_app
 
@@ -95,7 +98,7 @@ FREE_COMMANDS = {
     "log", "report", "starters", "swap-preview", "swap-apply", "set-witness", "undo-edit", "redo-edit",
     "contract-at", "findings-export", "batch-edit", "export",
     "catalog-parts", "catalog-robots", "parts-match", "describe-system", "describe-device", "check-sim",
-    "suggest-fixes",
+    "suggest-fixes", "plan-start", "upgrade",
     "explain-finding",
 }  # fmt: skip
 
@@ -173,6 +176,34 @@ def test_declare_dry_run_with_a_placeholder_name_returns_a_diff_and_writes_nothi
     assert contract.read_bytes() == before
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows chmod sets only the read-only bit")
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root can write a read-only file")
+def test_a_served_edit_never_replaces_a_read_only_lock(tmp_path: Path):
+    contract = tmp_path / "contract.yaml"
+    contract.write_bytes((FIXTURES / "contract_clean.yaml").read_bytes())
+    (tmp_path / "testbot.urdf").write_bytes((FIXTURES / "testbot.urdf").read_bytes())
+    args = {
+        "contract": str(contract),
+        "path": "topology/rails/rail.5v/capacity",
+        "value": "1 W",
+        "source": "docs/datasheet.pdf",
+        "witness": "Pat",
+        "expected_revision": contract_revision(contract),
+    }
+    contract.chmod(0o400)
+    before = contract.read_bytes()
+    try:
+        reply = (
+            _client(create_app(TOKEN))
+            .post("/v1/run", headers=_auth(), json={"command": "declare", "args": args})
+            .json()
+        )
+    finally:
+        contract.chmod(0o644)
+    assert "contract.yaml is read-only" in (reply["refusal"] or "")
+    assert contract.read_bytes() == before
+
+
 def test_what_if_is_api_routed_stale_checked_and_never_writes(tmp_path: Path):
     contract = tmp_path / "contract.yaml"
     contract.write_bytes((FIXTURES / "contract_clean.yaml").read_bytes())
@@ -217,7 +248,7 @@ def test_what_if_is_api_routed_stale_checked_and_never_writes(tmp_path: Path):
         .json()
     )
     assert stale_reply["payload"] is None
-    assert stale_reply["refusal"] == "contract changed since it was opened; reload before comparing"
+    assert stale_reply["refusal"] == "lockfile changed since it was opened; reload before comparing"
     assert contract.read_bytes() == before_contract
     assert ledger.read_bytes() == before_ledger
 
@@ -243,7 +274,7 @@ def test_swap_preview_reads_and_swap_apply_refuses_a_stale_revision(tmp_path, mo
     pv = SwapPreviewPayload.model_validate(run("swap-preview")["payload"])
     assert pv.candidates and pv.chosen == pv.candidates[0].id and contract.read_bytes() == before
     stale = run("swap-apply", part_id=pv.chosen, expected_revision="0" * 64)
-    assert stale["payload"] is None and "contract changed" in stale["refusal"]
+    assert stale["payload"] is None and "lockfile changed" in stale["refusal"]
     assert contract.read_bytes() == before  # bites a swap-apply that ignores the revision
     done = run("swap-apply", part_id=pv.chosen, expected_revision=contract_revision(contract))
     assert EditPayload.model_validate(done["payload"]).written
@@ -298,7 +329,7 @@ def test_explain_finding_serves_the_checks_own_rule_and_the_finding_as_check_rep
     assert passed["findings"] == [] and list(passed["rules"]) == ["gravity_reach"] and "no finding" in passed["note"]
     unknown = explain("zz")["payload"]
     assert unknown["rules"] == {} and path in unknown["note"]
-    assert "no contract" in explain(path, tmp_path / "gone.yaml")["refusal"]
+    assert "no lockfile" in explain(path, tmp_path / "gone.yaml")["refusal"]
     assert contract.read_bytes() == before and list(tmp_path.iterdir()) == [contract]
 
 
@@ -339,6 +370,31 @@ def test_served_check_sim_reads_nothing_outside_the_locks_folder(tmp_path, monke
     served("model://../../outside/m")
     with pytest.raises(ValueError, match="SENTINEL"):  # the CLI and MCP door: unchanged, it reads the outside model
         sim_document(sim, load_contract(lock), lock)
+
+
+def test_served_check_sim_does_not_read_an_mjcf_include_that_links_outside_the_locks_folder(tmp_path):
+    # The sim file is inside the lock's folder; its include is a link to a file outside it. The reply is the same whether the
+    # target exists or not, and nothing from the outside file reaches it.
+    robot, out = tmp_path / "robot", tmp_path / "outside"
+    robot.mkdir()
+    shutil.copy(FIXTURES / "so101" / "lockwire.yaml", robot / "lockwire.yaml")
+    sim = robot / "s.xml"
+    sim.write_text('<mujoco><include file="linked.xml"/></mujoco>')
+    (robot / "linked.xml").symlink_to(out / "arm.xml")
+    client = _client(create_app(TOKEN))
+
+    def served() -> dict:
+        args = {"contract": str(robot / "lockwire.yaml"), "sim": str(sim)}
+        return client.post("/v1/run", headers=_auth(), json={"command": "check-sim", "args": args}).json()
+
+    absent = served()
+    out.mkdir()
+    (out / "arm.xml").write_text(
+        '<mujoco><worldbody><body name="SENTINEL-password=hunter2"><joint name="SENTINEL" range="-1 1"/></body></worldbody></mujoco>'
+    )
+    reply = served()
+    assert reply["payload"] is None and "is not a file inside" in reply["refusal"] and reply["exit_code"] == 2
+    assert reply == absent and "SENTINEL" not in json.dumps(reply)
 
 
 @pytest.mark.parametrize(
@@ -725,7 +781,7 @@ def test_check_reply_carries_a_discovered_scenes_hash_undecimated(
         json={"command": "check", "args": {"contract": str(contract_path)}},
     )
     scene = response.json()["payload"]["scene"]
-    assert scene["source"] == "contract.glb (found beside the contract)"
+    assert scene["source"] == "contract.glb (found beside the lockfile)"
     assert isinstance(scene["hash"], str) and len(scene["hash"]) == 64
     import hashlib
 
@@ -850,7 +906,8 @@ def test_selected_mesh_reparses_after_an_unselected_cache_entry(tmp_path: Path):
         serve._cached_scene(contract_path)
 
 
-def test_run_check_not_scored(client: TestClient):
+def test_owner_call_run_check_on_a_lock_whose_model_file_is_missing_is_refused(client: TestClient):
+    """Before: exit 3, NOT_SCORED (the missing model file was its one not-scored row)."""
     response = client.post(
         "/v1/run",
         headers=_auth(),
@@ -858,8 +915,8 @@ def test_run_check_not_scored(client: TestClient):
     )
     body = response.json()
     assert response.status_code == 200
-    assert body["exit_code"] == 3
-    assert body["verdict"] == "NOT_SCORED"
+    assert (body["exit_code"], body["verdict"]) == (2, None)
+    assert "the model file empty.urdf is missing, so there is no verdict" in body["refusal"]
 
 
 def test_run_bad_contract_path_is_a_refusal(client: TestClient):
@@ -872,7 +929,7 @@ def test_run_bad_contract_path_is_a_refusal(client: TestClient):
     body = response.json()
     assert body["verdict"] is None
     assert body["payload"] is None
-    assert "no contract at" in body["refusal"]
+    assert "no lockfile at" in body["refusal"]
 
 
 def test_run_unknown_command_is_422(client: TestClient):
@@ -1424,7 +1481,7 @@ def test_review_preserves_the_library_written_bytes(tmp_path: Path):
     )
     body = response.json()
     assert body["payload"]["written"] is True
-    assert contract.read_bytes() == (FIXTURES / "review_note_expected.yaml").read_bytes()
+    assert contract.read_bytes() == review_expected_bytes()
 
 
 @pytest.mark.parametrize("command", ["declare", "add", "review"])
@@ -1493,8 +1550,11 @@ def test_undo_plans_before_optional_apply_and_returns_that_plan(monkeypatch: pyt
     plan = {"kind": "restore", "argv": ["restore"], "scope": ["lockwire.yaml"]}
     planned: list[tuple[str, str]] = []
 
-    def plan_undo(contract: str, *, source: str) -> dict:
+    modes: list[str] = []
+
+    def plan_undo(contract: str, *, source: str, mode: str) -> dict:
         planned.append((contract, source))
+        modes.append(mode)
         return plan
 
     monkeypatch.setattr(serve.vcs, "undo_plan", plan_undo)
@@ -1522,6 +1582,13 @@ def test_undo_plans_before_optional_apply_and_returns_that_plan(monkeypatch: pyt
     assert result["payload"] == plan
     assert applied == [(plan, {"contract": "c", "expected_revision": "r"})]
     assert planned == [("c", "HEAD"), ("c", "HEAD~1")]
+    assert modes == ["last", "last"]  # today's behaviour is the default
+    desktop.post(
+        "/v1/run",
+        headers=_auth(),
+        json={"command": "undo", "args": {"contract": "c", "source": "abc", "mode": "version"}},
+    )
+    assert modes[-1] == "version"
 
 
 @pytest.mark.parametrize(
@@ -1580,7 +1647,7 @@ def test_sidecar_write_commands_refuse_missing_raw_revision_before_touching_byte
     assert body["exit_code"] == 2
     assert (
         body["refusal"]
-        == "expected_revision is required before applying a sidecar edit; reload first"
+        == "expected_revision is required before applying an edit; reload first"
     )
     assert contract.read_bytes() == before
 
@@ -1614,7 +1681,7 @@ def test_sidecar_undo_requires_the_raw_revision_but_preview_stays_read_only(tmp_
     ).json()
     assert (
         missing["refusal"]
-        == "expected_revision is required before applying a sidecar edit; reload first"
+        == "expected_revision is required before applying an edit; reload first"
     )
     assert contract.read_text(encoding="utf-8") == "name: changed\n"
 
@@ -1653,6 +1720,41 @@ def test_sidecar_undo_requires_the_raw_revision_but_preview_stays_read_only(tmp_
     ).json()
     assert current["refusal"] is None
     assert contract.read_text(encoding="utf-8") == "name: base\n"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows chmod sets only the read-only bit")
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root can write a read-only file")
+def test_a_served_undo_never_replaces_a_read_only_lock(tmp_path: Path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    for argv in (
+        ["git", "init", "-q"],
+        ["git", "config", "user.email", "test@example.com"],
+        ["git", "config", "user.name", "Test"],
+    ):
+        subprocess.run(argv, cwd=repo, check=True)
+    contract = repo / "lockwire.yaml"
+    contract.write_text("name: base\n", encoding="utf-8")
+    subprocess.run(["git", "add", contract.name], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-qm", "base"], cwd=repo, check=True)
+    contract.write_text("name: changed\n", encoding="utf-8")
+    args = {"contract": str(contract), "apply": True, "expected_revision": contract_revision(contract)}
+    contract.chmod(0o400)
+    try:
+        reply = (
+            _client(create_app(TOKEN))
+            .post("/v1/run", headers=_auth(), json={"command": "undo", "args": args})
+            .json()
+        )
+        mode = contract.stat().st_mode & 0o777
+    finally:
+        contract.chmod(0o644)
+    assert "lockwire.yaml is read-only" in (reply["refusal"] or "") and reply["exit_code"] != 0
+    assert mode == 0o400 and contract.read_text(encoding="utf-8") == "name: changed\n"
+    ok = _client(create_app(TOKEN)).post(  # a writable lock still undoes
+        "/v1/run", headers=_auth(), json={"command": "undo", "args": args}
+    ).json()
+    assert ok["refusal"] is None and contract.read_text(encoding="utf-8") == "name: base\n"
 
 
 def test_sidecar_stale_commit_refuses_before_touching_contract_or_git(tmp_path: Path):
@@ -1701,7 +1803,7 @@ def test_sidecar_stale_commit_refuses_before_touching_contract_or_git(tmp_path: 
 
     assert reply["exit_code"] == 2
     assert reply["payload"] is None
-    assert reply["refusal"] == "contract changed since it was opened; reload before committing"
+    assert reply["refusal"] == "lockfile changed since it was opened; reload before committing"
     assert (
         subprocess.run(
             ["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, text=True, check=True
@@ -2022,7 +2124,7 @@ def test_delete_with_a_stale_revision_is_refused_and_file_unchanged(tmp_path: Pa
     path = _joined_lockfile(tmp_path)
     before = path.read_bytes()
     reply = _run("delete", {**_delete_args(path, "joint", "elbow"), "expected_revision": "0" * 64})
-    assert "contract changed since it was opened" in reply["refusal"]
+    assert "lockfile changed since it was opened" in reply["refusal"]
     assert path.read_bytes() == before
 
 
@@ -2314,7 +2416,7 @@ def test_anonymous_serve_declare_records_the_source_and_no_name(
     assert _run("declare", _gripper_mass(path, note="weighed", **witness))["refusal"] is None
     text, prov = path.read_text(), load_contract(path).device("dev.gripper").provenance
     assert "notes/scale.md" in text and login_sentinel not in text
-    assert load_contract(path).schema_version == "0.7" and prov.witness is None and prov.source == "notes/scale.md"
+    assert load_contract(path).schema_version == "0.8" and prov.witness is None and prov.source == "notes/scale.md"
 
 
 def test_anonymous_declare_with_no_source_drops_the_old_name_and_records_nothing(tmp_path: Path):
@@ -2475,3 +2577,217 @@ def test_committed_assistant_args_schema_is_not_stale(tmp_path):
     export_args_schemas(generated)
     committed = Path(__file__).parent.parent / "app" / "src" / "main" / "assistant-args.gen.json"
     assert committed.read_bytes() == generated.read_bytes()
+
+
+def test_shutdown_calls_every_hook_a_plugin_registered(monkeypatch):
+    """A plugin that starts work for the app gets told when the server shuts down."""
+    from lockwire import plugins
+
+    said: list[str] = []
+    monkeypatch.setattr(
+        plugins,
+        "SERVE_SETUP",
+        [lambda state: state.shutdown_hooks.append(lambda: said.append("bye"))],
+    )
+    with _client(create_app(TOKEN)) as running:
+        assert running.get("/v1/hello", headers=_auth()).status_code == 200
+        assert said == []
+    assert said == ["bye"]
+
+
+@pytest.mark.parametrize("kind", ["missing", "garbled", "newer"])
+def test_run_check_load_refusal_exits_2_not_the_no_go_code(client: TestClient, tmp_path, kind):
+    path = tmp_path / "lockwire.yaml"
+    if kind == "garbled":
+        path.write_text("schema_version: [unclosed\n  - : :\n")
+    elif kind == "newer":
+        path.write_text('schema_version: "99.0"\n')
+    response = client.post(
+        "/v1/run", headers=_auth(), json={"command": "check", "args": {"contract": str(path)}}
+    )
+    body = response.json()
+    assert (body["exit_code"], body["verdict"], body["payload"]) == (2, None, None)
+    assert body["refusal"]
+
+
+def test_generic_edit_doors_refuse_an_accepted_row_when_the_model_file_is_missing(tmp_path: Path):
+    from typer.testing import CliRunner
+
+    from lockwire.cli import app
+
+    gap = "datasheet/turtlebot3-waffle-pi/mass_total"
+    urdf = tmp_path / "turtlebot3_waffle_pi.urdf"
+    shutil.copy(FIXTURES / "turtlebot3" / urdf.name, urdf)
+    lock = tmp_path / "lockwire.yaml"
+    assert CliRunner().invoke(app, ["start", str(urdf), "--out", str(lock)]).exit_code == 0
+    row = {"id": gap, "observed": "URDF sum of link masses: 1.554", "reason": "sheet counts the battery"}
+    accept = {"path": "accepted", "value": [row], "source": "lockwire check", "witness": "sam"}
+    add = {"op": "add", "kind": "family", "fields": {"id": "f.x", "name": "x"}, "source": "s", "witness": "sam"}
+    served = lambda *changes: _run("batch-edit", {"contract": str(lock), "changes": list(changes), "expected_revision": contract_revision(lock)})  # noqa: E731  # fmt: skip
+    urdf.unlink()
+    before = lock.read_bytes()
+    for reply in (served(accept), served(add, {"op": "declare", **accept})):
+        assert "the model file turtlebot3_waffle_pi.urdf is missing, so there is no verdict" in reply["refusal"]
+        assert ".batch-" not in reply["refusal"] and lock.read_bytes() == before
+    cli = CliRunner().invoke(app, ["accept", gap, str(lock), "--reason", "x"])
+    assert cli.exit_code == 2 and "the model file turtlebot3_waffle_pi.urdf is missing" in " ".join(cli.output.split())
+    shutil.copy(FIXTURES / "turtlebot3" / urdf.name, urdf)  # model present: the same change writes
+    assert served(accept)["payload"]["written"] and gap in lock.read_text()
+
+
+def test_served_check_carries_the_printed_mass_with_its_unit_and_check_json_does_not(tmp_path: Path):
+    from typer.testing import CliRunner
+
+    from lockwire.cli import app
+
+    urdf = tmp_path / "turtlebot3_waffle_pi.urdf"
+    shutil.copy(FIXTURES / "turtlebot3" / urdf.name, urdf)
+    lock = tmp_path / "lockwire.yaml"
+    assert CliRunner().invoke(app, ["start", str(urdf), "--out", str(lock)]).exit_code == 0
+    served = _run("check", {"contract": str(lock)})["payload"]
+    rows = served["findings"]
+    checked = api_payload.CheckPayload.model_validate(served)  # the app's typed reply declares the field: the renderer's schema forbids unknown keys
+    assert next(f for f in checked.findings if f.observed_shown).observed_shown.endswith("1.554 kg")
+    assert "observed_shown" not in checked.model_dump_json()  # a dump never writes it: check --json and the MCP tool keep the stored keys
+    (gap,) = [f for f in rows if f["quantity"] == "datasheet/turtlebot3-waffle-pi/mass_total"]
+    assert gap["observed"] == "URDF sum of link masses: 1.554"
+    assert gap["observed_shown"] == "URDF sum of link masses: 1.554 kg"
+    assert not any("observed_shown" in f for f in rows if f is not gap)
+    CliRunner().invoke(app, ["check", str(lock), "--json", str(tmp_path / "out.json")])
+    out = (tmp_path / "out.json").read_text()
+    assert "observed_shown" not in out and "URDF sum of link masses: 1.554" in out
+
+
+def test_served_declare_of_a_missing_model_file_is_refused_and_the_lock_untouched(tmp_path: Path):
+    """054-169: the served door refuses `model/source` naming a file check would refuse."""
+    from typer.testing import CliRunner
+
+    from lockwire.cli import app
+
+    (tmp_path / "bot.urdf").write_bytes((FIXTURES / "testbot.urdf").read_bytes())
+    path = tmp_path / "lockwire.yaml"
+    assert CliRunner().invoke(app, ["start", str(tmp_path / "bot.urdf"), "--out", str(path)]).exit_code == 0
+    before = path.read_bytes()
+    args = {"contract": str(path), "path": "model/source", "value": "nowhere/gone.urdf", "source": "s", "witness": "w",
+            "expected_revision": contract_revision(path)}
+    assert "is missing, so there is no verdict" in _run("declare", args)["refusal"]
+    assert path.read_bytes() == before
+    assert _run("declare", {**args, "value": "bot.urdf"})["refusal"] is None
+
+
+def _plan_start(client, contract):
+    return client.post("/v1/run", headers=_auth(), json={"command": "plan-start", "args": {"contract": str(contract)}}).json()
+
+
+def test_plan_start_writes_once_never_overwrites_and_the_starter_scores(client, tmp_path):
+    lock = tmp_path / "lockwire.yaml"
+    lock.write_bytes((REPO_ROOT / "src/lockwire/examples/arm/contract.yaml").read_bytes())
+    first = _plan_start(client, lock)
+    plan = tmp_path / "lockwire.plan.yaml"
+    assert first["payload"] == {"path": str(plan.resolve()), "written": True}
+    text = plan.read_text()
+    assert "# A plan:" in text and "kind: joint_target" in text
+    scored = client.post("/v1/run", headers=_auth(), json={"command": "plan", "args": {"contract": str(lock), "plan": str(plan)}}).json()
+    assert not scored["refusal"] and scored["payload"]["steps"][0]["status"] != "UNSCORED"
+    plan.write_text("steps: []\n")  # the person's own edit
+    assert _plan_start(client, lock)["payload"]["written"] is False
+    assert plan.read_text() == "steps: []\n"
+    assert [p.name for p in tmp_path.iterdir() if p.name.startswith(".")] == []  # no temp file left
+
+
+def test_plan_start_on_a_robot_with_no_movable_joint_writes_no_steps(client, tmp_path):
+    lock = tmp_path / "lockwire.yaml"
+    lock.write_bytes(CONTRACT_EMPTY.read_bytes())
+    assert _plan_start(client, lock)["payload"]["written"] is True
+    plan = load_plan(tmp_path / "lockwire.plan.yaml")
+    assert plan.steps == []
+
+
+def test_plan_start_refuses_a_missing_lock_in_one_line(client, tmp_path):
+    reply = _plan_start(client, tmp_path / "nope.yaml")
+    assert "not found" in reply["refusal"] and "\n" not in reply["refusal"] and str(tmp_path) not in reply["refusal"]
+    assert not list(tmp_path.iterdir())
+
+
+def _arm_lock(folder: Path) -> Path:
+    folder.mkdir(exist_ok=True)
+    lock = folder / "lockwire.yaml"
+    lock.write_bytes((REPO_ROOT / "src/lockwire/examples/arm/contract.yaml").read_bytes())
+    return lock
+
+
+def test_plan_start_never_replaces_what_the_precheck_does_not_see(tmp_path, monkeypatch):
+    """The link step is the guard, not the exists() look before it: a dangling symlink, and a file that
+    appears after the look, are both kept and `written` is false. A plain write would follow or replace them."""
+    from lockwire.start_operation import start_plan
+
+    lock = _arm_lock(tmp_path)
+    plan = tmp_path / "lockwire.plan.yaml"
+    elsewhere = tmp_path / "nowhere.txt"
+    plan.symlink_to(elsewhere)  # dangling: exists() is False
+    assert start_plan(lock) == {"path": str(plan.resolve().parent / plan.name), "written": False}
+    assert plan.is_symlink() and not elsewhere.exists()
+    plan.unlink()
+
+    real_exists = Path.exists
+    monkeypatch.setattr(Path, "exists", lambda self: False if self.name == plan.name else real_exists(self))
+    plan.write_text("steps: []  # appeared after the look\n")
+    assert start_plan(lock)["written"] is False
+    assert plan.read_text() == "steps: []  # appeared after the look\n"
+    assert [p.name for p in tmp_path.iterdir() if p.name.startswith(".")] == []
+
+
+def test_plan_start_starter_says_its_step_is_an_example(tmp_path):
+    from lockwire.start_operation import start_plan
+
+    start_plan(_arm_lock(tmp_path))
+    first = (tmp_path / "lockwire.plan.yaml").read_text().splitlines()[0]
+    assert "EXAMPLE" in first and "not this robot's plan" in first
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can write anywhere")
+def test_plan_start_in_a_read_only_folder_says_it_cannot_write(client, tmp_path):
+    lock = _arm_lock(tmp_path)
+    tmp_path.chmod(0o555)
+    try:
+        reply = _plan_start(client, lock)
+    finally:
+        tmp_path.chmod(0o755)
+    assert "cannot write" in reply["refusal"] and "cannot read" not in reply["refusal"] and "\n" not in reply["refusal"]
+    assert not (tmp_path / "lockwire.plan.yaml").exists()
+
+
+def test_name_never_leaks_between_two_locks_served_at_once(tmp_path):
+    """Two locks with the SAME device id, one recording a model name, one not, `page` requests for
+    both interleaved over a thread pool. `/v1/run` is a plain `def` route, so the served engine
+    answers requests on worker threads at the same time (a context variable per request, never a
+    global). Every answer for either lock must equal that lock's own answer from a quiet engine."""
+    import json
+    import re
+    from concurrent.futures import ThreadPoolExecutor
+
+    from conftest import lock_with_picked_part
+
+    import shutil
+
+    named_dir, plain_dir = tmp_path / "named", tmp_path / "plain"
+    named_dir.mkdir()
+    named, device = lock_with_picked_part(named_dir)
+    shutil.copytree(named_dir, plain_dir)  # the model file travels with the lock
+    plain = plain_dir / "picked.yaml"
+    plain.write_text(re.sub(r"^\s+name: Raspberry Pi 5\n", "", named.read_text(), flags=re.M))
+    assert "name: Raspberry Pi 5" not in plain.read_text() and device in plain.read_text()
+    app = create_app(TOKEN)
+
+    def page(path):
+        reply = _client(app).post("/v1/run", headers=_auth(), json={"command": "page", "args": {"contract": str(path)}}).json()
+        text = json.dumps(reply["payload"], sort_keys=True)
+        return re.sub(r"(?:" + re.escape(str(path.parent)) + r"|generated \d[\dT:Z-]+)", "", text)
+
+    quiet = {named: page(named), plain: page(plain)}
+    assert "Raspberry Pi 5" in quiet[named].replace("Raspberry Pi 5 typical", "") and "Rpi Pi 5 1" in quiet[plain]
+    paths = [named, plain] * 15
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        answers = list(pool.map(page, paths))
+    assert all(answer == quiet[path] for path, answer in zip(paths, answers))
+    assert quiet[named] != quiet[plain]  # the two locks really do read differently

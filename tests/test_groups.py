@@ -99,16 +99,17 @@ def test_deleting_the_last_member_drops_the_group_and_says_so(tmp_path):
 
 
 def test_an_edit_that_uses_groups_moves_a_06_file_to_07(tmp_path):
-    path = _file(tmp_path, "0.6")
+    path = _file(tmp_path)
+    path.write_text(path.read_text().replace('"0.8"', '"0.6"', 1).removesuffix("lockfile_end: complete\n"))
     result = _group(path, "g", "arm")
-    assert path.read_text().startswith('schema_version: "0.7"\n')
+    assert path.read_text().startswith('schema_version: "0.8"\n')  # the write moves it on to 0.8
     assert "format moved to 0.7: this file now records groups" in result.lines
 
 
 def test_a_06_file_with_groups_is_refused(tmp_path):
     path = _file(tmp_path)
     _group(path, "g", "arm")
-    path.write_text(path.read_text().replace('"0.7"', '"0.6"', 1))
+    path.write_text(path.read_text().replace('"0.8"', '"0.6"', 1).removesuffix("lockfile_end: complete\n"))
     with pytest.raises(ValueError, match="groups need lockfile format 0.7"):
         load_contract(path)
 

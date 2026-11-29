@@ -17,6 +17,7 @@ machine, in CI and inside your AI coding agent.
 ## Guides, in the order you will need them
 
 - [Quick start](../QUICKSTART.md): check a model, lock it, add CI, add your agent.
+- [The desktop app](app.md): open a robot, read its verdict, fix what it finds, and go from the first catch to plans and saved versions.
 - [Using Lockwire](users.md): every flag of `check` and `start`, datasheets, verdicts, exit
   codes, xacro, the robot catalog, and checking a sim file against the lock.
 - [CI](ci.md): the GitHub Action and every input, adopt mode, pre-commit.
@@ -26,6 +27,7 @@ machine, in CI and inside your AI coding agent.
 - [Closed loops](closed-loops.md): which linkages are scored and which are not yet.
 - [Part swap](part-swap.md): which servo can replace the one on a joint, and what it does to the joints above.
 - [From Onshape](onshape.md): get an Onshape robot into a URDF, check it, and export it back out.
+- [Upgrading Lockwire](upgrading.md): what to re-lock or accept again when you move from 0.5.1, and what changes in 0.5.4.
 - [Servo recorder](servo-recorder.md): record Feetech and Dynamixel servos, read-only.
 - [The MCP server](../mcp_server.md): the tools an agent can call.
 - [Plan validation](../plan_validation.md): score an agent's plan against the lockfile before it runs.

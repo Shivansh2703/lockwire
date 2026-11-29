@@ -135,6 +135,14 @@ describe("Check panel", () => {
     expect(container.querySelector(".check-detail .finding-body")).toBeNull();
   });
 
+  it("the datasheet mass figure reads with its unit, as the engine's card body words it", () => {
+    const body = "Found model file sum of link masses: 1.554 kg. Needs ROBOTIS TurtleBot3 Waffle Pi datasheet: 1.8 kg. Off by -13.7%.";
+    const card = { ...first!, severity: "violation" as const, quantity: "datasheet/turtlebot3-waffle-pi/mass_total", title: "Mass total differs from the datasheet", targets: [], body, observed: null, expected: null };
+    root = createRoot(container);
+    act(() => root.render(<CheckPanel payload={{ ...PAGE, cards: [card] } as never} selected={0} onSelect={() => {}} />));
+    expect(container.querySelector(".check-detail .finding-body")!.textContent).toContain("sum of link masses: 1.554 kg.");
+  });
+
   it("folds not-checked cards into one disclosure and counts only problems", () => {
     const mk = (severity: "violation" | "not_scored", n: number) => ({ ...first!, severity, shape: `s${n}`, title: `t${n}`, label: `l${n}`, targets: [], quantity: n === 2 ? "devices/d/physical/mass" : "topology/x" });
     const page = { ...PAGE, cards: [mk("violation", 0), mk("violation", 1), mk("not_scored", 2), mk("not_scored", 3), mk("not_scored", 4)], violations: 2, warnings: 0, unchecked: 3,
@@ -160,6 +168,17 @@ describe("Check panel", () => {
     expect([...container.querySelectorAll(".check-list .kit-finding-title")].map((t) => t.textContent)).toEqual([cards[0]!.title, "3 frames without mass, normal for sensor and mount frames"]);
     expect(container.querySelector(".check-note")).toBeNull();
     expect(onSelect).toHaveBeenCalledWith(1); // the violation opens first
+  });
+
+  it("the frames-without-mass row says Note; another warning row keeps Check", () => {
+    const raw = "WARNING model/links/massless_frames\n  observed   3 massless frames (sensor or mount frames: fine if none is a real part): base_footprint, imu_link, ...";
+    const note = { ...first!, severity: "warning" as const, quantity: "model/links/massless_frames", raw, targets: [], shape: "model/links/*", group_title: "", cluster_root: undefined };
+    root = createRoot(container);
+    act(() => root.render(<CheckPanel payload={{ ...PAGE, warnings: 2, cards: [note, cards[1]!], findings: [...PAGE.findings, { ...PAGE.findings[0]!, quantity: "model/links/massless_frames" }] } as never} selected={null} onSelect={() => {}} />));
+    expect(cards[1]!.severity).toBe("warning");
+    const words = [...container.querySelectorAll(".check-list .kit-finding")].map((r) => r.querySelector(".kit-finding-word")?.textContent);
+    expect(words).toEqual(["Note", "Check"]);
+    expect([...container.querySelectorAll(".check-list .kit-finding > .kit-sr")].map((r) => r.textContent)).toEqual(["Note: ", "Warning: "]); // the hidden label follows the shown word
   });
 
   it("a warning-only robot counts an amber warning, never a bare finding or a red violation", () => {
@@ -449,5 +468,19 @@ describe("passed joint torques", () => {
     act(() => container.querySelector<HTMLButtonElement>(".kit-finding")!.click());
     expect(container.querySelector(".check-limit-words")!.textContent).toBe("0.69 N*m headroom");
     expect(container.querySelector<HTMLElement>(".check-limit")!.dataset.ratio).toBe("0.540");
+  });
+});
+
+describe("Check panel notes", () => {
+  const draw = (notes?: string[]) => {
+    root = createRoot(container);
+    act(() => root.render(<CheckPanel payload={{ ...PAGE, notes } as never} selected={null} onSelect={() => {}} />));
+    return [...container.querySelectorAll(".check-note")].map((n) => n.textContent);
+  };
+  it("shows each note as one plain line, and nothing when there are none", () => {
+    const note = "Link values were not compared because the model's structure changed.";
+    expect(draw([note])).toEqual([note]);
+    act(() => root.unmount());
+    expect(draw([])).toEqual([]);
   });
 });

@@ -1,9 +1,13 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { PagePayload } from "../shared/api.gen";
 import { PowerPanel } from "./PowerPanel";
+import { UpgradeCopy } from "./RefusalNotice";
 vi.mock("./proRegistry", () => ({ pro: null })); // the free build: no pro/ folder
 import { visiblePanels } from "./panelRegistry";
 
@@ -27,6 +31,7 @@ const typeInto = (label: string, value: string) => act(() => {
   input.dispatchEvent(new Event("input", { bubbles: true }));
 });
 const save = () => click(Array.from(container.querySelectorAll("button")).find((b) => b.textContent === "Save efficiency")!);
+const OLD_LOCK = readFileSync(join(__dirname, "../../../tests/fixtures/legacy_move_refusal.txt"), "utf8").trim().replace("SHA", "c".repeat(64));
 
 describe("PowerPanel", () => {
   it("shows each stage's volts, current, efficiency and the watts it loses", () => {
@@ -57,6 +62,18 @@ describe("PowerPanel", () => {
     typeInto("efficiency for Rail A", "85");
     await save();
     expect(onDeclare).toHaveBeenCalledWith("topology/rails/rail.a/efficiency", "0.85", "typed in the Power panel");
+  });
+
+  it("the old-lock refusal of a saved efficiency offers Upgrade a copy, not the terminal command", async () => {
+    const onDeclare = vi.fn().mockResolvedValue(OLD_LOCK);
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    act(() => root.render(<UpgradeCopy.Provider value={{ contract: "/r/lockwire.yaml", revision: "c".repeat(64), openCopy: () => {} }}><PowerPanel page={pageOf(stage({}))} onDeclare={onDeclare} /></UpgradeCopy.Provider>));
+    typeInto("efficiency for Rail A", "85");
+    await save();
+    expect(Array.from(container.querySelectorAll("button")).map((b) => b.textContent)).toContain("Upgrade a copy");
+    expect(container.textContent).not.toContain("lockwire upgrade");
   });
 
   it("offers no efficiency entry on a stage the roll-up applies no loss to", () => {

@@ -51,7 +51,7 @@ _STAGE_ONE_CEILINGS = (
     (
         "deflection",
         "no deflection is computed: it needs Young's modulus and a section, which the "
-        "contract schema declares nowhere",
+        "lockfile schema declares nowhere",
     ),
     (
         "shear_dominated_members",
@@ -252,7 +252,9 @@ def _own_inertia(link: Any, rotation: Any) -> np.ndarray:
     return np.array(rotation) @ own @ np.array(rotation).T
 
 
-def _parts(contract: Contract, report: CGReport, poses: dict[str, Any]) -> list | None:
+def _parts(
+    contract: Contract, report: CGReport, poses: dict[str, Any], devices_at_pose: bool = False
+) -> list | None:
     """(mass, COM in root, inertia in root) per contributor, or None when one has no position."""
     from lockwire.scene_urdf import _apply_pose  # noqa: PLC0415
 
@@ -269,6 +271,14 @@ def _parts(contract: Contract, report: CGReport, poses: dict[str, Any]) -> list 
             pose = poses.get(link.frame or link.name)
             if pose is not None:
                 position, rotation = _apply_pose(pose, link.com), pose[0]
+        elif devices_at_pose and position is None and item.quantity.startswith("devices/"):
+            # budget-less panel only: a device is a point mass at its mount at this pose, as the lock check places it
+            device = next((d for d in contract.devices if d.id == item.quantity.split("/")[1]), None)
+            phys = device.physical if device else None
+            pose = poses.get(phys.mount_frame) if phys else None
+            if pose is not None:
+                xyz = tuple(v.base() for v in phys.mount_xyz) if phys.mount_xyz else (0.0, 0.0, 0.0)
+                position = _apply_pose(pose, xyz)
         if position is None:
             return None
         parts.append((item.mass_kg, position, _own_inertia(link, rotation)))
@@ -324,12 +334,14 @@ def _zero_poses(contract: Contract) -> dict[str, Any]:
 
 def _budgetless_cg(contract: Contract) -> CGReport | None:
     """The CG of a robot that declares no mass_total budget: link masses if the model has them,
-    else device masses. The panel shows the robot's mass whether or not a budget checks it."""
-    from lockwire.checks import compute_system_cg  # noqa: PLC0415
-    from lockwire.schema import Budget  # noqa: PLC0415
+    else device masses; with both, and a device mounted on a link (the lock check's rule), links and
+    devices together. The panel shows the robot's mass whether or not a budget checks it."""
+    from lockwire.checks import _mounted_masses, compute_system_cg  # noqa: PLC0415
+    from lockwire.schema import Budget, Quantity  # noqa: PLC0415
 
     links = [k.mass.base() for k in contract.model.links if k.mass] if contract.model else []
     devices = [d.physical.mass.base() for d in contract.devices if d.physical and d.physical.mass]
+    mounted = _mounted_masses(contract)[0] if contract.model else {}
     total = sum(links) or sum(devices)
     if total <= 0:
         return None
@@ -337,10 +349,17 @@ def _budgetless_cg(contract: Contract) -> CGReport | None:
         id="mass",
         kind="mass_total",
         limit={"value": total, "unit": "kg"},  # type: ignore[arg-type]
-        sources="links" if links else "devices",
+        sources=("links+devices" if mounted else "links") if links else "devices",
         owner="the mass panel",
     )
-    reports = compute_system_cg(contract.model_copy(update={"budgets": [budget]}))
+    # a mounted device without an offset sits at its frame's origin, as in the lock check's rule
+    placed = [
+        d.model_copy(update={"physical": d.physical.model_copy(update={"mount_xyz": (Quantity(value=0, unit="m"),) * 3})})
+        if budget.sources == "links+devices" and d.physical and d.physical.mount_xyz is None and d.physical.mount_frame in mounted
+        else d
+        for d in contract.devices
+    ]
+    reports = compute_system_cg(contract.model_copy(update={"budgets": [budget], "devices": placed}))
     return reports[0] if reports else None
 
 
@@ -387,7 +406,7 @@ def force_document(contract: Contract, cg_reports: list[CGReport]) -> dict[str, 
     if report is not None and not report.complete:
         # Joints move, so the engine will not name one centre. Show the one with every joint at
         # zero, the pose the 3D view draws, and say so on the figure.
-        zero = _parts(contract, report, _zero_poses(contract))
+        zero = _parts(contract, report, _zero_poses(contract), not cg_reports and report.sources == "links+devices")
         if zero:
             total, com, _ = merge_inertia(zero)
             centre = number(

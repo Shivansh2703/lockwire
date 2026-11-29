@@ -37,7 +37,7 @@ Every input of the Action (the same list as its `action.yml`):
 | `model` | | A URDF, xacro or SDF to check directly when the repo has no lockfile; overrides `contract`. |
 | `adopt` | `false` | `true` annotates and summarises but never fails the job (see Adopt mode). A comma list of finding ids or prefixes (`datasheet/,model/links/`) annotates only those. |
 | `strict` | `false` | Treat warnings as failures (GO with notes exits 1). |
-| `version` | (the Action's own code) | Pin a release from PyPI, e.g. `0.5.3`. |
+| `version` | (the Action's own code) | Pin a release from PyPI, e.g. `0.5.4`. |
 | `python-version` | `3.12` | Python to run Lockwire with. |
 | `mass` | | With `model`, the datasheet mass to compare, e.g. `1.8 kg`. |
 | `source` | | Where `mass` comes from, a URL or title. |
@@ -108,14 +108,15 @@ In `.pre-commit-config.yaml`:
 ```yaml
 repos:
   - repo: https://github.com/Shivansh2703/lockwire
-    rev: v0.5.3
+    rev: v0.5.4
     hooks:
       - id: lockwire-check
 ```
 
 The hook runs `lockwire check` on `lockwire.yaml` whenever a commit touches a model file
 (`.urdf`, `.xacro`, `.sdf`) or the lockfile. Set `rev:` to the release you installed: each
-release adds its tag.
+release adds its tag. The hook runs on commit only after you run `pre-commit install` once in
+each clone.
 
 `lockwire agent-setup` writes both for you: the workflow, on `@v0`, and the pre-commit entry,
 pinned to the Lockwire that ran it; `lockwire agent-setup --ci` writes only the workflow. If your
@@ -124,7 +125,7 @@ and says so:
 
 ```console
 kept .pre-commit-config.yaml, but its Lockwire pin rev: v0.5.1 is older than
-this Lockwire and may not read its lockfiles; change that line to rev: v0.5.3
+this Lockwire and may not read its lockfiles; change that line to rev: v0.5.4
 ```
 
 See also: [using Lockwire](users.md), [every check](checks.md).

@@ -55,8 +55,8 @@ lockwire start robot.urdf
 ```
 
 This writes `lockwire.yaml` and then runs the check (`--no-check` skips it). An existing
-lockfile is kept; `--force` starts over from the model and discards what was declared in it
-by hand. `--out` writes the lockfile somewhere else. `lockwire start --example drone` writes
+lockfile is kept; `--force` updates it from the model and keeps what was declared in it, and
+`--force --fresh` starts over from the model alone. `--out` writes the lockfile somewhere else. `lockwire start --example drone` writes
 a ready example instead (also `rover`, `arm`, `quadruped`, `humanoid`, `arm-power`, `servo-bench`, `hexapod-param`, `rover-param`).
 
 Then check the lockfile, locally and in CI:
@@ -65,16 +65,31 @@ Then check the lockfile, locally and in CI:
 lockwire check lockwire.yaml
 ```
 
-A mass, centre of mass, inertia or joint limit edited in the model after locking is a
-NO-GO naming the value.
+A mass, centre of mass or inertia edited in the model after locking is a NO-GO that names
+both values, for example "observed model file has mass 0.8 kg, expected locked mass 0.5 kg".
+A joint limit edited in the model is a NO-GO that names the joint, not the values: "observed
+joint moved: elbow (limits changed)".
 
-Re-running `lockwire start --force` on the same model is destructive:
-re-declare every fact in the lockfile by hand, because no command carries those facts forward.
-Any field you hand-edited (including `robot.name`) is silently overwritten back to the URDF-derived value.
+Re-running `lockwire start --force` after the model changed takes the change into the lock and
+keeps what you declared: battery, rails, devices, wires, budgets, accepted findings, the facts
+on single links and joints, and the robot's name. It says in one line each what it could not
+keep. One Undo puts the old lock back. `lockwire start --force --fresh` writes a fresh lock
+from the model and keeps nothing.
 
 A lockfile whose `schema_version` this lockwire does not recognise is refused before any check
-runs: `check` prints `REFUSED: lockfile declares schema_version '0.99'; this lockwire supports 0.2, 0.3, 0.4, 0.5, 0.6, 0.7; the file comes from a newer Lockwire: upgrade with pip install -U lockwire`
-and exits 2. A lockfile at an older supported version is accepted as-is, with no automatic upgrade.
+runs: `check` prints `REFUSED: lockfile declares schema_version '0.99'; this lockwire supports 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8; the file comes from a newer Lockwire: upgrade with pip install -U lockwire`
+and exits 2. A lockfile at an older supported version is read as it is: reading or checking never changes it.
+Any write by this version (an edit, `declare`, `add`, `start --force`) saves it as format 0.8. The one exception is a 0.2 to 0.4 lock whose model has a joint with an empty `<axis/>` (newer Lockwire reads it as 1 0 0, not 0 0 1): that write is refused, with the `lockwire upgrade` command to run first.
+
+A 0.8 lock ends with the line `lockfile_end: complete`. A 0.8 file without that line as its
+last line is refused as cut short (exit 2, no verdict): "lockwire.yaml looks cut short: its last
+line, lockfile_end: complete, is missing. Restore it from git. If you removed that line yourself,
+put it back as the last line." Older locks have no such line, so a cut one cannot be told apart.
+
+A 0.8 lock can also record a part's own name on its model, an optional `name:` under `device_models`
+("Raspberry Pi 5"). It is written when a part is picked from the catalog and is only shown: no check reads
+it, and no verdict changes. A lock that says an older version and carries `name:` is refused with a pointer to
+`lockwire upgrade`.
 
 ## Xacro templates
 
@@ -140,7 +155,9 @@ Without `--lock` it uses the `lockwire.yaml` beside the sim file, else the one i
 folder. When the sim file agrees it prints one line, such as
 `lockwire: robot.xml agrees with lockwire.yaml (18 values compared, 2 not scored; --verbose lists them)`,
 and exits 0. When it
-disagrees it names each mismatch and exits 1. `--verbose` prints every detail even when it agrees,
+disagrees it names each mismatch and exits 1. A joint the lock limits that the sim file leaves free
+(no range, or limits turned off; a revolute or prismatic joint, not a fixed or continuous one) reads GO with notes, one line per joint, and still exits 0. A scene file
+that `<include>`s the robot is read too, for files inside the scene's own folder. `--verbose` prints every detail even when it agrees,
 including values the lock holds but the sim format has no field for (a battery, MJCF joint
 velocity limits), listed under "Sim cannot express". Exit codes are the same as `check`.
 It never runs a simulation, and agreement does not mean the sim behaves like the real robot.
@@ -178,6 +195,6 @@ must exist in your lockfile; an unknown joint is "NOT SCORED" (exit 3).
 `record-servos`, `declare`, `undo`, `redo`, `hook-check`, `serve`, `report`, and `import`
 (refused, with the reason). These are for developers: `bench` (its default test corpus ships
 only in the source repo; pass your own with `--corpus`), and for the app `api-schema`,
-`api-types` and `api-args-schema`. `lockwire help --all` lists every command. Run `lockwire <command> --help` for any of them.
+`api-types` and `api-args-schema`. `lockwire help --all` lists every command except `api-schema`, `api-types` and `api-args-schema`. Run `lockwire <command> --help` for any of them.
 
 See also: [every check](checks.md), [CI](ci.md), [AI agents](agents.md).

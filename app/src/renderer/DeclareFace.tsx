@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { fmtQty } from "./kit/format";
 import { limbOf } from "./kit/limb";
@@ -8,6 +8,7 @@ import { useShellCommand } from "./Shell";
 import { witnessWords } from "../shared/witness";
 import { useShown } from "./shown";
 import { Button, CommandLine, Disclosure, Field, FindingDetail, Figure, IconButton, Jumper, Notice, Panel, PartTree, Segmented } from "./kit";
+import { RefusalNotice } from "./RefusalNotice";
 import { MeasureCompareDeclare } from "./MeasureCompareDeclare";
 import { lastCheckedBy, rememberCheckedBy } from "./recents";
 import type { AddPartSubmission } from "./AddPartForm";
@@ -51,7 +52,21 @@ export interface ReviewSubmission {
   note?: string;
 }
 
+/** What a person typed or picked on the face, kept per robot by the parent while the app is open. */
+export interface DeclareDraft {
+  shownPath: string;
+  seeded: string;
+  value: string;
+  source: string;
+  witness: string;
+  reviewState: "" | "approved" | "questioned";
+  reviewNote: string;
+}
+
 export interface DeclareFaceProps {
+  /** The kept draft for this robot, shown as it was typed; the face reports the one to keep when it unmounts. */
+  draft?: DeclareDraft;
+  onKeepDraft?: (draft: DeclareDraft | null) => void;
   /** Which declarable value the right-hand panel is about; the left list (DeclareValues) owns the pick. */
   selectedPath: string;
   /** The path argument the printed CLI line and the submit both target. */
@@ -139,6 +154,8 @@ export function DeclareValues({ payload, selectedPath, onSelect, onAddPart }: { 
 type Sent = "idle" | "submitting" | "written" | "refused";
 
 export function DeclareFace({
+  draft,
+  onKeepDraft,
   selectedPath,
   contractPath,
   payload,
@@ -149,22 +166,31 @@ export function DeclareFace({
   onShowPart,
 }: DeclareFaceProps) {
   const selectedRow = payload.rows.find((row) => row.path === selectedPath) ?? null;
-  const [value, setValue] = useState(() => valueToString(selectedRow?.value ?? null));
+  const [value, setValue] = useState(() => (draft?.shownPath === selectedPath ? draft.value : valueToString(selectedRow?.value ?? null)));
   const [valueFocused, setValueFocused] = useState(false);
-  const [source, setSource] = useState("");
+  const [source, setSource] = useState(() => (draft?.shownPath === selectedPath ? draft.source : ""));
   const [prefill] = useState(() => lastCheckedBy() || payload.witness.prefill);
-  const [witness, setWitness] = useState(prefill); // one "Checked by" for Declare and Review
+  const [witness, setWitness] = useState(() => (draft?.shownPath === selectedPath ? draft.witness : prefill)); // one "Checked by" for Declare and Review
   const [status, setStatus] = useState<Sent>("idle");
   const [refusal, setRefusal] = useState<string | null>(null);
-  const [reviewState, setReviewState] = useState<"" | "approved" | "questioned">("");
-  const [reviewNote, setReviewNote] = useState("");
+  const [reviewState, setReviewState] = useState<"" | "approved" | "questioned">(() => (draft?.shownPath === selectedPath ? draft.reviewState : ""));
+  const [reviewNote, setReviewNote] = useState(() => (draft?.shownPath === selectedPath ? draft.reviewNote : ""));
   const [reviewStatus, setReviewStatus] = useState<Sent>("idle");
   const [reviewRefusal, setReviewRefusal] = useState<string | null>(null);
 
   // Picking another value starts its draft from that value; source and witness carry over.
   const [shownPath, setShownPath] = useState(selectedPath);
+  // The value the draft was seeded from. When the file changes outside the app, a draft nobody typed in follows
+  // the new number (else Declare would write the old one back); one the person typed in is left alone.
+  const rowValue = valueToString(selectedRow?.value ?? null);
+  const [seeded, setSeeded] = useState(() => (draft?.shownPath === selectedPath ? draft.seeded : rowValue));
+  if (shownPath === selectedPath && seeded !== rowValue) {
+    setSeeded(rowValue);
+    if (value === seeded) setValue(rowValue);
+  }
   if (shownPath !== selectedPath) {
     setShownPath(selectedPath);
+    setSeeded(rowValue);
     setValue(valueToString(selectedRow?.value ?? null));
     setStatus("idle");
     setReviewState("");
@@ -172,6 +198,18 @@ export function DeclareFace({
     setReviewStatus("idle");
     setReviewRefusal(null);
   }
+
+  // Leaving the face (another tab, another robot) keeps what differs from a fresh form.
+  const latest = useRef<DeclareDraft | null>(null);
+  const savedAs = useRef<{ value: string; source: string; witness: string } | null>(null); // the fields as last saved: a form that matches them holds no draft
+  const sent = reviewStatus === "written"; // a sent review is not a pending one
+  const rState = sent ? "" : reviewState;
+  const rNote = sent ? "" : reviewNote;
+  const base = savedAs.current ?? { value: seeded, source: "", witness: prefill };
+  latest.current = value === base.value && source === base.source && witness === base.witness && !rState && !rNote
+    ? null
+    : { shownPath, seeded, value, source, witness, reviewState: rState, reviewNote: rNote };
+  useEffect(() => () => onKeepDraft?.(latest.current), []); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Escape cancels the in-progress draft: back to the selected row's own value and a
   // blank source/witness, never a submit -- `submit()` is only ever reached from the Declare
@@ -220,6 +258,7 @@ export function DeclareFace({
       if (result.written) {
         rememberCheckedBy(witness);
         setStatus("written");
+        savedAs.current = { value, source, witness };
       } else {
         setStatus("refused");
         setRefusal(result.refusal ?? null);
@@ -289,7 +328,7 @@ export function DeclareFace({
           />
         </div>
         {status === "written" && <Notice kind="info">Written</Notice>}
-        {status === "refused" && <Notice kind="error">{refusal ?? "Refused"}</Notice>}
+        {status === "refused" && <RefusalNotice>{refusal ?? "Refused"}</RefusalNotice>}
         <Disclosure summary="Review" open={reviewOpen || undefined}>
           <div className="declare-review" aria-label="Review declared value">
             {reviewable ? (
@@ -315,7 +354,7 @@ export function DeclareFace({
               Record review
             </Button>
             {reviewStatus === "written" && <Notice kind="info">Review recorded</Notice>}
-            {reviewStatus === "refused" && <Notice kind="error">{reviewRefusal ?? "Review refused"}</Notice>}
+            {reviewStatus === "refused" && <RefusalNotice>{reviewRefusal ?? "Review refused"}</RefusalNotice>}
           </div>
         </Disclosure>
         {inShell

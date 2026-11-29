@@ -6,6 +6,8 @@ covers the `lockwire mcp` CLI command including the missing-extra path."""
 
 import asyncio
 import json
+import re
+import os
 import sys
 from pathlib import Path
 
@@ -24,12 +26,23 @@ CLEAN_CONTRACT = FIXTURES / "contract_clean.yaml"
 CLEAN_BAG = FIXTURES / "bags" / "clean"
 
 
-def _call(name: str, arguments: dict):
+def _call_raw(name: str, arguments: dict):
     async def run():
         async with await build_server_client() as client:
             return await client.call_tool(name, arguments)
 
     return asyncio.run(run())
+
+
+def _call(name: str, arguments: dict):
+    """A tool call as an agent makes it: an apply with no expected_revision first asks for
+    the dry run's revision and passes it (a refused dry run is the result)."""
+    if arguments.get("apply") is True and "expected_revision" not in arguments:
+        dry = _call_raw(name, {**arguments, "apply": False})
+        if dry.is_error:
+            return dry
+        arguments = {**arguments, "expected_revision": dry.structured_content["revision"]}
+    return _call_raw(name, arguments)
 
 
 async def build_server_client():
@@ -83,7 +96,7 @@ def test_upgrade_contract_calls_library_and_refuses_stale_or_occupied_target(tmp
     assert result.structured_content["legacy_revision"] == arguments["expected_revision"]
     assert result.structured_content["notices"] == ""
     assert source.read_bytes() == original
-    assert load_contract(output).schema_version == "0.7"
+    assert load_contract(output).schema_version == "0.8"
 
     occupied = _call("upgrade_contract", arguments)
     assert occupied.is_error
@@ -365,6 +378,7 @@ def test_every_mcp_tool_refuses_an_unsupported_schema_version(tmp_path):
         "preflight": {"recording": str(CLEAN_BAG)},
         "review_value": {"path": "model", "state": "approved", "witness": "tester"},
         "prepare_actuator_review_draft": {"case_id": "elbow.nominal"},
+        "bag_inspect": {"bag": str(CLEAN_BAG)},
         "swap": {"joint": "j"},
     }
     called = 0
@@ -429,6 +443,7 @@ def test_every_mcp_tool_preserves_malformed_contract_operand(tmp_path):
         "preflight": {"recording": str(CLEAN_BAG)},
         "review_value": {"path": "model", "state": "approved", "witness": "tester"},
         "prepare_actuator_review_draft": {"case_id": "elbow.nominal"},
+        "bag_inspect": {"bag": str(CLEAN_BAG)},
         "swap": {"joint": "j"},
     }
     called = 0
@@ -481,7 +496,7 @@ def test_m21_review_value_with_a_stale_expected_revision_is_refused(tmp_path):
     args = {"contract": str(contract), "path": "model", "state": "approved", "witness": "tester"}
     stale = _call("review_value", {**args, "expected_revision": "0" * 64})
     assert stale.is_error
-    assert "changed since" in stale.content[0].text
+    assert "lockfile changed since it was opened" in stale.content[0].text
     assert contract.read_bytes() == before
     fresh = _call("review_value", {**args, "expected_revision": contract_revision(contract)})
     assert not fresh.is_error
@@ -520,6 +535,13 @@ def test_compare_proposal_without_witness_names_the_argument_not_the_cli_flag():
 def test_a_missing_file_is_one_plain_line_not_errno(tmp_path):
     said = _call("check_sim_config", {"path": str(tmp_path / "no.xml"), "lock": str(X500)})
     assert said.is_error and "was not found" in said.content[0].text
+
+
+def test_check_model_notes_that_ur_link_names_fit_several_rows(tmp_path):
+    from test_cli import _ur_family_urdf
+
+    sc = _call("check_model", {"path": str(_ur_family_urdf(tmp_path))}).structured_content
+    assert any("fit several catalog robots (ur3e" in n for n in sc["notes"])
 
 
 def test_check_model_takes_a_catalog_robot_id():
@@ -655,6 +677,19 @@ def test_rename_renames_a_link_and_the_joint_that_holds_it_in_one_write(tmp_path
     assert "name: arm" not in text and "child: arm" not in text
 
 
+def test_rename_of_a_link_that_already_holds_a_bad_shape_is_allowed(tmp_path):
+    path = _design_robot(tmp_path)
+    shape = {"kind": "box", "size": [1, 1, 1]}
+    assert not _call("add_shape", _design_args(path, link="arm", shape=shape, apply=True)).is_error
+    text = path.read_text()
+    bad = re.sub(r"(size:\n\s+- )1(?:\.0)?\b", r"\g<1>-1", text)
+    assert bad != text
+    path.write_text(bad)
+    result = _rename(path, apply=True)
+    assert not result.is_error, result.content
+    assert "name: forearm" in path.read_text()
+
+
 def test_rename_dry_run_writes_nothing(tmp_path):
     path = _design_robot(tmp_path)
     before = path.read_bytes()
@@ -773,3 +808,226 @@ def test_the_server_sends_short_instructions_and_list_parts_reads_plainly():
     assert server.instructions and len(server.instructions) < 400 and "check_contract" in server.instructions
     tools = {t.name: t.description for t in asyncio.run(server.list_tools())}
     assert "private ones too" not in tools["list_parts"]
+
+
+@pytest.mark.parametrize(
+    "geometry",
+    [
+        [{"kind": "box", "size": [-1, 1, 1]}],
+        [{"kind": "box", "size": [0, 0, 0]}],
+        [{"kind": "sphere", "radius": -0.5}],
+        [{"kind": "cylinder", "radius": 0.1, "length": -1}],
+        [{"kind": "cylinder", "radius": 0, "length": 1}],
+    ],
+)
+def test_add_link_refuses_a_shape_that_cannot_exist(tmp_path, geometry):
+    path = _blank(tmp_path)
+    before = path.read_bytes()
+    result = _call("add_link", _design_args(path, name="a", geometry=geometry, apply=True))
+    assert result.is_error and "must be above zero" in result.content[0].text
+    assert path.read_bytes() == before
+
+
+def test_add_shape_and_set_dimension_refuse_an_impossible_size(tmp_path):
+    path = _param_robot(tmp_path)
+    shape = {"kind": "cylinder", "radius": 0.02, "length": -1}
+    bad = _call("add_shape", _design_args(path, link="arm", shape=shape, apply=True))
+    assert bad.is_error and "must be above zero" in bad.content[0].text
+    assert not _call("add_param", _design_args(path, name="free", value=0.2, apply=True)).is_error
+    named = {"kind": "cylinder", "radius": 0.02, "length": "free"}
+    assert not _call("add_shape", _design_args(path, link="arm", shape=named, apply=True)).is_error
+    before = path.read_bytes()
+    neg = _call("set_dimension", _design_args(path, name="free", value=-0.2, apply=True))
+    assert neg.is_error and "must be above zero" in neg.content[0].text
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    "witness", ["Claude Code", "Claude Opus 5", "claude-opus", "GPT-5", "Anthropic", "bot", "Sonnet"]
+)
+def test_an_assistants_name_is_refused_as_the_witness_and_a_person_is_not(tmp_path, witness):
+    path = _blank(tmp_path)
+    before = path.read_bytes()
+    bad = _call("add_link", _design_args(path, name="a", witness=witness, apply=True))
+    assert bad.is_error and "must name a real person" in bad.content[0].text
+    assert "--witness" not in bad.content[0].text and "witness must name" in bad.content[0].text
+    assert path.read_bytes() == before
+    for person in ("Claude Dupont", "Claude Monet", "Pat Lee"):
+        assert not _call("add_link", _design_args(path, name="a", witness=person)).is_error
+
+
+def test_review_value_refuses_an_approval_signed_with_a_model_name(tmp_path):
+    import shutil
+
+    contract = tmp_path / "contract.yaml"
+    shutil.copy(X500, contract)
+    before = contract.read_bytes()
+    args = {"contract": str(contract), "path": "model", "state": "approved"}
+    result = _call("review_value", {**args, "witness": "Claude Opus 5"})
+    assert result.is_error and "real person" in result.content[0].text
+    assert "--witness" not in result.content[0].text
+    assert contract.read_bytes() == before
+
+
+def test_an_agent_apply_needs_the_revision_its_dry_run_returned(tmp_path):
+    path = _blank(tmp_path)
+    before = path.read_bytes()
+    args = _design_args(path, name="a")
+    bare = _call_raw("add_link", {**args, "apply": True})
+    assert bare.is_error and "expected_revision is required" in bare.content[0].text
+    assert path.read_bytes() == before
+    revision = _call("add_link", args).structured_content["revision"]
+    stale = _call("add_link", {**args, "apply": True, "expected_revision": "0" * 64})
+    assert stale.is_error and "lockfile changed since it was opened" in stale.content[0].text
+    assert "run this tool again without apply and pass the new revision" in stale.content[0].text
+    assert path.read_bytes() == before
+    done = _call("add_link", {**args, "apply": True, "expected_revision": revision})
+    assert done.structured_content["written"] is True
+    assert done.structured_content["revision"] != revision
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows chmod sets only the read-only bit")
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root can write a read-only file")
+def test_an_agent_apply_never_replaces_a_read_only_lock(tmp_path):
+    path = _blank(tmp_path)
+    args = _design_args(path, name="a")
+    revision = _call("add_link", args).structured_content["revision"]
+    path.chmod(0o400)
+    before = path.read_bytes()
+    try:
+        result = _call_raw("add_link", {**args, "apply": True, "expected_revision": revision})
+    finally:
+        path.chmod(0o644)
+    assert result.is_error and "lockwire.yaml is read-only" in result.content[0].text
+    assert "chmod u+w lockwire.yaml" in result.content[0].text
+    assert path.read_bytes() == before
+
+
+def test_review_value_needs_the_revision_of_the_lock_it_read(tmp_path):
+    import shutil
+
+    contract = tmp_path / "contract.yaml"
+    shutil.copy(X500, contract)
+    before = contract.read_bytes()
+    args = {"contract": str(contract), "path": "model", "state": "approved", "witness": "tester"}
+    preview = _call("review_value", args).structured_content
+    assert preview["written"] is False and preview["diff"] and contract.read_bytes() == before
+    done = _call("review_value", {**args, "expected_revision": preview["revision"]})
+    assert done.structured_content["written"] is True and contract.read_bytes() != before
+
+
+def test_add_joint_refuses_a_moving_joint_with_a_zero_axis(tmp_path):
+    path = _design_robot(tmp_path)
+    before = path.read_bytes()
+    result = _joint(path, axis=[0, 0, 0], apply=True)
+    assert result.is_error and "not all zero" in result.content[0].text
+    assert path.read_bytes() == before
+    assert not _joint(path, axis=[0, 0, 1], apply=True).is_error
+
+
+@pytest.mark.parametrize(
+    "axis, words",
+    [([1, 0], "needs three numbers, like 0 0 1; got 2"), ([1, 0, 0, 0], "needs three numbers, like 0 0 1; got 4")],
+)
+def test_add_joint_says_plainly_what_is_wrong_with_an_axis_of_the_wrong_length(tmp_path, axis, words):
+    path = _design_robot(tmp_path)
+    before = path.read_bytes()
+    result = _joint(path, axis=axis, apply=True)
+    text = result.content[0].text
+    assert result.is_error and "Joint 'j'" in text and words in text and "pydantic" not in text
+    assert path.read_bytes() == before
+
+
+def test_set_dimension_on_a_param_that_is_already_bad(tmp_path):
+    path = _design_robot(tmp_path)
+    assert not _call("add_param", _design_args(path, name="free", value=0.2, apply=True)).is_error
+    named = {"kind": "cylinder", "radius": 0.02, "length": "free"}
+    assert not _call("add_shape", _design_args(path, link="arm", shape=named, apply=True)).is_error
+    path.write_text(path.read_text().replace("value: 0.2", "value: -0.2"))  # an old file holds it
+    before = path.read_bytes()
+    worse = _call("set_dimension", _design_args(path, name="free", value=-0.3, apply=True))
+    assert worse.is_error and "must be above zero" in worse.content[0].text
+    assert path.read_bytes() == before
+    fixed = _call("set_dimension", _design_args(path, name="free", value=0.4, apply=True))
+    assert fixed.structured_content["written"] is True
+
+
+def test_review_value_with_a_stale_revision_says_what_to_do(tmp_path):
+    import shutil
+
+    contract = tmp_path / "contract.yaml"
+    shutil.copy(X500, contract)
+    args = {"contract": str(contract), "path": "model", "state": "approved", "witness": "tester"}
+    result = _call("review_value", {**args, "expected_revision": "0" * 64})
+    assert result.is_error and "reload before applying this edit" in result.content[0].text
+    assert "run this tool again without expected_revision" in result.content[0].text
+
+
+def test_delete_part_text_says_a_leaf_link_takes_its_joint_with_it(tmp_path):
+    tools = {t.name: t.description for t in asyncio.run(build_server().list_tools())}
+    assert "Deleting a link also removes the joint that only attached it" in tools["delete_part"]
+    assert "a link a joint still holds" not in tools["delete_part"]
+    path = _design_robot(tmp_path)
+    assert not _joint(path, apply=True).is_error
+    gone = _call("delete_part", _design_args(path, kind="link", name="arm", apply=True))
+    assert gone.structured_content["written"] is True
+    assert "joint j" not in path.read_text()
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="chmod 000 does not stop root or Windows",
+)
+def test_a_lockfile_it_cannot_read_says_cannot_read_not_write(tmp_path):
+    from lockwire import serve
+
+    lock = tmp_path / "no.yaml"
+    lock.write_bytes(CLEAN_CONTRACT.read_bytes())
+    plan = tmp_path / "plan.yaml"
+    plan.write_text("steps: []\n")
+    lock.chmod(0)
+    try:
+        tool = _call("check_contract", {"contract": str(lock)})
+        body = serve.commands()["plan"].command.model_validate(
+            {"command": "plan", "args": {"contract": str(lock), "plan": str(plan)}}
+        )
+        served = serve.dispatch(body).refusal
+    finally:
+        lock.chmod(0o644)
+    assert tool.is_error and "cannot read" in tool.content[0].text
+    assert "cannot read no.yaml" in served and "cannot write" not in served
+
+
+def test_check_model_and_check_contract_leave_out_forces_unless_asked():
+    model = str(FIXTURES / "servo_arm.urdf")
+    lean = _call("check_model", {"path": model}).structured_content
+    assert "forces" not in lean and len(json.dumps(lean)) < 1500
+    full = _call("check_model", {"path": model, "include_forces": True}).structured_content
+    assert full["forces"]["masses"] and full["verdict"] == lean["verdict"]
+    contract = _call("check_contract", {"contract": str(X500)}).structured_content
+    assert "forces" not in contract
+    assert "forces" in _call(
+        "check_contract", {"contract": str(X500), "include_forces": True}
+    ).structured_content
+
+
+# ---- S10: the MCP twins keep `lockfile_end: complete` last and refuse a cut-short 0.8 lock.
+
+
+def test_lockfile_end_mcp_write_moves_an_old_lock_to_08_and_a_cut_08_lock_is_refused_with_no_verdict(tmp_path):
+    import re
+
+    path = _design_robot(tmp_path)
+    end = "lockfile_end: complete\n"
+    assert path.read_text().endswith(end)
+    old = re.sub(r"^schema_version:.*$", 'schema_version: "0.7"', path.read_text(), flags=re.M).removesuffix(end)
+    path.write_text(old)
+    assert not _call("add_link", _design_args(path, name="hand", apply=True)).is_error
+    moved = path.read_text()
+    assert "0.8" in moved.splitlines()[0] and moved.endswith(end)
+    path.write_text(moved.removesuffix(end))
+    before = path.read_bytes()
+    write = _call("add_link", _design_args(path, name="again", apply=True))
+    assert write.is_error and "looks cut short" in write.content[0].text and path.read_bytes() == before
+    check = _call("check_contract", {"contract": str(path)})
+    assert check.is_error and "looks cut short" in check.content[0].text

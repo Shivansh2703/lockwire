@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, unlinkSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -78,5 +78,18 @@ describe("the contract mtime watcher", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("a watched file that disappears reports one change, and one that reappears reports another", async () => {
+    let fired = 0;
+    const watcher = watchContractMtime(filePath, () => fired++, 20);
+    await sleep(60);
+    unlinkSync(filePath);
+    await sleep(100);
+    expect(fired).toBe(1); // once, not on every tick while it stays missing
+    writeFileSync(filePath, "robot: x500\n");
+    await sleep(100);
+    watcher.stop();
+    expect(fired).toBe(2);
   });
 });

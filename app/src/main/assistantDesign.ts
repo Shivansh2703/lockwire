@@ -93,10 +93,34 @@ export const TEMPLATES: Record<string, { title: string; root: string; parts: str
 
 export const notTemplateOpen = (t: string): string => `Start from the ${TEMPLATES[t]!.title} (New robot on the start screen), then describe the robot here.`;
 
-/** The carried mass, read by code from the person's own words: the model has no field to type one in. */
-export const payloadFrom = (d: string): { kg: number; quote: string } | null => {
-  const m = /(\d+(?:\.\d+)?)\s*kg\b/i.exec(d);
-  return m ? { kg: Number(m[1]), quote: m[0] } : null;
+/** The carried mass, read by code from the person's own words: the model has no field to type one in. Only a PLAIN mass is read: ASCII digits with at most
+ * one dot, after the start of the words, a word (two or more letters, or one letter other than x or e) or a colon, equals sign or opening bracket, and followed
+ * by spaces, lower-case kg and then the end, a space or one closing mark. Anything else with a number before kg is refused, never guessed; so are two different masses. */
+const SP = "[ \\t\\r\\n]";
+export const payloadFrom = (d: string): { kg: number; quote: string } | { refusal: string } | null => {
+  const unclear = (q: string) => ({ refusal: `Not proposed: the carried mass '${q}' is unclear: write the number on its own after a word, with a dot for decimals and kg in lower case, like "carries 1.5 kg".` });
+  const found: { kg: number; quote: string }[] = [];
+  for (const u of d.matchAll(/kg\b/giu)) {
+    const s = d.slice(0, u.index), after = d.slice(u.index + 2);
+    if (!/\p{N}$/u.test(s.replace(/\p{White_Space}+$/u, ""))) continue; // no number near it: not a mass
+    const s2 = s.replace(new RegExp(`${SP}+$`), ""), m = /[0-9]+(?:\.[0-9]+)?$/.exec(s2);
+    const pre = m ? s2.slice(0, m.index) : "", pre2 = pre.replace(new RegExp(`${SP}+$`), ""), word = /\p{L}+$/u.exec(pre2)?.[0] ?? "";
+    const left = !pre2 || /[:=(]$/.test(pre2) || (pre2 !== pre && !!word && (word.length > 1 || !/[xXeE]/.test(word)) && new RegExp(`(^|${SP}|[(\\["'“‘])\\p{L}+$`, "u").test(pre2));
+    const right = u[0] === "kg" && new RegExp(`^(?:$|${SP}|[.,;:!?)](?:$|${SP}))`).test(after);
+    // The lead-in (the word, or the colon, equals sign or bracket) must not itself follow a number: "2 to 3 kg", "3 times 2 kg", "1:2 kg".
+    const lead = /[:=(]$/.test(pre2) ? 1 : word.length, tb = pre2.slice(0, pre2.length - lead).replace(new RegExp(`${SP}+$`), ""), afterNum = /[0-9]$/.test(tb);
+    if (m && left && right && !afterNum) { found.push({ kg: Number(m[0]), quote: s.slice(m.index) + u[0] }); continue; }
+    // The unclear run, from the start of what is joined to the number (the digits or mark before it) to the end of what is joined after kg.
+    const toks = [...s.matchAll(/\S+/gu)];
+    let k = toks.length - 1;
+    while (k > 0 && /(\p{N}|[^\p{L}]$|^[xXeE]$)/u.test(toks[k - 1]![0])) k--;
+    let from = m && afterNum ? tb.search(/\S+$/) : toks[k]!.index!;
+    while (from > 0 && /[^\S \t\r\n]|\p{Cf}/u.test(s[from - 1]!)) from--; // a hidden character just before the run belongs to it
+    return unclear(`${s.slice(from)}${u[0]}${/^\S*/u.exec(after)![0]}`.replace(/[^\S \t\r\n]|\p{Cf}/gu, (c) => `<U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}>`)); // shown by code, so the person sees where
+  }
+  const other = found.find((f) => f.kg !== found[0]!.kg);
+  if (other) return { refusal: `Not proposed: the words give two different masses ('${found[0]!.quote}' and '${other.quote}'): say which one is the carried mass, written like 1.5 kg.` };
+  return found[0] ?? null;
 };
 
 // --- what this conversation has seen: the catalog rows it returned. Per robot, for this app run, like the assistant's thread. ---
@@ -216,6 +240,7 @@ export async function proposeRobot(input: Record<string, unknown>, ctx: LocalCon
     lines.push(`+ ${name} = ${value} m  (named size: change it any time)`);
   }
   const load = payloadFrom(ctx.text ?? "");
+  if (load && "refusal" in load) return no(load.refusal);
   if (load) {
     const { root } = TEMPLATES[t]!;
     steps.push({ command: "declare", args: { path: `model/links/${root}/payload`, value: `${load.kg} kg`, source: `your description: "${load.quote}"` } });
@@ -235,7 +260,7 @@ export async function proposeRobot(input: Record<string, unknown>, ctx: LocalCon
   if (ran.refusal) return { text: ran.refusal, error: true, cut: "Not proposed: the engine refused one of these changes (its reason is above). Change it and propose again." };
   if ("error" in comparison) return no(`Not proposed: ${PRODUCT_NAME} could not check this robot, so it is not shown. Try again.`);
   if (comparison.after !== "GO") {
-    return { text: JSON.stringify(comparison.changes.slice(0, 4)), error: true, cut: `Not proposed: ${PRODUCT_NAME}'s check of this robot says ${comparison.after} (the findings that change are above). Change a size or a part and propose again.` };
+    return { text: JSON.stringify(comparison.changes.slice(0, 4).map(({ observedShown: _o, wasShown: _w, ...kept }) => kept)), error: true, cut: `Not proposed: ${PRODUCT_NAME}'s check of this robot says ${comparison.after} (the findings that change are above). Change a size or a part and propose again.` };
   }
   return { text: PROPOSAL_RECORDED, own: true, proposals: [recordBatch(ctx.contract, ctx.revision, steps, lines.join("\n"), comparison)] };
 }

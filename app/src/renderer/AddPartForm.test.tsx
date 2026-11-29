@@ -121,6 +121,13 @@ describe("AddPartForm with no rail to sit on", () => {
     expect(container.textContent?.includes("Type the voltage.")).toBe(!valid);
   });
 
+  it("sends the picked part's catalog name, so the engine can keep it on the model", async () => {
+    const onAdd = mount();
+    type("rail voltage", "12");
+    type("rail capacity", "20");
+    await press();
+    expect(onAdd).toHaveBeenCalledWith(expect.objectContaining({ modelName: "Servo" }));
+  });
   it("keeps the made rail selectable when the part is refused after it", async () => {
     mount(vi.fn().mockResolvedValue({ written: false, refusal: "nope", railKept: true }));
     type("rail voltage", "12");
@@ -333,7 +340,7 @@ describe("AddPartForm attaches a component at a typed position", () => {
     type("position x", "10"); type("position y", "-20"); type("position z", "5");
     act(() => snapBox()!.click());
     await press();
-    expect(onAdd).toHaveBeenCalledWith({ id: "dev.ax-12a", draw: "7", rail: "rail.5v", source: "s", witness: "Maya", attach: { kind: "attach", part: "dyn.ax-12a", name: "ax_12a", dimensions: {}, material: "", parent: "arm", xyz: [0.01, -0.02, 0.005], witness: "Maya", frame: "horn" } });
+    expect(onAdd).toHaveBeenCalledWith({ id: "dev.ax-12a", draw: "7", rail: "rail.5v", source: "s", witness: "Maya", modelName: "dyn.ax-12a", attach: { kind: "attach", part: "dyn.ax-12a", name: "ax_12a", dimensions: {}, material: "", parent: "arm", xyz: [0.01, -0.02, 0.005], witness: "Maya", frame: "horn" } });
   });
 
   it("sends no frame unless Snap is ticked", async () => {

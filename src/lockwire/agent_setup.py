@@ -1,11 +1,14 @@
 """`lockwire agent-setup`: put the three agent rules, a pre-commit hook and a CI workflow in a repo."""
 
 import json
+import os
 import re
+import shutil
 import sys
 from pathlib import Path
 
 import lockwire
+from lockwire.gitref import git_path
 from lockwire.cli_line import cli_line
 
 START, END = "<!-- lockwire:start -->", "<!-- lockwire:end -->"
@@ -62,7 +65,7 @@ _RUN = (
 _LAST = (
     " run lockwire; run uvx --from lockwire lockwire;"
     ' echo "lockwire could not be run, so this robot-model edit is blocked: install or repair it'
-    ' (uv tool install lockwire, then lockwire agent-setup --claude) and retry, or remove the'
+    " (uv tool install lockwire, then lockwire agent-setup --claude) and retry, or remove the"
     ' PreToolUse entry with lockwire hook-check from .claude/settings.local.json"'
     " >&2; exit 2"
 )
@@ -73,13 +76,42 @@ GUARD = _GATE + _RUN + ' [ -x "$0" ] && run "$0" -m lockwire;' + _LAST
 GUARD_PORTABLE = _GATE + _RUN + _LAST
 
 
-def agent_setup(root: Path, *, ci_only: bool = False) -> list[str]:
-    """Write what is missing under ``root``; return one line per file. Re-running changes nothing."""
-    lines = []
+def _repo_root_for(root: Path) -> tuple[Path, str] | None:
+    """(top folder, ``root``'s path inside it) for a subfolder of a checkout or linked worktree.
 
-    def put(name: str, text: str, *, append: bool = False, head: str = "") -> None:
-        # ponytail: fixed names under root, so no `confine` (it refuses .yaml targets by design).
-        path = root / name
+    A linked worktree's own top folder is its root for pre-commit and GitHub. None keeps today's
+    behaviour: files in ``root`` itself (not a repository, git missing, or ``root`` is the top).
+    """
+    top = git_path(root, "--show-toplevel")
+    if top is None or root.resolve() == top:
+        return None
+    return top, root.resolve().relative_to(top).as_posix()
+
+
+def _can_append(old: str) -> bool:
+    """True when a hook entry written at two-space indent can go after the last line of ``old``."""
+    if not re.search(r"(?m)^repos:\s*(#.*)?$", old):
+        return False
+    after = old[re.search(r"(?m)^repos:", old).end() :]
+    if re.search(r"(?m)^[A-Za-z_][\w-]*\s*:", after):  # a later top-level key
+        return False
+    return all(m == "  " for m in re.findall(r"(?m)^(\s*)- repo:", old))
+
+
+def agent_setup(root: Path, *, ci_only: bool = False) -> list[str]:
+    """Write what is missing under ``root``; return one line per file. Re-running changes nothing.
+
+    In a subfolder of a git repository the pre-commit config and the workflow go to the repository
+    root (pre-commit and GitHub read only there) and name the subfolder's lockfile.
+    """
+    lines = []
+    sub = _repo_root_for(root)
+
+    def put(
+        name: str, text: str, *, append: bool = False, head: str = "", base: Path = root
+    ) -> None:
+        # ponytail: fixed names under base, so no `confine` (it refuses .yaml targets by design).
+        path = base / name
         old = path.read_text(encoding="utf-8") if path.exists() else None
         if old is not None and (not append or text.split("\n")[0] in old):
             lines.append(f"kept {name}")
@@ -92,6 +124,39 @@ def agent_setup(root: Path, *, ci_only: bool = False) -> list[str]:
 
     for name in () if ci_only else ("CLAUDE.md", "AGENTS.md"):
         put(name, rules(), append=True)
+    if sub:
+        top, rel = sub
+        contract = f"{rel}/lockwire.yaml"
+        if not ci_only:
+            _sub_pre_commit(top, rel, contract, lines)
+        slug = re.sub(r"[^a-z0-9]+", "-", rel.lower()).strip("-")
+        name = f".github/workflows/lockwire-{slug}.yml"
+        lines.append(
+            f"{top / name}: this folder is inside a git repository; GitHub runs workflows only "
+            "from the repository root"
+        )
+        text = WORKFLOW.replace("name: lockwire\n", f"name: lockwire {rel}\n").replace(
+            "lockwire.yaml", _q(contract)
+        )
+        mine = f"contract: {_q(contract)}"
+        found = (top / name).is_file() and re.search(
+            r"(?m)^\s*contract:.*$", (top / name).read_text(encoding="utf-8")
+        )
+        if found and found[0].strip() != mine:  # another robot's file, or its line is gone
+            lines.append(
+                f"{name} already checks another robot ({found[0].strip()[10:].strip()}); "
+                f"{contract} is not checked by CI: save these lines as another workflow file"
+            )
+            lines.extend(text.rstrip("\n").split("\n"))
+        elif (top / name).is_file() and not found:
+            lines.append(
+                f"{name} already checks another robot (no contract line); {contract} is not "
+                "checked by CI: save these lines as another workflow file"
+            )
+            lines.extend(text.rstrip("\n").split("\n"))
+        else:
+            put(name, text, base=top)
+        return lines
     # ponytail: appends after the last line, so a config whose `repos:` is not last needs a hand merge.
     if not ci_only:
         # the hook pins the lockwire that wrote it: an older one refuses the lockfiles this one writes
@@ -106,6 +171,41 @@ def agent_setup(root: Path, *, ci_only: bool = False) -> list[str]:
                 )
     put(".github/workflows/lockwire.yml", WORKFLOW)
     return lines
+
+
+def _q(s: str) -> str:
+    """``s`` as a YAML scalar: bare when it is plain path characters, else double-quoted."""
+    return s if re.fullmatch(r"[\w./-]+", s) else json.dumps(s)
+
+
+def _sub_pre_commit(top: Path, rel: str, contract: str, lines: list[str]) -> None:
+    """One hook entry per robot in the repository root's config, found again by its ``args`` line."""
+    path = top / ".pre-commit-config.yaml"
+    lines.append(
+        f"{path}: this folder is inside a git repository; pre-commit reads its config only at "
+        "the repository root"
+    )
+    args = f"args: [{_q(contract)}]"
+    files = f"files: (?i)^{re.escape(rel)}/(.*\\.(urdf|xacro|sdf)|(.*/)?lockwire\\.ya?ml)$"
+    if not rel.replace("/", "").replace("-", "").replace("_", "").isalnum():  # not plain: quote
+        files = "files: " + json.dumps(files[7:])
+    entry = PRE_COMMIT.split("        files:")[0].format(version=lockwire.__version__)
+    entry += f"        {files}\n        {args}\n"
+    old = path.read_text(encoding="utf-8") if path.exists() else None
+    if old is not None and args in old:
+        lines.append("kept .pre-commit-config.yaml")
+    elif old is not None and not _can_append(old):
+        lines.append(
+            f"{path.name} already has content this tool cannot add to; {contract} is not checked "
+            "by the commit hook: add these lines by hand under repos:"
+        )
+        lines.extend(entry.rstrip("\n").split("\n"))
+    else:
+        path.write_text(
+            "repos:\n" + entry if old is None else old.rstrip("\n") + "\n" + entry,
+            encoding="utf-8",
+        )
+        lines.append("wrote .pre-commit-config.yaml")
 
 
 def stale_pin(config: str) -> str | None:
@@ -164,6 +264,64 @@ def _move_out_of_shared(root: Path) -> str | None:
     )
 
 
+def _on_windows() -> bool:
+    return os.name == "nt"
+
+
+def local_settings_root(root: Path) -> tuple[Path, str]:
+    """Where Claude Code reads ``.claude/settings.local.json`` for ``root``, and one line saying why.
+
+    In a linked git worktree that is the main checkout (git's common dir is ``<main>/.git``); in a
+    subfolder of a normal checkout it is the repository root; anywhere else, or if git is missing
+    or the layout is unclear, it is ``root`` itself.
+    """
+    top, common = git_path(root, "--show-toplevel"), git_path(root, "--git-common-dir")
+    if top is None or common is None:  # not a repo (or git missing): today's behaviour
+        return root, "" if shutil.which(
+            "git"
+        ) else "git is not available, so this folder is used as is"
+    if common == top / ".git":
+        if root.resolve() == top:
+            return root, ""
+        if _on_windows():
+            return (
+                root,
+                "this folder is inside a git repository, but on Windows Claude Code reads local settings here",
+            )
+        if top == Path.home().resolve():
+            return (
+                root,
+                "the repository root is your home folder, so Claude Code reads local settings here",
+            )
+        return (
+            top,
+            "this folder is inside a git repository; Claude Code reads local settings from the repository root",
+        )
+    main = common.parent
+    gitdir = git_path(root, "--git-dir")  # a registered linked worktree: <common>/worktrees/<name>
+    if (
+        gitdir is None
+        or gitdir.parent != common / "worktrees"
+        or common.name != ".git"
+        or not (main / ".git").is_dir()
+        or git_path(main, "--show-toplevel") != main
+    ):
+        return root, "git layout unclear (no main checkout found), so this folder is used as is"
+    # Claude Code also keeps the file beside settings.json when the repo root is not owned by the
+    # user; that ownership check is out of scope here (worktree and subfolder cases alike).
+    if _on_windows():
+        return root, "this is a git worktree, but on Windows Claude Code reads local settings here"
+    if main == Path.home().resolve():
+        return (
+            root,
+            "this is a git worktree of your home folder, so Claude Code reads local settings here",
+        )
+    return (
+        main,
+        "this folder is a git worktree; Claude Code reads local settings from the main checkout",
+    )
+
+
 def claude_hook(root: Path) -> list[str]:
     """Merge the PreToolUse edit hook into ``root/.claude/settings.local.json``; re-running adds nothing.
 
@@ -181,7 +339,10 @@ def claude_hook(root: Path) -> list[str]:
     )
     moved = _move_out_of_shared(root)
     lines = [moved] if moved else []
-    path = root / ".claude" / "settings.local.json"
+    target, why = local_settings_root(root)
+    path = target / ".claude" / "settings.local.json"
+    if why:
+        lines.append(f"{path}: {why}" if target != root else why)
     settings = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
     groups = settings.setdefault("hooks", {}).setdefault("PreToolUse", [])
     ours = [h for g in groups for h in g.get("hooks", []) if _is_ours(h)]

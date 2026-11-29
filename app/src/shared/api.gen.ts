@@ -125,6 +125,31 @@ export interface CardPin {
   os_device?: string | null;
 }
 
+export interface CheckFinding {
+  severity: "violation" | "warning" | "not_scored";
+  quantity: string;
+  observed: string;
+  expected: string;
+  observed_quantity?: Quantity | null;
+  expected_quantity?: Quantity | null;
+  delta?: string | null;
+  dependent?: string | null;
+  owner?: string | null;
+  source?: string | null;
+  witness?: string | null;
+  locked_at?: string | null;
+  action: string;
+  next_command?: string | null;
+  next_tool?: string | null;
+  cluster_root?: string | null;
+  cluster_members?: (string)[];
+  stage?: number | null;
+  alternatives?: (Alternative)[];
+  advice_unsourced?: boolean;
+  unsolved_poses?: (UnsolvedPose)[];
+  observed_shown?: string | null;
+}
+
 export interface CheckPayload {
   format_version: string;
   schema_version: string;
@@ -134,16 +159,19 @@ export interface CheckPayload {
   exit_code: number;
   counts: Counts;
   scored: number | null;
-  findings: (Finding)[];
+  findings: (CheckFinding)[];
   accepted?: (Finding)[] | null;
+  accepted_unmatched?: (UnmatchedAccepted)[] | null;
   not_compared?: (NotCompared)[];
   artifact_type: "lockwire-check-report";
   scene?: ScenePayload | SceneUnchanged | null;
+  scene_note?: string | null;
   headline: string;
   graph?: Graph | null;
   forces: ForceDocument;
   revision?: string | null;
   missing_inputs?: MissingInputs | null;
+  notes?: (string)[];
 }
 
 export interface CollisionPairRow {
@@ -570,8 +598,12 @@ export interface PagePayload {
   adds_up: (AddsUpRow)[];
   cards: (Card)[];
   accepted?: (AcceptedRow)[];
+  accepted_scored?: number | null;
+  notes?: (string)[];
+  included_files?: (string)[];
   model_changed?: boolean;
   joints: (RobotJoint)[];
+  closing_joints?: (RobotJoint)[];
   links: (RobotLink)[];
   collision_pairs?: (CollisionPairRow)[];
   params?: (RobotParam)[];
@@ -621,6 +653,7 @@ export interface PlanPayload {
   scored: number | null;
   findings: (Finding)[];
   accepted?: (Finding)[] | null;
+  accepted_unmatched?: (UnmatchedAccepted)[] | null;
   not_compared?: (NotCompared)[];
   artifact_type: "lockwire-plan-report";
   outcomes?: (AssertionOutcome)[] | null;
@@ -719,6 +752,7 @@ export interface RecordComparison {
   scored: number | null;
   findings: (Finding)[];
   accepted?: (Finding)[] | null;
+  accepted_unmatched?: (UnmatchedAccepted)[] | null;
   not_compared?: (NotCompared)[];
   artifact_type: "lockwire-record-comparison";
   facts: (WhatIfFact)[];
@@ -799,6 +833,7 @@ export interface RobotJoint {
 export interface RobotLink {
   name: string;
   position: (number)[];
+  rotation?: (number)[] | null;
   solids?: (LinkSolid)[];
   com?: (number)[] | null;
   mass_note?: string | null;
@@ -985,6 +1020,7 @@ export interface SwapPreviewPayload {
   joint: string;
   current: string | null;
   load_nm: number;
+  load_basis: string | null;
   chosen: string | null;
   delta_g: number;
   candidates: (SwapCandidate)[];
@@ -1002,6 +1038,12 @@ export interface Target {
 export interface TipReadout {
   xyz: (number)[];
   per_unit: (number)[];
+}
+
+export interface UnmatchedAccepted {
+  id: string;
+  observed: string;
+  kind: "fires_again" | "not_in_this_run";
 }
 
 export interface UnsolvedPose {

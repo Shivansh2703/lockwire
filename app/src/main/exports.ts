@@ -2,7 +2,7 @@
 // (the sidecar's own binary, never a PATH search); the target comes from a native save dialog.
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import { promisify } from "node:util";
@@ -22,8 +22,8 @@ export const EXPORTS: ExportKind[] = [
   { label: "STL…", fmt: "stl", suffix: "-stl", mesh: true },
   { label: "OBJ…", fmt: "obj", suffix: "-obj", mesh: true },
   { label: "COLLADA…", fmt: "dae", suffix: "-dae", mesh: true },
-  { label: "Parts list (CSV)…", fmt: "bom", suffix: ".parts.csv" },
-  { label: "Power budget (CSV)…", fmt: "budget", suffix: ".budget.csv" },
+  { label: "Parts List (CSV)…", fmt: "bom", suffix: ".parts.csv" },
+  { label: "Power Budget (CSV)…", fmt: "budget", suffix: ".budget.csv" },
   { label: "Report (HTML)…", fmt: "report", suffix: ".report.html" },
   { label: "Report (PDF)…", fmt: "pdf", suffix: ".pdf" },
 ];
@@ -132,12 +132,17 @@ async function modelWitness(contract: string): Promise<string | null> {
 }
 
 const REPOINTED = "The model path was updated so the copy still finds its model.";
-const NEWER_FORMAT = " The copy is saved in the newer 0.7 format, which Lockwire 0.2.8 and older cannot open.";
+const NEWER_FORMAT = " The copy is saved in the newer 0.8 format, which Lockwire 0.5.3 and older cannot open.";
+
+/** `a` exists and is the very file `b` is (device and inode): a symlink, a hard link or another spelling on a case-insensitive disk. */
+function sameFile(a: string, b: string): boolean {
+  try { const [x, y] = [statSync(a), statSync(b)]; return x.dev === y.dev && x.ino === y.ino; } catch { return false; }
+}
 
 /** Copy of the open lockfile, for any robot. Into another folder, a relative model path is re-pointed (via `lockwire declare`) at the original model. */
 export async function saveCopy(contract: string): Promise<void> {
   const out = await pickSaveTarget("Save a copy", join(dirname(contract), `${stem(contract)} copy${extname(contract)}`), "Lockfile", "yaml");
-  if (out === null || resolve(out) === resolve(contract)) return;
+  if (out === null || resolve(out) === resolve(contract) || sameFile(out, contract)) return; // a link or another spelling of the open lock is the lock
   let copied = false;
   let repointed: string | null = null;
   try {
@@ -150,7 +155,7 @@ export async function saveCopy(contract: string): Promise<void> {
       const witness = await modelWitness(contract);
       const reply = await runSidecarCommand({ command: "declare", args: { contract: out, path: "model/source", value: path, source: "Save a Copy", ...(witness === null ? {} : { witness }), expected_revision: createHash("sha256").update(readFileSync(out)).digest("hex") } });
       if (reply.refusal !== null) throw new Error(reply.refusal);
-      repointed = witness === null ? REPOINTED + NEWER_FORMAT : REPOINTED;
+      repointed = REPOINTED + NEWER_FORMAT; // any write by this version saves the lock as 0.8
     }
   } catch (error) {
     if (copied) rmSync(out, { force: true }); // never leave a copy that cannot find its model

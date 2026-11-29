@@ -38,7 +38,8 @@ for (const b of lenses) {
   try { b.onclick(); drawn[b.dataset.lens] = els.graph.children.length } catch (e) { errors.push(b.dataset.lens + ": " + e) }
 }
 console.log(JSON.stringify({ errors, drawn, plan: (els.plan || mk()).children.map(c => c.textContent),
-  addsup: (els.addsup || mk()).children.map(c => c.textContent) }));
+  addsup: (els.addsup || mk()).children.map(c => c.textContent),
+  accepted: (els.accepted || mk()).children.map(c => c.textContent) }));
 """
 
 
@@ -104,3 +105,37 @@ def test_footer_names_out_only_when_it_was_given(tmp_path):
     out = tmp_path / "given.html"
     assert CliRunner().invoke(app, ["report", str(lock), "--out", str(out)]).exit_code == 0
     assert _data(out.read_text())["cli_line"].endswith("--out '<this file>'")
+
+
+def _with_one_accepted(lock):
+    """The example lockfile, with its first violation accepted on record."""
+    from lockwire.checks import run_record_checks
+    from lockwire.schema import AcceptedFinding, Provenance
+
+    contract = load_contract(lock)
+    f = next(f for f in run_record_checks(contract) if f.severity == "violation")
+    prov = Provenance(witness="sam", source="bench", locked_at="2026-11-06")
+    contract.accepted = [
+        AcceptedFinding(id=f.quantity, observed=f.observed, reason="on purpose", provenance=prov)
+    ]
+    return contract
+
+
+def test_html_report_lists_accepted_findings_only_when_there_are_some():
+    """The command line and the Markdown summary show accepted findings; the page did not.
+    Mutation bite: drop the `accepted` entry from the page data and this fails."""
+    lock = Path(__file__).parent / "fixtures" / "x500" / "contract.yaml"
+    assert "accepted" not in _data(render_html(load_contract(lock)))  # nothing accepted: nothing added
+    html = render_html(_with_one_accepted(lock))
+    (row,) = _data(html)["accepted"]
+    assert "; " in row and ": " in row
+    assert 'id="accpanel" hidden' in html  # the script unhides it only when there is a row
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+def test_page_script_draws_accepted_rows_and_survives_a_page_without_any(tmp_path):
+    lock = Path(__file__).parent / "fixtures" / "x500" / "contract.yaml"
+    out = _run_page(render_html(_with_one_accepted(lock)), tmp_path, 900)
+    assert out["errors"] == [] and len(out["accepted"]) == 1
+    old = _run_page(render_html(load_contract(lock)), tmp_path, 900)  # no `accepted` entry at all
+    assert old["errors"] == [] and old["accepted"] == []

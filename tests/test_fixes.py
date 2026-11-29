@@ -158,7 +158,9 @@ def test_a_fix_that_would_deepen_a_problem_already_there_is_never_returned(tmp_p
     found = fixes.suggest(lock, "model/joints/wrist/limits/effort", 5)
     assert [f["steps"][0]["args"]["part_id"] for f in found["fixes"]] == ["feetech.st3215"], found
     # the tip margin is compared on the check's own distance: a lighter caster narrows it
-    rover = _copy(tmp_path / "rover", "rover")
+    from conftest import lockfile_only
+
+    rover = lockfile_only(_copy(tmp_path / "rover", "rover"), tmp_path)  # the shipped model file would answer a declared mass
     was = load_contract(rover)
     before = run_record_checks(was, contract_path=rover)
     _declare(rover, ("model/links/caster_back_link/mass", "0.001 kg"))
@@ -277,7 +279,11 @@ def test_served_command_reads_only_and_says_why_it_has_nothing(tmp_path, monkeyp
 
     (fuse,) = run("fuse", 1)["fixes"]  # the one finding that ends in /fuse
     # the fix lowers a bound itself: said with both numbers; and what was not compared is said
-    assert fuse["notes"][-2:] == ["the fuse limit on rail.battery goes from 9 A to 7 A; rows scored against it have less headroom", fixes.COMPARED]  # fmt: skip
+    assert fuse["notes"][-3:] == [
+        "the fuse limit on rail.battery goes from 9 A to 7 A; rows scored against it have less headroom",
+        "it moves a passing row closer to its bound: current on rail.battery 2.922 A of 9 A to 2.922 A of 7 A",
+        fixes.COMPARED,
+    ]
     other = run("topology/wires/w.bus-data")
     assert other["fixes"] == [] and other["reason"] == fixes.NO_KIND
     assert "no single finding is named 'nope'" in run("nope")["reason"]
@@ -287,7 +293,7 @@ def test_served_command_reads_only_and_says_why_it_has_nothing(tmp_path, monkeyp
     go = fixes.suggest(EXAMPLES / "drone/contract.yaml", "anything")
     assert (go["robot_verdict"], go["fixes"]) == ("GO", []) and "no violation or warning" in go["reason"]
     assert lock.read_bytes() == before and sorted(lock.parent.iterdir()) == listing
-    assert "no contract at" in fixes.handle(fixes.SuggestFixesArgs(contract=str(tmp_path / "none.yaml"), finding="x")).refusal  # fmt: skip
+    assert "no lockfile at" in fixes.handle(fixes.SuggestFixesArgs(contract=str(tmp_path / "none.yaml"), finding="x")).refusal  # fmt: skip
 
 
 REPLIES = Path(__file__).parents[1] / "app/src/main/engine-replies.gen.json"
@@ -393,3 +399,52 @@ def test_the_assistants_served_replies_are_the_committed_ones_the_app_test_reads
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     robots = _replies_robots(tmp_path / "ROBOT")
     record_replies(tmp_path, robots, _replies_table(robots), REPLIES)
+
+
+def _current_row(lock: Path, quantity: str):
+    """The check's own passing row for a quantity: (observed A, bound A)."""
+    report = run_record_checks(load_contract(lock), contract_path=lock)
+    (row,) = (r for r in report.scored_records if r.quantity == quantity)
+    return row._compared[0].value, row._compared[1].value
+
+
+def test_a_fix_lists_the_passing_rows_it_moves_with_the_checks_own_numbers(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))  # no private parts.yaml
+    lock = _copy(tmp_path / "robot", "arm-power")
+    row = "topology/rails/rail.battery/current_limit"
+    was = _current_row(lock, row)  # the passing row carries its numbers as a typed pair
+    fuse, wire = fixes.suggest(lock, "fuse", 2)["fixes"][0], fixes.suggest(lock, "topology/wires/w.pack/fuse", 2)["fixes"][1]  # fmt: skip
+    # a fix that lowers the fuse moves the rail's current row toward its bound: both numbers are the check's
+    trial = shutil.copytree(lock.parent, tmp_path / "trial") / lock.name
+    _apply(trial, fuse)
+    now = _current_row(trial, row)
+    assert (was[1], now[1]) == (9, 7) and now[0] == pytest.approx(was[0])
+    assert f"it moves a passing row closer to its bound: current on rail.battery {was[0]:.4g} A of 9 A to {now[0]:.4g} A of 7 A" in fuse["notes"]  # fmt: skip
+    # a thicker wire moves no passing row: it lists none
+    assert wire["label"].startswith("wire w.pack:") and not [n for n in wire["notes"] if "closer to its bound" in n]
+
+
+LIMIT_ROWS = re.compile(r"topology/rails/[^/]+/current_limit|topology/wires/[^/]+/ampacity|budgets/[^/]+")
+
+
+@pytest.mark.parametrize("starter", ["arm-power", "arm", "drone"])
+def test_the_limit_rows_pairs_stay_in_memory_and_point_the_right_way(starter, tmp_path, monkeypatch):
+    """The typed pair of a current, ampacity or budget row is for the fix search only: no report,
+    page or served document carries it. And it is observed against limit: under a maximum, over a minimum."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    lock = _copy(tmp_path / "robot", starter)
+    contract = load_contract(lock)
+    report = run_record_checks(contract, contract_path=lock)
+    from lockwire.report_html import render_html
+
+    html = render_html(contract, lock)
+    data, _ = json.JSONDecoder().raw_decode(html[html.index("const DATA=") + len("const DATA=") :])
+    docs = [*data["adds_up"], *(r.model_dump(mode="json") for r in report.scored_records)]
+    limits = [r for r in report.scored_records if LIMIT_ROWS.fullmatch(r.quantity) and r._compared]
+    assert limits  # fails if the pairs are gone, so the next assert is not vacuous
+    for row in (d for d in docs if LIMIT_ROWS.fullmatch(d["quantity"])):
+        assert not row.get("observed_quantity") and not row.get("expected_quantity"), row["quantity"]
+    for r in limits:
+        seen, limit = r._compared
+        assert seen.unit == limit.unit
+        assert (seen.value >= limit.value) if r.expected.startswith(">=") else (seen.value <= limit.value), r.quantity  # fmt: skip

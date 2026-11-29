@@ -22,10 +22,12 @@ import math
 import os
 import re
 import shutil
+import stat
 import tempfile
 import types
 import tomllib
 import unicodedata
+from collections import Counter
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -35,9 +37,10 @@ from pathlib import Path
 import typing
 from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 from ruamel.yaml import YAML, CommentedMap
 from ruamel.yaml.constructor import RoundTripConstructor
+from ruamel.yaml.error import MarkedYAMLError
 from ruamel.yaml.representer import RoundTripRepresenter
 from ruamel.yaml.scalarfloat import ScalarFloat
 
@@ -52,9 +55,16 @@ from lockwire.schema import (
     SCHEMA_VERSION,
     SUPPORTED_SCHEMA_VERSIONS,
     UnsupportedSchemaVersion,
+    LockfileCutShort,
+    plain_end_line_refusal,
+    _V07_ON,
+    _check_end_line,
+    _declared_version,
     load_contract,
+    seal_document,
 )
 from lockwire import _filelock, meshread, schema, units
+from lockwire.cli_line import cli_line
 from lockwire.report import LIMIT_RAISED_MARK
 
 
@@ -99,6 +109,17 @@ def link_new(source: Path | str, target: Path | str) -> None:
             raise
 
 
+def _lock_folder_problem(info: os.stat_result, uid: int | None) -> str | None:
+    """Why a lock folder found on disk cannot be trusted (read without following links), or None."""
+    if stat.S_ISLNK(info.st_mode):
+        return "is a link"
+    if not stat.S_ISDIR(info.st_mode):
+        return "is not a folder"
+    if uid is not None and info.st_uid != uid:
+        return "belongs to another user"
+    return None
+
+
 @contextmanager
 def _contract_lock(path: Path) -> Iterator[None]:
     """Serialize cooperating writers with an advisory lock in `$TMPDIR/lockwire-locks/`.
@@ -113,7 +134,19 @@ def _contract_lock(path: Path) -> Iterator[None]:
     """
     # os.path strings, not Path(): Path() picks its flavour from os.name at call time.
     folder = os.path.join(tempfile.gettempdir(), "lockwire-locks")
-    os.makedirs(folder, mode=0o700, exist_ok=True)
+    try:
+        os.makedirs(folder, mode=0o700, exist_ok=True)
+    except FileExistsError:  # a file or a dangling link: the check below says which
+        pass
+    info = os.lstat(folder)
+    problem = _lock_folder_problem(info, os.getuid() if hasattr(os, "getuid") else None)
+    if problem:
+        raise EditRefusal(
+            f"{folder} {problem}, so lockwire will not lock or write the lockfile there; "
+            "remove it or point TMPDIR at a folder of your own"
+        )
+    if stat.S_IMODE(info.st_mode) & 0o077 and hasattr(os, "getuid"):
+        os.chmod(folder, 0o700)
     digest = hashlib.sha256(str(path.resolve()).encode()).hexdigest()[:32]
     lock_path = os.path.join(folder, f"{digest}.lock")
     while True:
@@ -122,7 +155,7 @@ def _contract_lock(path: Path) -> Iterator[None]:
             _filelock.lock(fd)
         except TimeoutError:
             os.close(fd)
-            raise EditConflict("contract is locked by another lockwire process; retry") from None
+            raise EditConflict("lockfile is locked by another lockwire process; retry") from None
         try:
             if os.path.samestat(os.fstat(fd), os.stat(lock_path)):
                 break
@@ -155,7 +188,7 @@ def _locked_write(function: Any) -> Any:
             actual = contract_revision(resolved)
             if expected_revision is not None and expected_revision != actual:
                 raise EditConflict(
-                    "contract changed since it was opened; reload before applying this edit"
+                    "lockfile changed since it was opened; reload before applying this edit"
                 )
             token = _locked_contracts.set(_locked_contracts.get() | {resolved})
             try:
@@ -590,10 +623,10 @@ def _bump_anonymous_model(doc: Any, lines: list[str]) -> None:
         return
     if not (isinstance(model, dict) and "provenance" not in model) and not _witnessless(doc):
         return
-    if str(declared) == SCHEMA_VERSION or str(declared) not in SUPPORTED_SCHEMA_VERSIONS:
+    if str(declared) in _V07_ON or str(declared) not in SUPPORTED_SCHEMA_VERSIONS:
         return
-    doc["schema_version"] = type(declared)(SCHEMA_VERSION) if isinstance(declared, str) else float(SCHEMA_VERSION)
-    lines.append(f"format moved to {SCHEMA_VERSION}: this file now records an anonymous model")
+    doc["schema_version"] = type(declared)("0.7") if isinstance(declared, str) else 0.7
+    lines.append("format moved to 0.7: this file now records an anonymous model")
 
 
 def _bump_mesh_scale(doc: Any, lines: list[str]) -> None:
@@ -609,10 +642,10 @@ def _bump_mesh_scale(doc: Any, lines: list[str]) -> None:
     ]
     if not any(isinstance(s, dict) and "scale" in s for s in shapes):
         return
-    if str(declared) == SCHEMA_VERSION or str(declared) not in SUPPORTED_SCHEMA_VERSIONS:
+    if str(declared) in _V07_ON or str(declared) not in SUPPORTED_SCHEMA_VERSIONS:
         return
-    doc["schema_version"] = type(declared)(SCHEMA_VERSION) if isinstance(declared, str) else float(SCHEMA_VERSION)
-    lines.append(f"format moved to {SCHEMA_VERSION}: this file now records a mesh scale")
+    doc["schema_version"] = type(declared)("0.7") if isinstance(declared, str) else 0.7
+    lines.append("format moved to 0.7: this file now records a mesh scale")
 
 
 def _bump_holes(doc: Any, lines: list[str]) -> None:
@@ -628,10 +661,10 @@ def _bump_holes(doc: Any, lines: list[str]) -> None:
     ]
     if not any(isinstance(s, dict) and s.get("holes") is not None for s in shapes):
         return
-    if str(declared) == SCHEMA_VERSION or str(declared) not in SUPPORTED_SCHEMA_VERSIONS:
+    if str(declared) in _V07_ON or str(declared) not in SUPPORTED_SCHEMA_VERSIONS:
         return
-    doc["schema_version"] = type(declared)(SCHEMA_VERSION) if isinstance(declared, str) else float(SCHEMA_VERSION)
-    lines.append(f"format moved to {SCHEMA_VERSION}: this file now records holes")
+    doc["schema_version"] = type(declared)("0.7") if isinstance(declared, str) else 0.7
+    lines.append("format moved to 0.7: this file now records holes")
 
 
 def _bump_groups(doc: Any, lines: list[str]) -> None:
@@ -639,10 +672,10 @@ def _bump_groups(doc: Any, lines: list[str]) -> None:
     declared = doc.get("schema_version") if isinstance(doc, dict) else None
     if not doc.get("groups") or declared is None:
         return
-    if str(declared) == SCHEMA_VERSION or str(declared) not in SUPPORTED_SCHEMA_VERSIONS:
+    if str(declared) in _V07_ON or str(declared) not in SUPPORTED_SCHEMA_VERSIONS:
         return
-    doc["schema_version"] = type(declared)(SCHEMA_VERSION) if isinstance(declared, str) else float(SCHEMA_VERSION)
-    lines.append(f"format moved to {SCHEMA_VERSION}: this file now records groups")
+    doc["schema_version"] = type(declared)("0.7") if isinstance(declared, str) else 0.7
+    lines.append("format moved to 0.7: this file now records groups")
 
 
 def _mesh_scale(raw: Any) -> float:
@@ -885,7 +918,48 @@ class EditProposal:
     original_text: str
 
 
-def _dump(doc: Any, style: tuple[int, int] = _DEFAULT_SEQUENCE_STYLE) -> str:
+def _refuse_a_move_that_changes_the_check(doc: dict, was: str, contract_path: Path) -> None:
+    """A write moves a 0.2 to 0.4 lock to 0.8, and 0.5 and later read a bare ``<axis/>`` as 1 0 0
+    where these read 0 0 1. When that would change the robot's check, nothing is written."""
+    from lockwire.checks import legacy_move_blocker  # checks imports this module
+
+    try:
+        contract = Contract.model_validate(doc, context={"upgrading": True})
+    except Exception:  # noqa: BLE001 - an invalid file is refused by the edit's own validation
+        return
+    why = legacy_move_blocker(contract, contract_path)
+    if why is None:
+        return
+    name = contract_path.name
+    copy = f"{contract_path.stem}.0.8{contract_path.suffix}"
+    sha = hashlib.sha256(contract_path.read_bytes()).hexdigest()
+    command = cli_line("lockwire", "upgrade", name, "--out", copy, "--expected-revision", sha)
+    raise EditRefusal(
+        f"{name} is in an older format ({was}) and {why}. "
+        f"Run `{command}` to see what changes, then make this edit."
+    )
+
+
+def _dump(
+    doc: Any,
+    style: tuple[int, int] = _DEFAULT_SEQUENCE_STYLE,
+    lines: list[str] | None = None,
+    contract_path: Path | None = None,
+) -> str:
+    """The one text every edit writes: sealed (current version line, end line last)."""
+    was = _declared_version(doc) if isinstance(doc, dict) else None
+    if contract_path is not None and was in {"0.2", "0.3", "0.4"} and doc.get("schema_version") is not None:
+        _refuse_a_move_that_changes_the_check(doc, was, contract_path)
+    try:
+        moved = seal_document(doc)
+    except UnsupportedSchemaVersion:
+        raise
+    except ValueError as error:  # the same check `upgrade` makes: one line, nothing written
+        raise EditRefusal(
+            f"this lock cannot be moved up to format {SCHEMA_VERSION}, so Lockwire will not write to it: {error}"
+        ) from error
+    if moved and lines is not None:
+        lines.append(f"format moved to {SCHEMA_VERSION}: this file now ends with lockfile_end: complete")
     buf = io.StringIO()
     _yaml(*style).dump(doc, buf)
     return buf.getvalue()
@@ -893,18 +967,30 @@ def _dump(doc: Any, style: tuple[int, int] = _DEFAULT_SEQUENCE_STYLE) -> str:
 
 def _load_doc_guarded(contract_path: Path) -> tuple[str, Any, tuple[int, int]]:
     _guard_contract_raw(contract_path)
-    return _load_doc_bytes_guarded(contract_path.read_bytes())
+    return _load_doc_bytes_guarded(contract_path.read_bytes(), contract_path.name)
 
 
-def _load_doc_bytes_guarded(raw_bytes: bytes) -> tuple[str, Any, tuple[int, int]]:
+def _load_doc_bytes_guarded(
+    raw_bytes: bytes, name: str = "lockfile"
+) -> tuple[str, Any, tuple[int, int]]:
     size = len(raw_bytes)
     if size > MAX_CONTRACT_BYTES:
         raise ValueError(f"lockfile exceeds size limit ({size} bytes > {MAX_CONTRACT_BYTES})")
     text = raw_bytes.decode("utf-8")
     lf_text = text.replace("\r\n", "\n")  # CRLF file: parse/sniff/diff as LF, write back as CRLF
     style = _sniff_sequence_style(lf_text)
-    doc = _load_yaml_guarded(_yaml(*style), io.StringIO(lf_text))
+    try:
+        doc = _load_yaml_guarded(_yaml(*style), io.StringIO(lf_text))
+    except MarkedYAMLError as error:
+        if (plain := plain_end_line_refusal(error, name)) is not None:
+            raise EditRefusal(str(plain)) from error
+        raise
     _reject_yaml_anchors_aliases(doc)
+    if isinstance(doc, dict) and _declared_version(doc) in SUPPORTED_SCHEMA_VERSIONS:
+        try:  # a cut-short 0.8 lock is refused here, never "repaired" by sealing it on write
+            _check_end_line(doc, _declared_version(doc), name)
+        except LockfileCutShort as error:
+            raise EditRefusal(str(error)) from error
     return text, doc, style
 
 
@@ -926,7 +1012,9 @@ def _loc_to_path(doc: Any, loc: tuple[Any, ...]) -> str:
     return "/".join(parts)
 
 
-def _apply_collection_append(doc: Any, index: int, change: Change, collection_key: str) -> str:
+def _apply_collection_append(
+    doc: Any, index: int, change: Change, collection_key: str, contract_path: Path | None = None
+) -> str:
     """`apply` entry whose path IS a top-level collection: append each row.
 
     `apply` could stamp a fact inside a
@@ -940,13 +1028,21 @@ def _apply_collection_append(doc: Any, index: int, change: Change, collection_ke
     rows = change.value
     if not isinstance(rows, list) or not rows:
         raise EditRefusal(f"entry {index} ({change.path}): expected a non-empty list of entries")
+    if collection_key == "accepted":
+        _refuse_accept_without_model(doc, contract_path)
     collection = _ensure_list(doc, [collection_key])
     locked_at = change.locked_at or dt.date.today()
     added: list[str] = []
+    replaced: list[str] = []
     for row in rows:
         if not isinstance(row, dict) or not row.get("id"):
             raise EditRefusal(f"entry {index} ({change.path}): every row needs an id")
-        _refuse_duplicate(collection, row["id"], collection_key)
+        if collection_key == "accepted":
+            replaced += _drop_stale_accepted(collection, row, doc, contract_path)
+        if collection_key == "accepted":
+            _refuse_accepted_twice(collection, row)
+        else:
+            _refuse_duplicate(collection, row["id"], collection_key)
         entry = CommentedMap(row) if not isinstance(row, CommentedMap) else row
         if not entry.get("provenance"):
             _stamp_add_provenance(
@@ -954,11 +1050,118 @@ def _apply_collection_append(doc: Any, index: int, change: Change, collection_ke
             )
         collection.append(entry)
         added.append(str(entry["id"]))
-    return f"added {collection_key} {', '.join(added)} ({_att(change.witness, change.source)})"
+    done = f"added {collection_key} {', '.join(added)} ({_att(change.witness, change.source)})"
+    return "\n".join([*replaced, done])
+
+
+def _refuse_accept_without_model(doc: Any, contract_path: Path | None) -> None:
+    """`lockwire accept` cannot run its check without the model file, so the generic door refuses too,
+    in the command's own sentence. A batch stage copy is not a name to show: the hint stays generic."""
+    from lockwire.checks import ModelFileRefusal, refuse_unreadable_model
+
+    try:
+        loaded = Contract.model_validate(doc)
+    except Exception:  # noqa: BLE001 - a lock that does not load is refused by the validation below
+        return
+    try:
+        refuse_unreadable_model(
+            loaded, contract_path, name_lock=not (contract_path and contract_path.name.endswith(".stage"))
+        )
+    except ModelFileRefusal as error:
+        raise EditRefusal(str(error)) from error
+
+
+def _model_file(doc: Any) -> str | None:
+    """The model file name `check` would open for this document: `checks._urdf_path_candidate`
+    (provenance first, then source), run on the raw values."""
+    from types import SimpleNamespace
+
+    from lockwire.checks import _urdf_path_candidate
+
+    model = doc.get("model") if hasattr(doc, "get") else None
+    if not hasattr(model, "get") or not isinstance(model.get("source"), str):
+        return None
+    provenance = model.get("provenance")
+    prov = provenance.get("source") if hasattr(provenance, "get") else None
+    return _urdf_path_candidate(
+        SimpleNamespace(source=model["source"], provenance=SimpleNamespace(source=prov if isinstance(prov, str) else ""))
+    )
+
+
+def _refuse_new_unreadable_model(
+    before: str | None, doc: Any, after: Contract, contract_path: Path
+) -> None:
+    """An edit that makes the lock name a model file `check` would refuse (missing, a folder, no
+    permission) is refused here, before anything is written, in `check`'s own sentence. A lock that
+    already named such a file, or an edit that leaves the file check opens alone, is not this door's to refuse."""
+    from lockwire.checks import ModelFileRefusal, refuse_unreadable_model
+
+    if _model_file(doc) == before:  # the file check would open is the same: not this door's to refuse
+        return
+    try:
+        refuse_unreadable_model(
+            after, contract_path, name_lock=not contract_path.name.endswith(".stage")
+        )
+    except ModelFileRefusal as error:
+        raise EditRefusal(str(error)) from error
+
+
+def _drop_stale_accepted(
+    collection: list, row: dict, doc: Any, contract_path: Path | None
+) -> list[str]:
+    """Remove accepted rows for this id whose words match no finding the check gives for it now (live or
+    already accepted), by the same rule the check sets findings aside with. One id can carry several
+    findings, so a row that still matches one of them stays. A matching row stays, so the duplicate
+    refusal fires. If the check cannot run, nothing is removed."""
+    from lockwire.checks import canonical_observed, run_record_checks
+
+    current = {canonical_observed(str(row.get("observed", "")))}
+    try:
+        report = run_record_checks(Contract.model_validate(doc), contract_path=contract_path)
+        current |= {
+            canonical_observed(f.observed)
+            for f in [*report, *report.accepted]
+            if f.quantity == row["id"]
+        }
+    except Exception:  # noqa: BLE001 - no current findings known, so no row is called stale
+        return []
+    stale = [
+        x
+        for x in collection
+        if isinstance(x, dict)
+        and x.get("id") == row["id"]
+        and canonical_observed(str(x.get("observed", ""))) not in current
+    ]
+    for x in stale:
+        collection.remove(x)
+    if not stale:
+        return []
+    many = f"{len(stale)} accepted entries" if len(stale) > 1 else "the accepted entry"
+    return [f"replaced {many} for {row['id']}: its recorded words no longer matched the finding"]
 
 
 _ASSISTANT_NAME_DENYLIST = frozenset(
     {"claude", "gpt", "chatgpt", "codex", "copilot", "gemini", "assistant", "ai"}
+)
+
+
+# A witness being WRITTEN must be a person. The name is split into lower-case words (letters
+# and digits apart, so "gpt4o" is "gpt 4 o"; punctuation and brackets only separate words) and
+# the WHOLE name must read as an assistant: an optional "a", "an" or "the", a maker, product or
+# model word (an "o" counts only before a number), then any run of such words, version numbers
+# and product words (pro, plus, cli ...). "Claude Dupont", "Gemini Ruiz", "Max Planck" and
+# "Sunny Bot-Smith" are people: a word outside these lists, or a brand word inside a longer name,
+# passes. A name loaded from an old file is not held to this.
+_ASSISTANT_BRANDS = (
+    "anthropic|openai|chatgpt|copilot|gemini|codex|assistant|ai|bot|llm|opus|sonnet|haiku|gpt"
+    "|claude|cursor|grok|fable|github|deepseek|qwen|llama(?= \\d)|o(?= \\d)"
+)
+_ASSISTANT_TAIL = (
+    "code|instant|agent|pro|ultra|flash|mini|nano|turbo|plus|cli|app|desktop|thinking|latest|preview"
+)
+_ASSISTANT_NAME = re.compile(
+    rf"(?:a language model)|(?:(?:a|an|the|my) )?(?:{_ASSISTANT_BRANDS})"
+    rf"(?: (?:{_ASSISTANT_BRANDS}|{_ASSISTANT_TAIL}|v(?= \d)|\d+(?:\.\d+)*)|(?<=\d) o)*"
 )
 
 
@@ -985,12 +1188,29 @@ def _named(error: Exception, tmp_path: Path, contract_path: Path) -> str:
     return str(error).replace(tmp_path.name, contract_path.name)
 
 
+def refuse_read_only(path: Path) -> None:
+    """Refuse to replace a file its owner set read-only: the swap would ignore its mode.
+
+    Writers install a temp file in the folder, so the file's own permission bits never stop
+    them; this check does. A missing file passes (a new lock), and so does a read-only folder
+    (whatever it did before). `os.access` on Windows sees only the read-only attribute. A user
+    who can write the file anyway (root) is not refused.
+    """
+    if path.exists() and not os.access(path, os.W_OK):
+        raise EditRefusal(
+            f"{path.name} is read-only, so Lockwire will not replace it; "
+            f"make it writable (for example chmod u+w {path.name}) and try again"
+        )
+
+
 def _replace(tmp_path: Path, contract_path: Path, *, journal: bool = True) -> None:
     """Install a written file atomically with the file's own permissions.
 
     Nothing is left beside it (no `.bak`): inside git, git is the undo; outside it
-    there is none. A failed replace leaves the old bytes untouched.
+    there is none. A failed replace leaves the old bytes untouched. Every lockfile write
+    passes through here (batches also check up front), so a read-only lock is refused here.
     """
+    refuse_read_only(contract_path)
     shutil.copymode(contract_path, tmp_path)
     before = contract_path.read_bytes()
     after = tmp_path.read_bytes()
@@ -1051,6 +1271,7 @@ def _journal_move(contract_path: Path, source: str, target: str) -> None:
         if not journal[source]:
             raise EditRefusal(f"nothing to {'undo' if source == 'undo' else 'redo'}")
         step = journal[source][-1]
+        refuse_read_only(resolved)
         current = resolved.read_bytes()
         if hashlib.sha256(current).hexdigest() != step["expect"]:
             raise EditConflict(
@@ -1072,6 +1293,54 @@ def _journal_move(contract_path: Path, source: str, target: str) -> None:
         journal[source].pop()
         journal[target].append(_step(current, data))
         _journal_save(resolved, journal)
+
+
+def undo_mark(contract_path: Path) -> int:
+    """How many steps one undo chain holds now; pass it to `fold_steps_since` after a multi-write."""
+    return len(_journal_load(contract_path.resolve())["undo"])
+
+
+def fold_steps_since(contract_path: Path, mark: int) -> None:
+    """Make the two writes made since `mark` one undo step (a no-op unless exactly two were made)."""
+    resolved = contract_path.resolve()
+    with _contract_lock(resolved):
+        journal = _journal_load(resolved)
+        steps = journal["undo"]
+        if len(steps) != mark + 2:  # one write, none, or the chain hit its limit: leave it
+            return
+        journal["undo"] = [*steps[:-2], {"bytes": steps[-2]["bytes"], "expect": steps[-1]["expect"]}]
+        _journal_save(resolved, journal)
+
+
+def journal_snapshot(contract_path: Path) -> bytes | None:
+    """The step journal's file as it is now (None when there is none), for `restore_snapshot`."""
+    try:
+        return _journal_path(contract_path.resolve()).read_bytes()
+    except OSError:
+        return None
+
+
+def restore_snapshot(contract_path: Path, lock: bytes, journal: bytes | None) -> None:
+    """Put the lockfile and its step journal back exactly as a command found them.
+
+    For a command that wrote more than once and was refused part-way: undo and redo then do
+    what they would have done before it, whatever the command's earlier writes did to the journal.
+    """
+    resolved = contract_path.resolve()
+    with _contract_lock(resolved):
+        fd, tmp_name = tempfile.mkstemp(prefix=f".{resolved.name}.", suffix=".tmp", dir=str(resolved.parent))
+        tmp_path = Path(tmp_name)
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(lock)
+            shutil.copymode(resolved, tmp_path)
+            os.replace(tmp_path, resolved)
+        finally:
+            tmp_path.unlink(missing_ok=True)
+        if journal is None:
+            _journal_path(resolved).unlink(missing_ok=True)
+        else:
+            _journal_path(resolved).write_bytes(journal)
 
 
 def undo_edit(contract_path: Path) -> None:
@@ -1114,6 +1383,15 @@ def _is_valid_witness_name(witness: str) -> bool:
     return not any(c in "<>" or unicodedata.category(c) in _UNSAFE_NAME_CATEGORIES for c in name)
 
 
+def _is_writable_witness_name(witness: str) -> bool:
+    """The whole write bar: a valid name that is not an assistant's product or model name."""
+    # look-alikes are folded for the check only (fullwidth letters, zero-width characters)
+    folded = unicodedata.normalize("NFKC", witness.removesuffix(_WITNESS_DEFAULT_MARK))
+    name = "".join(c for c in folded if unicodedata.category(c) != "Cf").lower()
+    words = " ".join(re.findall(r"[^\W\d_]+|\d+(?:\.\d+)*", name))
+    return _is_valid_witness_name(witness) and not _ASSISTANT_NAME.fullmatch(words)
+
+
 def shown_name(name: str, limit: int = 40) -> str:
     """A refused name as a refusal shows it: quoted, and cut to ``limit`` characters with "..."."""
     return repr(name if len(name) <= limit else name[:limit].rstrip() + "...")
@@ -1130,7 +1408,7 @@ def validate_written_witness(witness: str, *, refusal: str) -> None:
     if len(witness.removesuffix(_WITNESS_DEFAULT_MARK)) > _WITNESS_MAX_LEN:  # say the limit
         head, _, rest = refusal.partition("--witness")
         raise EditRefusal(f"{head}--witness is over the {_WITNESS_MAX_LEN}-character limit; it{rest}")
-    if not _is_valid_witness_name(witness):
+    if not _is_writable_witness_name(witness):
         raise EditRefusal(refusal)
 
 
@@ -1230,7 +1508,7 @@ def write_default_witness(name: str) -> str:
     return stripped
 
 
-def resolve_witness(witness: str | None) -> str:
+def resolve_witness(witness: str | None, *, refuse: bool = True) -> str:
     """An explicit ``--witness`` wins; an absent/blank one falls back to the
     per-machine config default, marked "(default)".
 
@@ -1250,14 +1528,23 @@ def resolve_witness(witness: str | None) -> str:
     same as an omission once ``.strip``-ed. That case is refused here,
     before the default is ever consulted, with the same wording
     used for a hand-typed blank/"you"/assistant name.
+
+    A config default that is a name but not a person's (an assistant's name) is refused here with a
+    sentence that says where it is set; ``refuse=False`` (a what-if, the page's prefill) skips that
+    and reads it as no default, as a blank or "you" default always was.
     """
     if witness is not None and not witness.strip():
         raise EditRefusal(_NO_WITNESS)
     if witness and witness.strip():
         return witness
     default = read_default_witness()
-    if default and _is_valid_witness_name(default):
+    if default and _is_writable_witness_name(default):
         return f"{default}{_WITNESS_DEFAULT_MARK}"
+    if default and refuse and _is_valid_witness_name(default):  # a name, but not a person's
+        raise EditRefusal(
+            f"the default witness set in {default_witness_config_path()} is {shown_name(default)}, "
+            "which is not a person's name; pass --witness with your own name, or change that default"
+        )
     return witness or ""
 
 
@@ -1380,7 +1667,7 @@ def normalize_chemistry(raw: str) -> str:
     return key.get(re.sub(r"[-_\s]", "", raw).lower(), raw)
 
 
-def _apply_change(doc: Any, index: int, change: Change) -> str:
+def _apply_change(doc: Any, index: int, change: Change, contract_path: Path | None = None) -> str:
     if change.path == "topology/battery/chemistry" and isinstance(change.value, str):
         change = replace(change, value=normalize_chemistry(change.value))
     if change.witness is not None or change.source:  # an anonymous edit may give no source
@@ -1394,7 +1681,7 @@ def _apply_change(doc: Any, index: int, change: Change) -> str:
         )
     segments = split_path(change.path)
     if len(segments) == 1 and segments[0] in _COLLECTION_APPEND_KINDS:
-        return _apply_collection_append(doc, index, change, segments[0])
+        return _apply_collection_append(doc, index, change, segments[0], contract_path)
     try:
         parent = _navigate(doc, segments[:-1], create=True)
     except EditRefusal as error:
@@ -1438,7 +1725,7 @@ def propose_changes_from_bytes(
     """Build a proposal from caller-bound raw bytes without reading the path."""
     if not changes:
         raise EditRefusal("no changes given")
-    original_text, doc, style = _load_doc_bytes_guarded(raw_bytes)
+    original_text, doc, style = _load_doc_bytes_guarded(raw_bytes, contract_path.name)
 
     # a declare that clears a violation by RAISING the limit rather
     # than lowering the draw leaves a standing mark. Reading the contract as it
@@ -1456,11 +1743,12 @@ def propose_changes_from_bytes(
             before = None
 
     lines: list[str] = []
+    names_before = _model_file(doc)
     for index, change in enumerate(changes, start=1):
-        lines.append(_apply_change(doc, index, change))
+        lines.append(_apply_change(doc, index, change, contract_path))
     _bump_anonymous_model(doc, lines)
 
-    new_text = _dump(doc, style)
+    new_text = _dump(doc, style, lines, contract_path)
     # The file already declared an unsupported ``schema_version`` before this
     # edit touched it, so the edit is not the cause: let the typed refusal
     # through as itself rather than letting the correlator blame an entry.
@@ -1474,6 +1762,10 @@ def propose_changes_from_bytes(
     except Exception as error:
         culprit = _correlate_failure(doc, changes, error)
         raise EditRefusal(culprit) from error
+    _refuse_new_impossible(
+        after, lambda: Contract.model_validate(_load_doc_bytes_guarded(raw_bytes)[1])
+    )
+    _refuse_new_unreadable_model(names_before, doc, after, contract_path)
 
     if before is not None:
         marked = False
@@ -1561,7 +1853,10 @@ def apply_batch(
     """
     if not steps:
         raise EditRefusal("no changes given")
+    if not dry_run:
+        refuse_read_only(contract_path)  # before any step runs on the staged copy
     original = contract_path.read_bytes()
+    _load_doc_bytes_guarded(original, contract_path.name)  # a cut-short lock is refused under its own name
     stage = contract_path.with_name(f".{contract_path.name}.batch-{os.getpid()}.stage")
     tmp_path = contract_path.with_name(f"{stage.name}.tmp")
     lines: list[str] = []
@@ -1639,7 +1934,7 @@ def apply_review(
         prov["reviews"] = reviews
     reviews.append(entry)
 
-    new_text = _dump(doc, style)
+    new_text = _dump(doc, style, None, contract_path)
     fd, tmp_name = tempfile.mkstemp(
         prefix=f".{contract_path.name}.", suffix=".tmp", dir=str(contract_path.parent)
     )
@@ -1682,6 +1977,9 @@ def _problem(path: str, error: Any) -> str:
 def _correlate_failure(doc: Any, changes: list[Change], error: Exception) -> str:
     """Turn a validation failure into "entry N (path): message" when possible."""
     errors = getattr(error, "errors", None)
+    model = doc.get("model") if hasattr(doc, "get") else None
+    if callable(errors) and (plain := _plain_number_lines(errors(), model)):
+        return " ".join(plain)
     if callable(errors):
         for pydantic_error in errors():
             loc_path = _loc_to_path(doc, pydantic_error.get("loc", ()))
@@ -1972,6 +2270,7 @@ def add_entry(
                         "family": family_ref,
                         "input_voltage_min": fields.get("input_voltage_min"),
                         "input_voltage_max": fields.get("input_voltage_max"),
+                        "model_name": fields.get("model_name"),
                     },
                     doc,
                 )
@@ -2051,7 +2350,7 @@ def add_entry(
     collection.append(entry)
     lines.append(f"added {kind} {new_id} ({_att(witness, source)})")
 
-    new_text = _dump(doc, style)
+    new_text = _dump(doc, style, lines, contract_path)
     fd, tmp_name = tempfile.mkstemp(
         prefix=f".{contract_path.name}.", suffix=".tmp", dir=str(contract_path.parent)
     )
@@ -2125,6 +2424,134 @@ def _build_holes(doc: Any, fields: dict[str, Any]) -> tuple[str, list[CommentedM
     return name, [CommentedMap(xyz=[p[0], p[1], 0.0], **size) for p in positions]
 
 
+_MOVING_JOINTS = ("revolute", "continuous", "prismatic", "planar")
+
+
+def _impossible_parts(contract: Contract) -> list[str]:
+    """Plain lines for every shape size that is not above zero and finite, and every moving
+    joint whose axis is not three finite numbers with one of them non-zero."""
+    found: list[str] = []
+    model = contract.model
+    for link in model.links if model else ():
+        for shape in (*(link.geometry or ()), *(link.collision or ())):
+            for dim in ("size", "radius", "length"):
+                value = getattr(shape, dim)
+                for number in value if isinstance(value, tuple) else (value,):
+                    if not isinstance(number, (int, float)) or (math.isfinite(number) and number > 0):
+                        continue
+                    found.append(
+                        f"Link {link.name!r}: a {shape.kind} shape's {dim} must be above zero "
+                        f"and finite, not {number:g}."
+                    )
+    for joint in model.joints if model else ():
+        axis = joint.axis
+        if joint.type in _MOVING_JOINTS and axis is not None:
+            if not all(math.isfinite(v) for v in axis) or not any(axis):
+                found.append(
+                    f"Joint {joint.name!r}: a {joint.type} joint needs an axis of three finite "
+                    "numbers, not all zero."
+                )
+    return found
+
+
+def _plain_number_line(error: Any, loc: tuple[Any, ...], model: Any) -> str | None:
+    """The plain sentence for one pydantic error, only when its location is exactly one of: a
+    joint's own axis, a link shape's own size, radius or length, or a hole's own axis (and the
+    error is a non-finite number, a missing number or too many numbers); None for anything else."""
+    kind, what = error["type"], error.get("input")
+    count = len(what) if isinstance(what, (list, tuple)) else None
+    try:
+        if loc[0] == "joints" and loc[2:3] == ("axis",) and len(loc) in (3, 4):
+            joint = model["joints"][loc[1]]
+            name, type_ = joint["name"], joint.get("type")
+            tail = f"a {type_} joint's axis" if isinstance(type_, str) else "the joint's axis"
+            prefix, field = f"Joint {name!r}", "axis"
+        elif loc[0] == "links" and loc[2] in ("geometry", "collision") and len(loc) >= 5:
+            link = model["links"][loc[1]]
+            shape = link[loc[2]][loc[3]]
+            name, rest = link["name"], loc[4:]
+            shape_kind = shape.get("kind")
+            who = f"a {shape_kind} shape's" if isinstance(shape_kind, str) else "a shape's"
+            if rest[0] in ("size", "radius", "length"):
+                field = rest[0]
+                tail = f"{who} {field}"
+                # size: (size,) | (size, i) | (size, i, float|str); radius/length: (f,) | (f, float|str)
+                if field == "size":
+                    shapes_ok = len(rest) == 1 or (isinstance(rest[1], int) and rest[2:] in ((), ("float",), ("str",)))
+                else:
+                    shapes_ok = rest[1:] in (("float",), ("str",))
+                if not shapes_ok:
+                    return None
+            elif rest[0] == "holes" and len(rest) in (3, 4) and rest[2] == "axis":
+                field, tail = "axis", "a hole's axis"
+            else:
+                return None
+            prefix = f"Link {name!r}"
+        else:
+            return None
+    except (KeyError, IndexError, TypeError, AttributeError):
+        return None
+    if not isinstance(name, str):
+        return None
+    if kind == "finite_number" or (kind == "string_type" and field != "axis"):
+        if not isinstance(what, float) or math.isfinite(what):
+            return None
+        if field == "axis":
+            return f"{prefix}: {tail} needs three finite numbers, like 0 0 1; got {what:g}."
+        return f"{prefix}: {tail} must be above zero and finite, not {what:g}."
+    if kind in ("missing", "too_long") and count is not None and field in ("axis", "size"):
+        if kind == "missing" and not isinstance(loc[-1], int):
+            return None
+        like = "0 0 1" if field == "axis" else "0.1 0.1 0.1"
+        return f"{prefix}: {tail} needs three numbers, like {like}; got {count}."
+    return None
+
+
+def _plain_number_lines(errors: Any, model: Any, base: tuple[Any, ...] = ()) -> list[str] | None:
+    """Plain lines (one per place, repeats dropped) for a validation failure made only of
+    errors ``_plain_number_line`` understands. None when any error is something else, so the
+    caller prints the full listing it always did and no problem is hidden."""
+    lines: list[str] = []
+    for e in errors:
+        loc = (*base, *e["loc"])
+        loc = loc[1:] if loc[:1] == ("model",) else loc
+        line = _plain_number_line(e, loc, model)
+        if line is None:
+            return None
+        if line not in lines:
+            lines.append(line)
+    return lines or None
+
+
+def _refuse_new_impossible(
+    after: Contract,
+    before: Callable[[], Contract],
+    renamed: tuple[str, str, str] | None = None,
+) -> None:
+    """Refuse a write that leaves more of a shape or axis problem ``_impossible_parts`` names than
+    the file already held, counted per sentence: one more of the same bad shape is new. What is
+    already in the file loads and stays; fewer or the same number is let through. ``renamed`` is
+    (kind, old, new) for a rename: the held sentences carry the new name, so a rename adds nothing."""
+    found = _impossible_parts(after)
+    if not found:
+        return
+    try:
+        held_parts = _impossible_parts(before())
+        if renamed and renamed[0] in ("link", "joint"):
+            kind, old, new = renamed
+            head = f"{kind.capitalize()} {old!r}:"
+            held_parts = [
+                f"{kind.capitalize()} {new!r}:" + x[len(head) :] if x.startswith(head) else x
+                for x in held_parts
+            ]
+        held = Counter(held_parts)
+    except Exception:  # noqa: BLE001 - a file that does not load holds nothing to compare
+        held = Counter()
+    new = Counter(found) - held
+    if new:
+        raise EditRefusal(next(iter(new)))
+
+
 def _write_add(
     contract_path: Path,
     doc: Any,
@@ -2135,13 +2562,14 @@ def _write_add(
     lines: list[str],
     dry_run: bool,
     verb: str = "add",
+    renamed: tuple[str, str, str] | None = None,
 ) -> EditResult:
     """The validate-then-replace tail for an add that needs no supporting records."""
     _bump_anonymous_model(doc, lines)
     _bump_mesh_scale(doc, lines)
     _bump_holes(doc, lines)
     _bump_groups(doc, lines)
-    new_text = _dump(doc, style)
+    new_text = _dump(doc, style, lines, contract_path)
     fd, tmp_name = tempfile.mkstemp(
         prefix=f".{contract_path.name}.", suffix=".tmp", dir=str(contract_path.parent)
     )
@@ -2150,13 +2578,19 @@ def _write_add(
         with _fdopen_text(fd, original_text) as handle:
             handle.write(new_text)
         try:
-            load_contract(tmp_path)
+            after = load_contract(tmp_path)
         except UnsupportedSchemaVersion:
             raise
         except Exception as error:
+            cause = error.__cause__
+            model = doc.get("model") if hasattr(doc, "get") else None
+            plain = _plain_number_lines(cause.errors(), model) if isinstance(cause, ValidationError) else None
+            if plain:
+                raise EditRefusal(" ".join(plain)) from error
             raise EditRefusal(
                 f"{verb} {kind} {label!r} invalid: {_named(error, tmp_path, contract_path)}"
             ) from error
+        _refuse_new_impossible(after, lambda: load_contract(contract_path), renamed)
         diff = "".join(
             difflib.unified_diff(
                 original_text.replace("\r\n", "\n").splitlines(keepends=True),
@@ -2193,10 +2627,21 @@ def _lockfile_model(doc: Any, *, create: bool) -> CommentedMap:
 
 def _rehash(model: CommentedMap, source: str, witness: str | None, locked_at: dt.date) -> None:
     """Write the structure hash the loader would derive, and stamp who changed the tree."""
+    def parts(name: str, cls: Any) -> list[Any]:
+        out = []
+        for i, entry in enumerate(model.get(name) or []):
+            try:
+                out.append(cls.model_validate(dict(entry)))
+            except ValidationError as bad:
+                plain = _plain_number_lines(bad.errors(), model, (name, i))
+                if plain:
+                    raise EditRefusal(" ".join(plain)) from bad
+                raise
+        return out
+
     try:
-        links = [schema.Link.model_validate(dict(x)) for x in model.get("links") or []]
-        joints = [schema.Joint.model_validate(dict(x)) for x in model.get("joints") or []]
-    except ValueError as error:
+        links, joints = parts("links", schema.Link), parts("joints", schema.Joint)
+    except ValidationError as error:
         raise EditRefusal(f"the model would be invalid: {error}") from error
     model["structure_hash"] = _model_structure_hash(links, joints)
     _stamp_add_provenance(model, source=source, witness=witness, locked_at=locked_at)
@@ -3172,7 +3617,16 @@ def rename_entry(
         f"({_att(witness, source)})"
     )
     return _write_add(
-        contract_path, doc, style, original_text, new, kind, [line], dry_run, verb="rename"
+        contract_path,
+        doc,
+        style,
+        original_text,
+        new,
+        kind,
+        [line],
+        dry_run,
+        verb="rename",
+        renamed=(kind, old, new),
     )
 
 
@@ -3319,7 +3773,7 @@ def _add_battery_entry(
     stamp = " ".join(stamp.split())  # one comment line, as in `_stamp_comment_provenance`
     topology.yaml_set_comment_before_after_key("battery", before=stamp, indent=2)
 
-    new_text = _dump(doc, style)
+    new_text = _dump(doc, style, None, contract_path)
     fd, tmp_name = tempfile.mkstemp(
         prefix=f".{contract_path.name}.", suffix=".tmp", dir=str(contract_path.parent)
     )
@@ -3364,8 +3818,24 @@ def _ensure_list(doc: Any, segments: list[str]) -> list:
     return node
 
 
+def _refuse_accepted_twice(collection: list, row: dict) -> None:
+    """One id can carry several findings: only a row with the same id and the same words is a duplicate."""
+    from lockwire.checks import canonical_observed
+
+    words = canonical_observed(str(row.get("observed", "")))
+    if any(
+        isinstance(x, dict)
+        and x.get("id") == row["id"]
+        and canonical_observed(str(x.get("observed", ""))) == words
+        for x in collection
+    ):
+        raise EditRefusal(f"{row['id']!r} is already accepted at its current value")
+
+
 def _refuse_duplicate(collection: list, new_id: str, kind: str) -> None:
     if any(isinstance(x, dict) and x.get("id") == new_id for x in collection):
+        if kind == "accepted":
+            raise EditRefusal(f"{new_id!r} is already accepted at its current value")
         raise EditRefusal(f"{kind} {new_id!r} already exists")
 
 
@@ -3565,6 +4035,15 @@ def _build_family(fields: dict[str, Any]) -> CommentedMap:
     return entry
 
 
+def _model_name(text: str) -> str:
+    """The part's name as the lock records it: the schema's own rules, said as a refusal."""
+    try:
+        return schema.DeviceModel.model_validate({"id": "m", "family": "f", "name": text}).name or ""
+    except ValidationError as error:
+        said = error.errors()[0]["msg"].removeprefix("Value error, ")
+        raise EditRefusal(f"the part's name {shown_name(text)}: {said}") from error
+
+
 def _build_model(fields: dict[str, Any], doc: Any) -> CommentedMap:
     for required in ("id", "family"):
         if not fields.get(required):
@@ -3583,6 +4062,8 @@ def _build_model(fields: dict[str, Any], doc: Any) -> CommentedMap:
     entry = CommentedMap()
     entry["id"] = fields["id"]
     entry["family"] = family_ref
+    if fields.get("model_name") is not None:
+        entry["name"] = _model_name(fields["model_name"])
     input_min = fields.get("input_voltage_min")
     input_max = fields.get("input_voltage_max")
     if input_min or input_max:
@@ -3701,7 +4182,7 @@ def _require_unit(unit: str | None, accepted: tuple[str, ...], *, what: str) -> 
         )
     if unit.strip() not in accepted:
         raise EditRefusal(
-            f"--unit {unit.strip()!r} is not accepted for {what}; give one of {', '.join(accepted)}"
+            f"--unit {unit.strip()!r} is not accepted for {what}: give one of {', '.join(accepted)}."
         )
     return unit.strip()
 
@@ -3727,7 +4208,7 @@ def _link_tree(contract: Any) -> tuple[dict[str, str], dict[str, str], set[str]]
     """
     if contract.model is None:
         raise EditRefusal(
-            "this contract records no model, so there is no link tree to edit: "
+            "this lockfile records no model, so there is no link tree to edit: "
             "run 'lockwire start <urdf>' or 'lockwire init' against a model first"
         )
     parent_of: dict[str, str] = {}
@@ -4041,7 +4522,7 @@ def reparent(
         raise EditRefusal(
             f"re-parenting link {name!r} onto {to!r} closes a CYCLE in the link tree: "
             f"{to!r} already sits below {name!r} ({below}). A cycle in the link tree makes "
-            "every later tree walk in the contract either stop early or report no transform "
+            "every later tree walk in the lockfile either stop early or report no transform "
             "at all, so it is refused rather than written"
         )
     anchor = _chain_to_root(parent_of, name)[-1]

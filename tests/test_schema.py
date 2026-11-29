@@ -1,5 +1,7 @@
 import datetime as dt
+import importlib.util
 import json
+import re
 import subprocess
 import sys
 import textwrap
@@ -238,7 +240,7 @@ def test_fixture_loads_and_round_trips(clean_contract, tmp_path):
     out = tmp_path / "roundtrip.yaml"
     save_contract(clean_contract, out)
     # MUTATION-BITE: catches save/load dropping or changing existing contract fields.
-    assert load_contract(out) == clean_contract
+    assert load_contract(out) == clean_contract.model_copy(update={"schema_version": "0.8"})  # a save moves it up
 
 
 def test_printed_link_printer_round_trips_and_is_none_when_absent(clean_contract, tmp_path):
@@ -372,7 +374,7 @@ def test_v02_round_trip_preserves_every_new_field(tmp_path):
     out = tmp_path / "rich-roundtrip.yaml"
     save_contract(contract, out)
     # MUTATION-BITE: catches any new field omitted by serialization or validation.
-    assert load_contract(out) == contract
+    assert load_contract(out) == contract.model_copy(update={"schema_version": "0.8"})  # a save moves it up
 
 
 def _datasheet_provenance() -> dict:
@@ -489,7 +491,7 @@ def test_a_contract_with_review_notes_round_trips(tmp_path):
     )
     out = tmp_path / "review-roundtrip.yaml"
     save_contract(contract, out)
-    assert load_contract(out) == contract
+    assert load_contract(out) == contract.model_copy(update={"schema_version": "0.8"})  # a save moves it up
 
 
 def test_a_contract_with_no_reviews_key_writes_back_with_no_reviews_key(tmp_path):
@@ -881,17 +883,17 @@ def test_resolve_paths(clean_contract):
 
 def test_minimal_contract_valid():
     contract = Contract(robot=RobotInfo(name="bare"))
-    # MUTATION-BITE: catches failure to advance the authored contract default to v0.7.
-    assert contract.schema_version == "0.7"
+    # MUTATION-BITE: catches failure to advance the authored contract default to v0.8.
+    assert contract.schema_version == "0.8"
 
 
 def test_v04_upgrade_is_pure_and_legacy_documents_remain_legacy():
     legacy = {"schema_version": "0.2", "robot": {"name": "legacy"}}
     proposal = upgrade_contract_document(legacy)
     assert legacy["schema_version"] == "0.2"
-    assert proposal["schema_version"] == "0.7"
+    assert proposal["schema_version"] == "0.8" and list(proposal)[-1] == "lockfile_end"
     assert Contract.model_validate(legacy).schema_version == "0.2"
-    assert "schema_version: '0.7'" in upgrade_contract_text(
+    assert "schema_version: '0.8'" in upgrade_contract_text(
         'schema_version: "0.3"\nrobot:\n  name: legacy\n'
     )
 
@@ -1932,7 +1934,7 @@ def test_all_fixtures_still_load_after_why_max_rate(fixture):
     schema version bump."""
     from lockwire.schema import SCHEMA_VERSION
 
-    assert SCHEMA_VERSION == "0.7"
+    assert SCHEMA_VERSION == "0.8"
     contract = load_contract(Path(__file__).parent / "fixtures" / fixture)
     for model in contract.device_models:
         for band in model.hard_limits.values():
@@ -1984,7 +1986,7 @@ def test_unsupported_schema_version_raises_typed(tmp_path):
     still loads."""
     from lockwire.schema import SUPPORTED_SCHEMA_VERSIONS, UnsupportedSchemaVersion
 
-    for version in ("0.1", "0.8"):
+    for version in ("0.1", "0.9"):
         with pytest.raises(UnsupportedSchemaVersion) as caught:
             load_contract(_contract_at_version(tmp_path, version))
         assert caught.value.found == version
@@ -2077,7 +2079,7 @@ def test_save_contract_is_a_fresh_dump_and_atomic(tmp_path, monkeypatch):
     path = tmp_path / "c.yaml"
     path.write_bytes(src.read_bytes())
     save_contract(load_contract(path), path)
-    assert load_contract(path) == load_contract(src)
+    assert load_contract(path) == load_contract(src).model_copy(update={"schema_version": "0.8"})  # a save moves it up
 
     original = path.read_bytes()
 
@@ -2121,7 +2123,7 @@ def test_missing_schema_version_is_one_default_for_load_and_upgrade():
     """a keyless document means the latest version in load and in upgrade."""
     text = "robot:\n  name: r\nstructural: {}\n"
     doc = YAML().load(text)
-    assert upgrade_contract_document(dict(doc))["schema_version"] == "0.7"
+    assert upgrade_contract_document(dict(doc))["schema_version"] == "0.8"
     assert "schema_version" in upgrade_contract_text("robot:\n  name: r\n")
 
 
@@ -2223,7 +2225,11 @@ def test_v05_upgrade_changes_only_the_version_line(was):
         old = old.replace("\n", eol)
         new = upgrade_contract_text(old).splitlines(True)
         changed = [d for d in difflib.ndiff(old.splitlines(True), new) if d[0] in "+-"]
-        assert changed == [f'- schema_version: "{was}"{eol}', f'+ schema_version: "0.7"{eol}']
+        assert changed == [
+            f'- schema_version: "{was}"{eol}',
+            f'+ schema_version: "0.8"{eol}',
+            f"+ lockfile_end: complete{eol}",  # the end line, added last
+        ]
 
 
 # ---------------------------------------------------------------- electrical optional group
@@ -2293,7 +2299,7 @@ def test_f1a_every_field_round_trips_through_save_contract(tmp_path):
     out = tmp_path / "f1a.yaml"
     save_contract(Contract.model_validate(data), out)
     reloaded = load_contract(out).model_dump(mode="json", exclude_none=True)
-    assert reloaded == data
+    assert reloaded == {**data, "schema_version": "0.8"}  # a save moves it up
     top = reloaded["topology"]
     assert top["wires"][0]["length_m"] == 0.4 and top["protection"][0]["protects"] == [
         "rail.pm02-5v"
@@ -2325,7 +2331,7 @@ def test_f1a_reader_refuses_a_key_it_does_not_know_and_names_it():
     """An older reader meets a newer file through extra="forbid": the plain error names the key."""
     data = _f1a_data()
     data["topology"]["protection"][0]["melt_curve_id"] = "x"
-    with pytest.raises(ContractError, match=r"topology/protection/0/melt_curve_id: unknown key"):
+    with pytest.raises(ContractError, match=r"topology/protection/fuse.main/melt_curve_id: unknown key"):
         load_contract_bytes(json.dumps(data).encode(), name="lockfile")
 
 
@@ -2377,7 +2383,7 @@ def test_f1b_every_field_round_trips_through_save_contract(tmp_path):
     data = _f1b_data()
     out = tmp_path / "f1b.yaml"
     save_contract(Contract.model_validate(data), out)
-    assert load_contract(out).model_dump(mode="json", exclude_none=True) == data
+    assert load_contract(out).model_dump(mode="json", exclude_none=True) == {**data, "schema_version": "0.8"}
 
 
 @pytest.mark.parametrize(
@@ -2460,7 +2466,10 @@ def test_f1e_every_field_round_trips_through_save_contract(tmp_path):
     data = _f1e_data()
     out = tmp_path / "f1e.yaml"
     save_contract(Contract.model_validate(data), out)
-    assert load_contract(out).model_dump(mode="json", exclude_none=True, by_alias=True) == data
+    assert load_contract(out).model_dump(mode="json", exclude_none=True, by_alias=True) == {
+        **data,
+        "schema_version": "0.8",  # a save moves it up
+    }
     assert "from: idle" in out.read_text()
 
 
@@ -2486,7 +2495,7 @@ def _drop_channel(d):
 @pytest.mark.parametrize(
     "edit, match",
     [
-        (_drop_channel, r"assertions/0/channel"),
+        (_drop_channel, r"assertions/a.vbus/channel"),
         (lambda d: d["assertions"][0].update(window_s=0.0), "window_s"),
         (lambda d: d["model"]["links"][1]["material"].update(density_kg_m3=0.0), "density"),
         (lambda d: d["modes"]["transitions"].append({"from": "run", "to": "fly"}), "fly"),
@@ -2577,7 +2586,10 @@ def test_f1c_every_field_round_trips_and_writes_from(tmp_path):
     data = _f1c_data()
     out = tmp_path / "f1c.yaml"
     save_contract(load_contract_bytes(json.dumps(data).encode()), out)
-    assert load_contract(out).model_dump(mode="json", exclude_none=True, by_alias=True) == data
+    assert load_contract(out).model_dump(mode="json", exclude_none=True, by_alias=True) == {
+        **data,
+        "schema_version": "0.8",  # a save moves it up
+    }
     assert "from:" in out.read_text() and "from_" not in out.read_text()
 
 
@@ -2620,7 +2632,7 @@ def test_f1c_wire_with_neither_rail_nor_ends_makes_check_exit_2_with_one_line(tm
     lock.write_text(json.dumps(data))
     result = CliRunner().invoke(app, ["check", str(lock)])
     assert result.exit_code == 2 and result.output.strip().splitlines() == [
-        "lock.yaml: topology/wires/1: wire 'wire.tx' has no rail and no from/to pins: give it one"
+        "lock.yaml: topology/wires/wire.tx: wire 'wire.tx' has no rail and no from/to pins: give it one"
     ]
 
 
@@ -2634,7 +2646,10 @@ def _gaugeless_signal_data() -> dict:
 def test_signal_wire_without_gauge_loads_and_round_trips(tmp_path):
     data, out = _gaugeless_signal_data(), tmp_path / "sig.yaml"
     save_contract(load_contract_bytes(json.dumps(data).encode()), out)
-    assert load_contract(out).model_dump(mode="json", exclude_none=True, by_alias=True) == data
+    assert load_contract(out).model_dump(mode="json", exclude_none=True, by_alias=True) == {
+        **data,
+        "schema_version": "0.8",  # a save moves it up
+    }
     assert "awg" not in out.read_text().split("wire.tx")[1]
 
 
@@ -2662,7 +2677,7 @@ def test_check_is_clean_on_power_wire_plus_gaugeless_signal_wire(tmp_path):
 def test_f1c_reader_refuses_a_key_it_does_not_know_and_names_it():
     data = _f1c_data()
     data["devices"][0]["connectors"][0]["pins"][0]["drive_strength"] = "high"
-    with pytest.raises(ContractError, match=r"connectors/0/pins/0/drive_strength: unknown key"):
+    with pytest.raises(ContractError, match=r"connectors/j1/pins/0/drive_strength: unknown key"):
         load_contract_bytes(json.dumps(data).encode(), name="lockfile")
 
 
@@ -2703,7 +2718,7 @@ def test_f1ds_every_field_round_trips_through_save_contract(tmp_path):
     save_contract(first, out)
     dump = {"mode": "json", "exclude_none": True}
     again = load_contract(out).to_file_data(**dump)  # memory is resolved, the file is not
-    assert again == first.to_file_data(**dump)
+    assert again == {**first.to_file_data(**dump), "schema_version": "0.8"}  # a save moves it up
     assert again["model"]["links"][1]["geometry"][0]["size"][2] == "arm_len"
 
 
@@ -2749,19 +2764,20 @@ def test_f1ds_reader_refuses_a_key_it_does_not_know_and_names_it():
 # ---------------------------------------------------------------- format 0.7
 
 
-def test_version_a_new_file_writes_07_and_a_06_file_loads_and_stays_06(tmp_path):
+def test_version_a_new_file_writes_08_and_a_06_file_loads_and_stays_06_until_written(tmp_path):
     out = tmp_path / "new.yaml"
     save_contract(Contract(robot=RobotInfo(name="fresh")), out)
-    assert 'schema_version: "0.7"' in out.read_text() or "schema_version: '0.7'" in out.read_text()
+    assert 'schema_version: "0.8"' in out.read_text() or "schema_version: '0.8'" in out.read_text()
+    assert out.read_text().endswith("lockfile_end: complete\n")
     old = _contract_at_version(tmp_path, "0.6")
     assert load_contract(old).schema_version == "0.6"
 
 
-def test_version_upgrade_of_a_06_file_changes_only_the_version_line():
+def test_version_upgrade_of_a_06_file_changes_only_the_version_line_and_adds_the_end_line():
     text = 'schema_version: "0.6"  # keep me\nrobot:\n  name: r\n'
     new = upgrade_contract_text(text)
-    assert new.splitlines()[0] == 'schema_version: "0.7"  # keep me'
-    assert new.splitlines()[1:] == text.splitlines()[1:]
+    assert new.splitlines()[0] == 'schema_version: "0.8"  # keep me'
+    assert new.splitlines()[1:] == [*text.splitlines()[1:], "lockfile_end: complete"]
 
 
 def test_version_07_file_with_an_unknown_field_is_refused_naming_it():
@@ -2807,7 +2823,7 @@ def test_cad04_pattern_round_trips_and_unknown_key_is_refused(tmp_path):
     dump = {"mode": "json", "exclude_none": True}
     assert load_contract(out).to_file_data(**dump)["patterns"] == data["patterns"]
     data["patterns"][0]["spacing"] = 1
-    with pytest.raises(ContractError, match=r"patterns/0/spacing: unknown key"):
+    with pytest.raises(ContractError, match=r"patterns/p/spacing: unknown key"):
         load_contract_bytes(json.dumps(data).encode())
 
 
@@ -2902,3 +2918,328 @@ def test_a_missing_field_is_named_by_its_slash_path_as_edits_name_it():
     with pytest.raises(ContractError) as error:
         load_contract_bytes(text.getvalue().encode(), name="lock.yaml")
     assert "lock.yaml: devices/0/id is missing" in error.value.lines, error.value.lines
+
+
+def test_enforcement_is_not_drift_hash_without_declared_facts_is_unchanged():
+    # The literal was computed on main before 054-41 (no enforced_by, no acceleration).
+    from lockwire.schema import Joint, Link, _model_structure_hash
+
+    base = {"name": "j", "type": "revolute", "parent": "a", "child": "b", "axis": [0, 0, 1]}
+    lim = {"lower": -1.0, "upper": 1.0, "effort": 10.0, "velocity": 2.0}
+    links = [Link(name="a"), Link(name="b")]
+    pinned = "7bd3b14f2e40094a0027d9abadd6d628067590f7eb91394a997a950450f66e14"
+    assert _model_structure_hash(links, [Joint.model_validate(base | {"limits": lim})]) == pinned
+    declared = lim | {f"{f}_enforced_by": "driver" for f in ("lower", "upper", "effort", "velocity")}
+    declared["acceleration"] = 5.0
+    assert _model_structure_hash(links, [Joint.model_validate(base | {"limits": declared})]) == pinned
+
+
+def _drone_lines(edit):
+    import io
+
+    from lockwire.schema import load_contract_bytes
+    from lockwire.start_operation import EXAMPLES
+
+    yaml = YAML()
+    data = yaml.load((EXAMPLES / "drone" / "contract.yaml").read_text())
+    edit(data)
+    text = io.StringIO()
+    yaml.dump(data, text)
+    with pytest.raises(ContractError) as error:
+        load_contract_bytes(text.getvalue().encode(), name="lock.yaml")
+    return error.value.lines
+
+
+def test_load_error_names_a_device_and_a_rail_by_id_not_position():
+    ids = {}
+
+    def edit(data):
+        ids["device"], ids["rail"] = data["devices"][1]["id"], data["topology"]["rails"][0]["id"]
+        data["devices"][1]["bogus"] = 1
+        data["topology"]["rails"][0]["bogus"] = 1
+
+    lines = _drone_lines(edit)
+    assert any(ln.startswith(f"lock.yaml: devices/{ids['device']}/bogus") for ln in lines), lines
+    assert any(ln.startswith(f"lock.yaml: topology/rails/{ids['rail']}/bogus") for ln in lines), lines
+    assert not any("devices/1/" in ln or "rails/0/" in ln for ln in lines), lines
+
+
+def test_load_error_keeps_position_for_a_list_without_ids_and_when_the_id_is_the_problem():
+    def edit(data):
+        data["model"]["links"][0]["bogus"] = 1
+        del data["devices"][0]["id"]
+        data["devices"][1]["id"] = "a/b"
+        data["devices"][1]["bogus"] = 1
+
+    lines = _drone_lines(edit)
+    assert any(ln.startswith("lock.yaml: model/links/0/bogus") for ln in lines), lines
+    assert "lock.yaml: devices/0/id is missing" in lines, lines
+    assert any(ln.startswith("lock.yaml: devices/1/bogus") for ln in lines), lines  # a "/" in an id stays a position
+
+
+def test_load_error_on_a_malformed_list_item_keeps_todays_message():
+    def edit(data):
+        data["devices"][0] = "not a mapping"
+        data["devices"][1]["id"] = 7
+
+    lines = _drone_lines(edit)
+    assert any(ln.startswith("lock.yaml: devices/0") for ln in lines), lines
+    assert any(ln.startswith("lock.yaml: devices/1/id") for ln in lines), lines
+
+
+# ---- S10: lock format 0.8 ends with `lockfile_end: complete`; a cut-short lock is refused.
+
+END_LINE = "lockfile_end: complete\n"
+
+
+def _arm_power_08(tmp_path):
+    from lockwire.start_operation import write_example
+
+    path = tmp_path / "lock.yaml"
+    write_example("arm-power", path)
+    return path, path.read_bytes()
+
+
+def _refusal_of(raw: bytes) -> str:
+    from lockwire.schema import LockfileCutShort, load_contract_bytes
+
+    with pytest.raises(LockfileCutShort) as caught:
+        load_contract_bytes(raw, name="lock.yaml")
+    return str(caught.value)
+
+
+def test_lockfile_end_whole_08_lock_loads_and_ends_with_the_line(tmp_path):
+    from lockwire.schema import SCHEMA_VERSION, load_contract_bytes
+
+    _, raw = _arm_power_08(tmp_path)
+    assert SCHEMA_VERSION == "0.8" and raw.decode().endswith(END_LINE)
+    assert load_contract_bytes(raw).schema_version == "0.8"
+
+
+def test_lockfile_end_missing_is_refused_as_cut_short(tmp_path):
+    _, raw = _arm_power_08(tmp_path)
+    cut = raw.decode().removesuffix(END_LINE)
+    assert _refusal_of(cut.encode()) == (
+        "lock.yaml looks cut short: its last line, lockfile_end: complete, is missing. "
+        "Restore it from git. If you removed that line yourself, put it back as the last line."
+    )
+
+
+def test_lockfile_end_cut_inside_the_line_is_refused(tmp_path):
+    _, raw = _arm_power_08(tmp_path)
+    assert "looks cut short" in _refusal_of(raw[: -len("lete\n")])  # lockfile_end: comp
+
+
+def test_lockfile_end_with_a_section_typed_after_it_is_refused(tmp_path):
+    _, raw = _arm_power_08(tmp_path)
+    assert _refusal_of(raw + b"assertions: []\n") == (
+        "lock.yaml: something comes after lockfile_end: complete. "
+        "Move `lockfile_end: complete` to the end of the file."
+    )
+
+
+def test_lockfile_end_in_an_older_file_is_refused(tmp_path):
+    _, raw = _arm_power_08(tmp_path)
+    older = raw.decode().replace("schema_version: '0.8'", "schema_version: '0.7'", 1)
+    older = older.replace('schema_version: "0.8"', 'schema_version: "0.7"', 1)
+    assert "schema_version: '0.7'" in older or 'schema_version: "0.7"' in older
+    assert "belongs to lockfile format 0.8 only (this file says 0.7)" in _refusal_of(older.encode())
+
+
+def test_lockfile_end_refusal_reaches_the_cli_as_one_line_with_no_verdict(tmp_path):
+    from typer.testing import CliRunner
+
+    from lockwire.cli import app
+
+    path, raw = _arm_power_08(tmp_path)
+    path.write_bytes(raw.decode().removesuffix(END_LINE).encode())
+    result = CliRunner().invoke(app, ["check", str(path)])
+    assert result.exit_code == 2
+    assert result.output.count("\n") <= 2 and "looks cut short" in " ".join(result.output.split())
+    assert "NO-GO" not in result.output and "Passed" not in result.output
+
+
+def test_old_locks_unchanged_every_example_and_fixture_loads_without_the_end_line():
+    """DW2: a lock with no end line (0.2 to 0.7, or no version line) is never refused as cut
+    short, and reading it does not touch the file. The verdicts are pinned in test_format_compat."""
+    from lockwire.schema import LockfileCutShort, load_contract_bytes
+
+    root = Path(__file__).parents[1]
+    names = json.loads((root / "tests/fixtures/format_compat_verdicts.json").read_text())
+    seen = 0
+    for rel in names:
+        path = root / rel
+        if not path.exists():
+            continue
+        before = path.read_bytes()
+        try:
+            load_contract_bytes(before, name=path.name)
+        except LockfileCutShort:
+            pytest.fail(f"{rel} was refused as cut short")
+        except Exception:  # noqa: BLE001 - a fixture that is bad for another reason
+            pass
+        assert path.read_bytes() == before
+        seen += 1
+    assert seen > 20
+
+
+def test_lockfile_end_cut_points_none_of_every_7th_byte_or_line_end_loads(tmp_path):
+    """DW4: the whole file loads; no cut of it does."""
+    from lockwire.schema import load_contract_bytes
+
+    _, raw = _arm_power_08(tmp_path)
+    load_contract_bytes(raw)
+    cuts = set(range(0, len(raw), 7)) | {i + 1 for i, byte in enumerate(raw) if byte == 10}
+    cuts.discard(len(raw))
+    cuts.discard(len(raw) - 1)  # only the last newline lost: the end line is whole, so this is not a cut
+    assert raw.endswith(END_LINE.encode()) and _loads(raw[:-1])
+    loaded = [n for n in sorted(cuts) if _loads(raw[:n])]
+    assert len(cuts) > 300 and loaded == []
+
+
+def _loads(raw: bytes) -> bool:
+    from lockwire.schema import load_contract_bytes
+
+    try:
+        load_contract_bytes(raw)
+    except Exception:  # noqa: BLE001 - any refusal is the right answer
+        return False
+    return True
+
+
+def test_lockfile_end_upgrade_of_a_flow_style_lock_still_ends_with_the_line():
+    """A lock written as one {...} mapping cannot take a line after it: the upgrade dumps instead."""
+    from lockwire.schema import load_contract_bytes, upgrade_contract_text
+
+    text = '{"schema_version": "0.7", "robot": {"name": "x"}}\n'
+    out = upgrade_contract_text(text)
+    assert load_contract_bytes(out.encode()).schema_version == "0.8"
+    assert "lockfile_end: complete" in out and "0.8" in out  # a flow mapping: the end line is its last key
+
+
+def test_lockfile_end_twice_and_a_second_document_are_refused_in_plain_words(tmp_path):
+    _, raw = _arm_power_08(tmp_path)
+    assert _refusal_of(raw + b"lockfile_end: complete\n") == (
+        "lock.yaml: lockfile_end appears more than once. Keep one `lockfile_end: complete` line, as the last line of the file."
+    )
+    assert _refusal_of(raw + b"---\nrobot: {name: x}\n") == (
+        "lock.yaml: the file holds a second document after a `---` line, and a lock is one document. "
+        "Remove the `---` line and what follows it (or move that text into the lock above `lockfile_end: complete`)."
+    )
+
+
+def test_lockfile_end_twice_through_the_cli_is_one_plain_line_with_exit_2(tmp_path):
+    from typer.testing import CliRunner
+
+    from lockwire.cli import app
+
+    path, raw = _arm_power_08(tmp_path)
+    path.write_bytes(raw + b"lockfile_end: complete\n")
+    result = CliRunner().invoke(app, ["check", str(path)])
+    said = " ".join(result.output.split())
+    assert result.exit_code == 2 and "lockfile_end appears more than once" in said and "duplicate key" not in said
+    argv = ["add", "param", str(path), "--name", "p", "--value", "1", "--source", "s", "--witness", "Pat"]
+    edit_result = CliRunner().invoke(app, argv)
+    assert edit_result.exit_code == 2 and "lockfile_end appears more than once" in " ".join(edit_result.output.split())
+
+
+# ---- a model's own name (device_models[].name), lock format 0.8 -------------------------
+
+
+def _arm_power_with_name(tmp_path, name="Raspberry Pi 5", version="0.8"):
+    """The arm-power example with its first model named, as text; the version line says ``version``."""
+    path, raw = _arm_power_08(tmp_path)
+    text = raw.decode()
+    first = re.search(r"^device_models:\n- id: (\S+)\n", text, re.MULTILINE)
+    assert first, "arm-power starts its models with an id line"
+    text = text[: first.end()] + f"  name: {name}\n" + text[first.end() :]
+    if version != "0.8":
+        text = re.sub(r"schema_version: (['\"])0\.8\1", f"schema_version: {version!r}", text, count=1)
+        text = text.removesuffix(END_LINE)
+    return text, first[1]
+
+
+def test_model_name_is_read_from_a_08_lock(tmp_path):
+    from lockwire.schema import load_contract_bytes
+
+    text, model_id = _arm_power_with_name(tmp_path, "  Raspberry Pi 5 ")
+    contract = load_contract_bytes(text.encode(), name="lock.yaml")
+    assert contract.device_model(model_id).name == "Raspberry Pi 5"  # trimmed
+    assert all(m.name is None for m in contract.device_models if m.id != model_id)
+
+
+def test_model_name_in_an_older_lock_is_refused_with_the_upgrade_line(tmp_path):
+    from lockwire.schema import load_contract_bytes
+
+    text, _ = _arm_power_with_name(tmp_path, version="0.7")
+    with pytest.raises(Exception) as caught:
+        load_contract_bytes(text.encode(), name="lock.yaml")
+    said = " ".join(str(caught.value).split())
+    assert "device_models name needs lockfile format 0.8" in said and "lockwire upgrade" in said
+
+
+@pytest.mark.parametrize("bad", ["''", '"a\\nb"', '"a\\u0007b"', "x" * 81])
+def test_model_name_must_be_plain_short_text(tmp_path, bad):
+    from lockwire.schema import load_contract_bytes
+
+    text, _ = _arm_power_with_name(tmp_path, bad)
+    with pytest.raises(Exception, match="model name"):
+        load_contract_bytes(text.encode(), name="lock.yaml")
+
+
+def _alike(rel, tmp_path, *, named):
+    """The fixture ``rel`` sealed to 0.8 in a scratch folder next to symlinks of its siblings;
+    ``named``: every device model gets a name. None when the fixture has no models or cannot move up."""
+    from lockwire.schema import _yaml, seal_document
+
+    src = Path(__file__).parents[1] / rel
+    # the public snapshot removes some fixtures the verdict list names (name built indirectly so its
+    # drop pass keeps this file); only the public tree (Pro package absent) may skip a missing one
+    if not src.exists() and importlib.util.find_spec("lockwire" + "_pro") is None:
+        return None
+    doc = _yaml().load(src.read_text())
+    if not isinstance(doc, dict) or not doc.get("device_models"):
+        return None
+    try:
+        seal_document(doc)
+    except ValueError:
+        return None
+    folder = tmp_path / ("named" if named else "plain") / rel.replace("/", "_") / src.parent.name
+    folder.mkdir(parents=True)
+    for sibling in src.parent.iterdir():
+        if sibling != src:
+            (folder / sibling.name).symlink_to(sibling)
+    if named:
+        for model in doc["device_models"]:
+            model["name"] = f"Part {model['id']}"
+    with (folder / src.name).open("w") as handle:
+        _yaml().dump(doc, handle)
+    return folder / src.name
+
+
+def test_name_changes_no_verdict(tmp_path):
+    """DW3: every bundled example and fixture checks the same, exit code, verdict and findings,
+    with names on its models as without (both sealed to 0.8, so only the name differs)."""
+    from typer.testing import CliRunner
+
+    from lockwire.cli import app
+
+    names = json.loads((Path(__file__).parent / "fixtures/format_compat_verdicts.json").read_text())
+    compared = 0
+    for rel in names:
+        plain, named = _alike(rel, tmp_path, named=False), _alike(rel, tmp_path, named=True)
+        if plain is None or named is None:
+            continue
+        runs = []
+        for path in (plain, named):
+            out = path.with_suffix(".json")
+            result = CliRunner().invoke(app, ["check", str(path), "--json", str(out)])
+            doc = json.loads(out.read_text()) if out.exists() else {}
+            findings = json.dumps(doc.get("findings"), sort_keys=True)  # the scratch folder's path is not a finding
+            for root in (path.parent.parent, path.parent.parent.resolve()):
+                findings = findings.replace(str(root), "")
+            runs.append((result.exit_code, doc.get("verdict"), findings))
+        assert runs[0] == runs[1], rel
+        compared += 1
+    paid = importlib.util.find_spec("lockwire" + "_pro") is not None  # the public copy has four fewer fixtures
+    assert compared > 20 if paid else compared >= 20

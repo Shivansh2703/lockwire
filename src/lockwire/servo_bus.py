@@ -24,6 +24,7 @@ import os
 import time
 from pathlib import Path
 
+from lockwire.confine import refuse_lockfiles
 from lockwire.hw import plain_yaml
 
 MANIFEST = "manifest.yaml"  # a recording folder: these two files (Pro recording.py reads them)
@@ -180,6 +181,7 @@ def record_servos(
     """Record the bus into `out` (manifest.yaml + samples.jsonl); returns the manifest. A bus
     that fails mid-recording still writes what was read (marked partial), then raises."""
     check_rate(rate_hz)
+    refuse_lockfiles([out / SAMPLES, out / MANIFEST])
     if kind == "dxl":
         from lockwire import servo_bus_dxl as dxl
 

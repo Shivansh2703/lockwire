@@ -35,6 +35,14 @@ class SceneRefusal(ValueError):
     defect and the remedy. The CLI maps this to exit 2."""
 
 
+class SceneXacroRefusal(SceneRefusal):
+    """The scene's xacro could not be expanded here (unresolved include, argument or package)."""
+
+
+class SceneChangedRefusal(SceneRefusal):
+    """The model or one of its meshes no longer matches what the lockfile recorded."""
+
+
 @dataclass(frozen=True)
 class ScenePart:
     node: str

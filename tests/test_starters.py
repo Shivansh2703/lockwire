@@ -6,6 +6,7 @@ import pytest
 from ruamel.yaml import YAML
 from typer.testing import CliRunner
 
+import lockwire
 import lockwire.start_operation as ops
 from lockwire.cli import app
 from lockwire.copy import human_name
@@ -241,6 +242,28 @@ def test_every_starter_opens_go_with_no_violation(name, tmp_path, monkeypatch):
     assert len(doc.get("accepted") or []) == len(rows)
 
 
+@pytest.mark.parametrize("name", ["arm", "quadruped", "rover"])
+def test_shipped_starter_urdf_is_the_locked_file_and_checks_offline(name, tmp_path, monkeypatch):
+    """The starter's URDF sits beside the lock with its licence notice; check re-reads it, no web link."""
+    import hashlib
+
+    monkeypatch.chdir(tmp_path)
+    assert runner.invoke(app, ["start", "--example", name]).exit_code == 0
+    c = load_contract(tmp_path / "lockwire.yaml")
+    model = tmp_path / c.model.source
+    assert not c.model.source.startswith("http") and model.is_file()
+    assert hashlib.sha256(model.read_bytes()).hexdigest() == c.model.source_sha256
+    assert (tmp_path / f"{c.model.source}.NOTICE").is_file()
+    folder = Path(lockwire.__file__).parent / "examples" / name
+    for part in (*folder.glob("*.urdf"), *folder.glob("*.xacro")):  # a model of two files ships both
+        assert (tmp_path / part.name).read_bytes() == part.read_bytes()
+        assert (tmp_path / f"{part.name}.NOTICE").is_file()
+    assert "raw.githubusercontent.com" in c.model.provenance.note  # where it came from, kept
+    out = runner.invoke(app, ["check", "lockwire.yaml", "--all"])
+    assert out.exit_code == 0 and "web link" not in out.output
+    assert "links and joints unchanged since the lock" in out.output  # structure hash matches
+
+
 def test_servo_bench_arm_fails_the_servo_check_on_the_wrist_only():
     from lockwire.checks import check_servo_stall
 
@@ -271,16 +294,20 @@ def test_servo_stall_command_names_the_lockfile_as_runnable_and_the_app_by_file_
     )
 
 
-def test_start_example_copy_differs_from_the_shipped_file_by_the_version_line_only(tmp_path):
+def test_start_example_copy_differs_from_the_shipped_file_by_the_version_and_end_lines_only(tmp_path):
     for name in ops.example_names():
         out = Path(ops.start_example(name, tmp_path / f"{name}.yaml")["path"])
         folder = ops.EXAMPLES / name
         src = folder / "contract.yaml" if folder.is_dir() else ops.EXAMPLES / f"{name}.yaml"
         a, b = src.read_text().splitlines(), out.read_text().splitlines()
-        assert len(a) == len(b), name
-        assert [x for x, y in zip(a, b) if x != y] == [
-            x for x in a if x.startswith("schema_version:")
-        ], name
+        assert b[-1] == "lockfile_end: complete", name  # a copy is a write: 0.8, the end line last
+        b = b[:-1]
+        if any(x.startswith("schema_version:") for x in a):  # shipped at 0.2 or 0.5: the line is changed
+            assert len(a) == len(b), name
+            assert [x for x, y in zip(a, b) if x != y] == [x for x in a if x.startswith("schema_version:")], name
+        else:  # shipped with no version line: one is added on top
+            assert b[1:] == a and b[0].startswith("schema_version:"), name
+        assert sum("0.8" in x for x in b if x.startswith("schema_version:")) == 1, name
 
 
 @pytest.mark.parametrize(
@@ -401,8 +428,9 @@ def test_hexapod_param_is_a_starter_with_six_legs_and_passes_check(tmp_path):
 def test_hexapod_param_every_link_mass_is_derived_and_servos_are_the_cited_part(tmp_path):
     from lockwire import catalog
 
-    rows = _check_json(_hex_variant(tmp_path), tmp_path)["forces"]["masses"]
-    assert len(rows) == 19 and {r["kind"] for r in rows} == {"derived"}
+    every = _check_json(_hex_variant(tmp_path), tmp_path)["forces"]["masses"]
+    rows = [r for r in every if r["id"].startswith("model/links/")]  # no budget: the 18 servos count too
+    assert len(every) == 37 and len(rows) == 19 and {r["kind"] for r in rows} == {"derived"}
     assert all("aalco.co.uk" in r["mass_note"] for r in rows)
     c = load_contract(EXAMPLES / "hexapod-param" / "contract.yaml")
     part = next(p for p in catalog.load_catalog().parts if p.id == "feetech.st3215")
@@ -564,8 +592,9 @@ def test_arm_power_spec_numbers_are_the_catalog_rows(tmp_path):
 def test_arm_power_every_link_mass_is_derived_from_the_catalog_material(tmp_path):
     from lockwire import catalog
 
-    rows = _check_json_any(ARM_POWER / "contract.yaml", tmp_path)["forces"]["masses"]
-    assert len(rows) == 4 and {r["kind"] for r in rows} == {"derived"}
+    every = _check_json_any(ARM_POWER / "contract.yaml", tmp_path)["forces"]["masses"]
+    rows = [r for r in every if r["id"].startswith("model/links/")]  # no budget: the devices count too
+    assert len(every) == 9 and len(rows) == 4 and {r["kind"] for r in rows} == {"derived"}
     links = load_contract(ARM_POWER / "contract.yaml").model.links
     assert all(link.material == catalog.material("Aluminium 6061-T6") for link in links)
 

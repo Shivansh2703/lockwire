@@ -3,7 +3,8 @@ import { useEffect, useRef, useState } from "react";
 import { PRODUCT_NAME } from "../shared/branding";
 
 import type { Card } from "./checkFacePayload";
-import { Button, Disclosure, Field, Notice, Panel, StatusPill } from "./kit";
+import { Button, Disclosure, Field, Panel, StatusPill } from "./kit";
+import { RefusalNotice } from "./RefusalNotice";
 import { VERDICT } from "./FindingList";
 import { useShown } from "./shown";
 
@@ -132,7 +133,7 @@ export function MeasureCompareDeclare({ observation: selected, contractPath, exp
           </Disclosure>
         </div>
       )}
-      {compareStatus === "refused" && <div className="declare-compare"><Notice kind="error">{compareRefusal}</Notice></div>}
+      {compareStatus === "refused" && <div className="declare-compare"><RefusalNotice>{compareRefusal ?? ""}</RefusalNotice></div>}
     </>
   );
 }
@@ -170,7 +171,7 @@ export function CompareWithDatasheet({ result, onCompare }: { result: string | n
         <Field label="Source" placeholder="URL or text" aria-label="datasheet source" value={source} onChange={(e: { target: { value: string } }) => setSource(e.target.value)} />
         <Button variant="primary" onClick={compare} disabled={!(Number(kgPoint) > 0) || !source.trim() || state === "busy"}>Compare</Button>
         {state === "done" && <div className="datasheet-compare-result" role="status">{result ?? "Model matches the datasheet within \u00b15 %"}</div>}
-        {refusal && <Notice kind="error">{refusal}</Notice>}
+        {refusal && <RefusalNotice>{refusal}</RefusalNotice>}
       </div>
     </Panel>
   );

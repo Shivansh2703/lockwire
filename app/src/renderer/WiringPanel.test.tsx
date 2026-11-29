@@ -4,6 +4,10 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import type { PagePayload } from "../shared/api.gen";
 import { visiblePanels } from "./panelRegistry";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
+import { UpgradeCopy } from "./RefusalNotice";
 import { WiringPanel, netOf, pinsCsv, type AddWire } from "./WiringPanel";
 
 let root: Root;
@@ -103,6 +107,14 @@ describe("WiringPanel", () => {
       mount(page, async () => "The engine said no.");
       await tap("fc|J1|1"); await tap("gps|J3|2");
       expect(container.querySelector("[role=alert]")!.textContent).toBe("The engine said no.");
+    });
+    it("offers Upgrade a copy for the old-lock refusal, and the other notes keep their own look", async () => {
+      const said = readFileSync(join(__dirname, "../../../tests/fixtures/legacy_move_refusal.txt"), "utf8").trim().replace("SHA", "c".repeat(64));
+      mount(page, async () => said);
+      act(() => root.render(<UpgradeCopy.Provider value={{ contract: "/r/lockwire.yaml", revision: "c".repeat(64), openCopy: () => {} }}><WiringPanel page={page} onAddWire={async () => said} /></UpgradeCopy.Provider>));
+      await tap("fc|J1|1"); await tap("gps|J3|2");
+      expect(Array.from(container.querySelectorAll("button")).map((b) => b.textContent)).toContain("Upgrade a copy");
+      expect(container.querySelector(".kit-notice")!.textContent).not.toContain("lockwire upgrade");
     });
   });
   describe("live checks while wiring (WIR-09)", () => {

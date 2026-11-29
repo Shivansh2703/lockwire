@@ -2,9 +2,10 @@ import { useEffect, useState } from "react";
 
 import type { SwapKnockOn, SwapPreviewPayload } from "../shared/api.gen";
 import { Button, EmptyState, Notice, Panel, StatusPill } from "./kit";
+import { RefusalNotice } from "./RefusalNotice";
 
 // Part Swap: the catalog servos for one joint, grouped fit / tight / too weak by its
-// real gravity load; picking one shows the joints above it, and "Use this" writes it against the
+// load (in-air gravity, or a leg joint's standing load when larger); picking one shows the joints above it, and "Use this" writes it against the
 // revision the app opened. One panel, opened from a servo finding (Check) or a joint (Design).
 const GROUPS = [["fit", "Fit", "go"], ["tight", "Tight", "warn"], ["too weak", "Too weak", "bad"]] as const;
 const times = (r: number) => (r >= 100 ? "100x+" : `${r.toFixed(1)}x`);
@@ -49,11 +50,11 @@ export function SwapPanel({ contract, revision, joint, onClose, onApplied }: {
   return (
     <Panel title={`Swap the ${joint} servo`} actions={<Button variant="quiet" onClick={onClose}>Back</Button>}
       footer={chosen && <Button variant="primary" disabled={busy} onClick={() => void use(chosen)}>Use this</Button>}>
-      {list && <p className="check-note">Now {list.current ?? "no servo declared"}, gravity load {nm(list.load_nm)}. Fit means the stall torque is at least twice the load.</p>}
+      {list && <p className="check-note">Now {list.current ?? "no servo declared"}, {list.load_basis ? `load ${nm(list.load_nm)} ${list.load_basis}` : `gravity load ${nm(list.load_nm)}`}. Fit means the stall torque is at least twice the load.</p>}
       {!list && !error && <p className="check-note">Ranking servos…</p>}
       {shown && shown.notes.length > 0 && <ul className="swap-knock" aria-label="Notes">{shown.notes.map((n) => <li key={n} className="swap-note">{n}</li>)}</ul>}
       {weak.length > 0 && <Notice kind="error">Warning: {weak.join(" and ")} would be too weak with this servo. Pick a stronger one, or expect it to fail under load.</Notice>}
-      {error && <Notice kind="error">{error}</Notice>}
+      {error && <RefusalNotice>{error}</RefusalNotice>}
       {list && list.candidates.some((c) => c.flags.includes("different bus")) && <p className="check-note">"Different bus" means the servo needs a different cable or adapter, and a different protocol, than the current servo.</p>}
       {list && list.candidates.length === 0 && <EmptyState title="No alternatives with a source yet. Keep the current servo for now." />}
       {list && GROUPS.map(([status, word, pill]) => {

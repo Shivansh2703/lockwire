@@ -8,6 +8,10 @@ import { pro } from "./proRegistry";
 import { ReferenceFace } from "./ReferenceFace";
 import { WaysFace } from "./WaysFace";
 
+export type HistoryState = { entries: LogPayload; refusal?: string; pending?: boolean };
+/** The starting value: the app does not know yet (no reply for this robot), which is not "no repository". */
+export const NO_REPLY_YET: HistoryState = { entries: [], pending: true };
+
 type View = "docs" | "ways" | "history";
 const VIEWS: { value: View; label: string }[] = [{ value: "docs", label: "Sheets" }, { value: "ways", label: "Ways" }, { value: "history", label: "History" }];
 const show = (v: unknown) => (typeof v === "string" ? v : JSON.stringify(v));
@@ -37,7 +41,7 @@ export function DocsPanel({
 }: {
   page: PagePayload;
   selectedPlanFinding: Finding | null;
-  history: { available: boolean; entries: LogPayload };
+  history: HistoryState;
   contract?: string;
   expectedRevision?: string;
   diff: DiffPayload | null;
@@ -57,7 +61,8 @@ export function DocsPanel({
       ) : (
         <>
           <HistoryDrawer
-            gitAvailable={history.available}
+            refusal={history.refusal}
+            pending={history.pending}
             entries={history.entries}
             contract={contract}
             expectedRevision={expectedRevision}

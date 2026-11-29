@@ -7,10 +7,12 @@ from lockwire import checks, motor_card
 from lockwire.schema import (
     Actuator,
     Contract,
+    DeviceInstance,
     DeviceModel,
     Link,
     MobileBase,
     ModelRecord,
+    Physical,
     Provenance,
     Quantity,
     RobotInfo,
@@ -73,6 +75,22 @@ def slip(radius, mu=3.5):
     act = Actuator(torque_constant=0.05, stall_current_a=10, gear_ratio=5)
     base = MobileBase(wheel_radius_m=radius, track_width_m=0.2, tyre_friction_mu=mu)
     return motor_card.check_diff_drive_slip(contract(act, base))
+
+
+def rover(device_kg=None, frame="body"):
+    c = contract(Actuator(torque_constant=0.05, stall_current_a=10, gear_ratio=5),
+                 MobileBase(wheel_radius_m=0.05, track_width_m=0.2, tyre_friction_mu=0.3), kg=5.0)
+    if device_kg is not None:
+        phys = Physical(mass=Quantity(value=device_kg, unit="kg"), mount_frame=frame)
+        c.devices = [DeviceInstance(id="dev.tool", model="m1", owner="o", physical=phys)]
+    return motor_card.check_diff_drive_slip(c)
+
+
+def test_slip_line_counts_a_mounted_device_like_the_standing_weight():
+    # push 100 N; 5 kg alone gives 14.7 N grip, 5 + 20 = 25 kg gives 73.5 N grip (the standing line's 25 kg)
+    assert "5.00 kg" in rover()[0].expected
+    assert "25.00 kg" in rover(20.0)[0].expected and "73.5 N" in rover(20.0)[0].expected
+    assert "5.00 kg" in rover(20.0, frame="nowhere")[0].expected  # not mounted on a link: not counted
 
 
 def test_diff_drive_slip_uses_radius_not_diameter():

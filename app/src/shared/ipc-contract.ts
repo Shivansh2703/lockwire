@@ -14,6 +14,9 @@ export const MENU_OPENED_CHANNEL = "lockwire:opened-from-menu";
 // File > Close robot: main tells the window to go back to the start screen.
 export const CLOSE_ROBOT_CHANNEL = "lockwire:close-robot";
 export const SHORTCUTS_CHANNEL = "lockwire:show-shortcuts";
+// Help > Lockwire Guides: main sends every guide (a list of GuideEntry) for the window to show; local text, no model call.
+export const GUIDES_CHANNEL = "lockwire:show-guides";
+export type GuideEntry = { name: string; title: string; line: string; text: string };
 // View > Toggle Light/Dark: main tells the window to flip its theme.
 export const THEME_CHANNEL = "lockwire:toggle-theme";
 
@@ -43,10 +46,13 @@ export const PERMITTED_COMMAND_CLASSES = [
   "contract:undo",
   "contract:probe",
   "contract:page",
+  "contract:shown",
   "contract:declare-form",
   "contract:what-if",
   "contract:swap-preview",
   "contract:plan",
+  "contract:plan-start",
+  "contract:upgrade-copy",
   "contract:diff",
   "contract:history",
   "robot:command",
@@ -155,6 +161,8 @@ export type ContractUndoRequest = {
   expected_revision: string;
   source?: string;
   apply?: boolean;
+  /** "version": put the lock back as it was at `source`. Omitted: undo the last change. */
+  mode?: "last" | "version";
 };
 
 /** The existing sidecar `page` producer takes only a contract path. */
@@ -179,6 +187,8 @@ export type SwapPreviewRequest = { contract: string; joint: string; part_id?: st
 export type PlanRequest = { contract: string; plan: string };
 export type DiffRequest = { contract: string; a?: string; b?: string };
 export type HistoryRequest = { contract: string; revision_range?: string | null };
+/** The history door answers rows, or the engine's own refusal line (a missing model file): a refusal is not a failed call. */
+export type HistoryRefusal = { refusal: string };
 
 // The Assistant (main/assistant.ts). The key only ever travels renderer -> main, never back.
 export type AssistantSettings = { hasKey: boolean; model: string; enabledRobots: string[]; /** True when the tool table has the file tools, so the allow screen says the Assistant can read files in the robot's folder. */ files?: boolean };
@@ -194,7 +204,7 @@ export type AssistantSetResult = { settings: AssistantSettings; error?: string }
 export type AssistantContext = { selection?: { id: string; name: string }; view?: "graph" | "power" | "data" | "mechanical" };
 export type AssistantSendRequest = { contract: string; revision: string; mode: string; text: string; context?: AssistantContext };
 /** One finding a proposal adds, clears or alters, in the engine's own words; `was` is what a changed one read before. */
-export type AssistantFindingChange = { kind: "new" | "cleared" | "changed"; severity: string; quantity: string; observed: string; expected: string; was?: string };
+export type AssistantFindingChange = { kind: "new" | "cleared" | "changed"; severity: string; quantity: string; observed: string; expected: string; was?: string; /** The engine's printed text of `observed` / `was` when it differs from the stored text (the mass with its unit). */ observedShown?: string; wasShown?: string };
 /** The engine's check before and after a proposal, run on a temporary copy (main/proposalCheck.ts); `error` when it could not be compared. */
 export type AssistantComparison = { before: string; after: string; changes: AssistantFindingChange[] } | { error: string };
 export type AssistantProposal = { id: string; command: string; args: Record<string, unknown>; revision: string; /** The sidecar's own dry-run diff: what signing would change. */ diff: string; comparison?: AssistantComparison; /** True when this exact change is a fix `suggest-fixes` returned for this same file earlier in the conversation: the engine searched it and proved it. */ proved?: boolean;

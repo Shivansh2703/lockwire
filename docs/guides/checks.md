@@ -6,7 +6,7 @@ description: What each Lockwire check compares, grouped by area. Generated from 
 # Every check
 
 The free `lockwire check` runs every check below except the group marked Lockwire Pro.
-A check with nothing to compare says so under "Not compared yet" instead of passing.
+A check with nothing to compare says so under "Not scored" instead of passing.
 
 <!-- Generated from the check code. Do not edit by hand. -->
 
@@ -27,6 +27,7 @@ A check with nothing to compare says so under "Not compared yet" instead of pass
 - **`sibling_effort`**: Consecutive moving joints of one chain named alike whose effort differs 20x: a note.
 - **`inertia_scale`**: Exactly equal round-number principal moments (1, 1e-4 ...): a placeholder?
 - **`mass_vs_size`**: Density, CoM and radius of gyration against the link's primitive shapes.
+- **`link_mass_bound`**: One advice line per link above 5,000 kg: a whole inertial block in the wrong unit.
 - **`limit_unit_traps`**: Degrees typed as radians, and joint numbers too large for a robot (mm typed as m).
 - **`controller_limits`**: A ros2_control/MoveIt joint_limits.yaml wider than the URDF limits.
 - **`mechanisms`**: Does a joint declared to spin all the way round actually have the geometry to?
@@ -61,7 +62,7 @@ A check with nothing to compare says so under "Not compared yet" instead of pass
 - **`hold_torque`**: Warns when holding a plan pose against gravity needs more torque than the joint can give.
 - **`tip_over`**: NO-GO when the robot would tip over: its centre of mass sits outside the area its wheels or feet touch.
 - **`standing_load`**: Warns when a joint cannot carry the robot standing on its declared support contacts.
-- **`standing_sweep`**: Each joint's torque with the robot on its feet (collisions with the word foot in their name, else leg-end links named foot or toe), over every pose its leg can reach.
+- **`standing_sweep`**: Each joint's torque with the robot on its feet (collisions with the word foot in their name, else leg-end links named foot or toe; a foot-named part above the robot's centre of mass is not a foot), over every pose its leg can reach.
 
 ## Electrical
 

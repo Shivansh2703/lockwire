@@ -1,5 +1,6 @@
 """A model file that is there but cannot be read never comes back GO through the doors below
-(check, what-if, suggest-fixes, findings-export, plan, MCP, page, report); it refuses (exit 2) naming the file by its name. A plainly missing file is still scored GO (pinned by test_a_plainly_missing_model_file_is_left_as_it_was)."""
+(check, what-if, suggest-fixes, findings-export, plan, MCP, page, report); it refuses (exit 2) naming the file by its name.
+A plainly missing file refuses too, except at plan (tests/test_check_missing_model.py)."""
 
 import asyncio
 import os
@@ -154,7 +155,7 @@ def test_the_page_and_the_report_refuse_an_unreadable_model(unreadable: Path, do
     _says_why(SHOWN_DOORS[door](unreadable), unreadable)
 
 
-# The three below changed what these doors used to do (each docstring says what it did before): each is pinned by one test alone.
+# The ones below changed what these doors used to do (each docstring says what it did before): each is pinned by one test alone.
 
 
 @posix
@@ -170,7 +171,7 @@ def test_owner_call_no_read_permission_refuses_exit_2_not_3(unreadable: Path, do
 @pytest.mark.parametrize("unreadable", ["brokenlink"], indirect=True)
 @pytest.mark.parametrize("door", CHECK_DOORS)
 def test_owner_call_a_broken_symlink_counts_as_unreadable_not_missing(unreadable: Path, door: str):
-    """Before: GO at every door, as a plainly missing file still is."""
+    """Before: GO at every door."""
     _says_why(CHECK_DOORS[door](unreadable), unreadable)
 
 
@@ -208,19 +209,22 @@ def test_a_pipe_or_device_given_as_the_file_refuses_exit_2_and_never_hangs(
     assert result.exit_code == 2 and "pipe or a device" in result.output, result.output
 
 
-def test_a_plainly_missing_model_file_is_left_as_it_was(tmp_path: Path, monkeypatch):
+def test_owner_call_a_plainly_missing_model_file_refuses(tmp_path: Path, monkeypatch):
+    """A missing model file is refused. Before: GO."""
     monkeypatch.chdir(tmp_path)
     (tmp_path / NAME).write_bytes((FIXTURES / NAME).read_bytes())
     CliRunner().invoke(app, ["start", NAME])
     (tmp_path / NAME).unlink()
-    assert _served("check", contract="lockwire.yaml").verdict == "GO"  # a missing file is still scored GO; that is not decided yet
+    reply = _served("check", contract="lockwire.yaml")
+    assert (reply.exit_code, reply.verdict) == (2, None)
+    assert f"the model file {NAME} is missing, so there is no verdict" in reply.refusal
 
 
 @pytest.mark.parametrize(
     "contract, plan, words",
     [
         ("lockwire.yaml", "gone.yaml", "plan file gone.yaml not found; check the path"),
-        ("gone.yaml", "plan.yaml", "contract gone.yaml not found; check the path"),
+        ("gone.yaml", "plan.yaml", "lockfile gone.yaml not found; check the path"),
         ("lockwire.yaml", "bad.yaml", 'in "bad.yaml", line 2'),
         ("lockwire.yaml", "folder", "folder is a folder, not a file; give a file inside it"),
         ("lockwire.yaml", "y" * 300 + ".yaml", ".yaml: File name too long"),
@@ -235,3 +239,57 @@ def test_served_plan_refusal_is_plain_and_names_the_file_only(tmp_path: Path, co
     reply = _served("plan", contract=str(tmp_path / contract), plan=str(tmp_path / plan))
     assert (reply.exit_code, reply.verdict) == (2, None)
     assert words in reply.refusal and str(tmp_path) not in reply.refusal
+
+
+# 054-167: a lockfile the person cannot read, through every served door that reads it.
+NO_READ = "cannot read lockwire.yaml: it is not readable or not yours; check the file's permissions"
+LOCK_DOORS = {
+    "check": lambda lock, rev: {},
+    "describe": lambda lock, rev: {},
+    "describe-system": lambda lock, rev: {},
+    "declare-form": lambda lock, rev: {},
+    "findings-export": lambda lock, rev: {},
+    "report": lambda lock, rev: {},
+    "page": lambda lock, rev: {},
+    "start": lambda lock, rev: {"urdf": NAME, "overwrite": True, "out": str(lock), "expected_revision": rev},
+    "what-if": lambda lock, rev: _whatif_args(lock),
+    "declare": lambda lock, rev: dict(path="model/joints/shoulder/limits/effort", value="5", source="s", dry_run=True),
+    "diff": lambda lock, rev: {"a": str(lock), "b": str(lock)},
+}
+
+
+def _started(tmp_path: Path, monkeypatch) -> Path:
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / NAME).write_bytes((FIXTURES / NAME).read_bytes())
+    assert CliRunner().invoke(app, ["start", NAME]).exit_code == 0
+    return tmp_path / "lockwire.yaml"
+
+
+@posix
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root reads anything")
+@pytest.mark.parametrize("door", LOCK_DOORS)
+def test_a_served_door_says_cannot_read_for_a_lock_it_may_not_read(tmp_path: Path, monkeypatch, door: str):
+    """Before: "[Errno 13] Permission denied: '<absolute path>'", exit 1 at report and page."""
+    lock = _started(tmp_path, monkeypatch)
+    args = LOCK_DOORS[door](lock, contract_revision(lock))
+    lock.chmod(0)
+    try:
+        reply = _served(door, **({} if door == "start" else {"contract": str(lock)}), **args)
+    finally:
+        lock.chmod(0o644)
+    assert (reply.exit_code, reply.refusal) == (2, NO_READ)
+    assert "Errno" not in reply.refusal and str(tmp_path) not in reply.refusal
+
+
+@posix
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root writes anywhere")
+def test_a_served_write_into_a_read_only_folder_still_says_could_not_write(tmp_path: Path, monkeypatch):
+    lock = _started(tmp_path, monkeypatch)
+    shut = tmp_path / "shut"
+    shut.mkdir()
+    shut.chmod(0o500)
+    try:
+        reply = _served("report", contract=str(lock), out=str(shut / "r.html"))
+    finally:
+        shut.chmod(0o700)
+    assert "could not write" in (reply.refusal or "") and "cannot read" not in reply.refusal

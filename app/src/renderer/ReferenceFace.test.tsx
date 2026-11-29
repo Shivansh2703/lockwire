@@ -108,7 +108,7 @@ describe("ReferenceFace", () => {
       severity: "not_scored",
       quantity: "plan/steps/0/joint_target/effort",
       observed: "3 N*m requested",
-      expected: "the contract declares no effort limit for this joint",
+      expected: "the lockfile declares no effort limit for this joint",
       action: "declare an effort limit before using this plan",
       source: "model/arm.urdf",
       witness: "model owner",

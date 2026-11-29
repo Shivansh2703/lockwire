@@ -27,7 +27,7 @@ describe("decodePackedVectors", () => {
   it("decodes a packed fixture back to its original positions (Python's own numbers)", () => {
     const { raw, packed } = fixture.positions;
     const decoded = decodePackedVectors(packed);
-    // Quantization error is at most scale/2 (docs/wire-format.md).
+    // Quantization error is at most scale/2 (the packed scene format).
     closeTo(decoded, raw, packed.scale / 2 + 1e-9);
   });
 

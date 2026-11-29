@@ -8,6 +8,7 @@ import shutil
 import pytest
 from typer.testing import CliRunner
 
+from conftest import lock_appender
 from lockwire.api_payload import CheckPayload
 from lockwire.cli import app
 from lockwire.missing import missing_inputs, missing_lines
@@ -71,7 +72,8 @@ def locked_model(work, monkeypatch):
 
 def add_contacts(work):
     rows = ", ".join(f"{{link: {n}_FOOT, xyz: [0, 0, 0]}}" for n in ("FL", "FR", "HL", "HR"))
-    (work / "lockwire.yaml").open("a").write(f"contacts: [{rows}]\n")
+    with lock_appender(work / "lockwire.yaml") as lock:
+        lock.write(f"contacts: [{rows}]\n")
 
 
 EDITS = {  # the file edit each instruction describes, done on the scratch copy
@@ -79,7 +81,6 @@ EDITS = {  # the file edit each instruction describes, done on the scratch copy
     "effort_limits": lambda w: (w / "r.urdf").write_text(urdf()),
     "meshes": lambda w: (w / "meshes" / "a.stl").write_text("solid a\nendsolid a\n"),
     "foot_contacts": add_contacts,
-    "model_file": lambda w: shutil.move(w / "gone.urdf", w / "r.urdf"),
 }
 # kind, setup, values for the value slots of the printed command (none for a file edit)
 CASES = [
@@ -87,7 +88,6 @@ CASES = [
     ("effort_limits", bare(urdf(effort=0)), ()),
     ("meshes", bare(urdf(mesh=True)), ()),
     ("foot_contacts", starter("quadruped"), ()),
-    ("model_file", locked_model, ()),
     ("battery_chemistry", starter("drone"), ("lipo",)),
     ("device_masses", starter("drone"), ("25 g",)),
     ("bus_traffic", starter("drone"), ("50", "8", "50", "8")),
@@ -109,6 +109,17 @@ def test_the_instruction_as_printed_works(key, setup, values, tmp_path, monkeypa
     after = check(argv, tmp_path / "b.json")
     assert key not in [i["key"] for i in (after.get("missing_inputs") or {"items": []})["items"]]
     assert after["counts"]["violation"] <= before["counts"]["violation"]
+
+
+def test_owner_call_a_missing_model_file_is_refused_and_putting_it_back_works(tmp_path, monkeypatch):
+    """Before: a verdict plus a "model_file" missing input; now no verdict until it is back."""
+    work = tmp_path / "w"
+    work.mkdir()
+    argv = locked_model(work, monkeypatch)
+    refused = runner.invoke(app, ["check", *argv])
+    assert refused.exit_code == 2 and "put it back" in " ".join(refused.output.split())
+    shutil.move(work / "gone.urdf", work / "r.urdf")
+    assert runner.invoke(app, ["check", *argv]).exit_code != 2
 
 
 def frame_urdf(mesh):

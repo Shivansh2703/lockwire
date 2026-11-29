@@ -293,7 +293,7 @@ def _analyse_loop(component: list[Joint]) -> Mechanism:
             kind,
             order,
             joint_names,
-            "a four-bar whose joint axes the contract does not record, so it cannot be "
+            "a four-bar whose joint axes the lockfile does not record, so it cannot be "
             "confirmed planar: re-run init against a URDF that declares joint axes",
             declared,
         )

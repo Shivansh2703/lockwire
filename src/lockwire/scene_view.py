@@ -19,8 +19,8 @@ from pathlib import Path
 from typing import Any
 
 from lockwire.catalog import _cached, _stamp
-from lockwire.copy import label_name
-from lockwire.scene import Scene, ScenePart, SceneRefusal
+from lockwire.copy import label_name, with_names
+from lockwire.scene import Scene, ScenePart, SceneChangedRefusal
 from lockwire.schema import Contract
 
 _ROUND = 4
@@ -67,6 +67,7 @@ def resolve_scene(contract: Contract, scene: Scene) -> ResolvedScene:
     )
 
 
+@with_names
 def part_groups(contract: Contract, part_ids: tuple[str | None, ...]) -> list[dict[str, str]]:
     """the drop-down each scene part sits under, parallel to ``part_ids``. A part
     belongs to the contract component it resolved to (device, rail, bus or link); a part
@@ -404,7 +405,7 @@ def scene_asset_identity(
         if declared.resolve() == Path(scene.asset_path).resolve():
             expected = contract.model.source_sha256
             if scene.asset_sha256 != expected:
-                raise SceneRefusal(
+                raise SceneChangedRefusal(
                     f"{scene.asset_path}: selected asset sha256 {scene.asset_sha256} "
                     f"does not match declared source sha256 {expected}."
                 )
@@ -415,6 +416,7 @@ def scene_asset_identity(
     }
 
 
+@with_names
 def scene_payload(
     contract: Contract,
     scene: Scene,
@@ -458,7 +460,7 @@ def scene_payload(
     )
     display_triangles = sum(len(part.indices) // 3 for part in display_parts)
     simplified = display_triangles < triangles
-    honesty = "shapes come from the model; positions are declared only where the contract says so"
+    honesty = "shapes come from the model; positions are declared only where the lockfile says so"
     if simplified:
         honesty += f"; model simplified for display: {display_triangles} of {triangles} triangles"
     # Packing 1M triangles is the page's biggest repeat cost: pack once per geometry hash,

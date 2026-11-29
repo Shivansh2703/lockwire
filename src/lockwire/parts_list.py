@@ -232,6 +232,7 @@ def device_fields(part: CatalogPart, device_id: str) -> dict[str, Any]:
         # a family this creates is named by its id alone: the catalog has no family label, and
         # one model's name (round 3) or a name made up from the id would be wrong
         "name": part.family,
+        "model_name": part.name,  # the part's own name, kept on the model it creates
         "physical_mass": f"{mass.value:g} {mass.unit}" if mass else None,
     }
 

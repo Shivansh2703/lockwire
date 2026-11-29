@@ -50,6 +50,15 @@ class NotCompared(_Strict):
     next_command: str | None
 
 
+class UnmatchedAccepted(_Strict):
+    """An accepted row of the lockfile that matches no current finding."""
+
+    id: str
+    observed: str
+    #: "fires_again": the id is in this run at a new value (shown as a finding); "not_in_this_run": nothing here reports it.
+    kind: Literal["fires_again", "not_in_this_run"]
+
+
 class _VerdictDocument(_Document):
     """``api.verdict_document``, field for field - the one function behind
     ``check`` and ``plan``, so one model behind both members."""
@@ -62,6 +71,8 @@ class _VerdictDocument(_Document):
     findings: list[Finding]
     #: Gaps the lockfile accepted on record (`Contract.accepted`); present only when there are some.
     accepted: list[Finding] | None = None
+    #: Accepted rows no current finding matches (`check`'s `--all` names them); present only when there are some.
+    accepted_unmatched: list[UnmatchedAccepted] | None = None
     not_compared: list[NotCompared] = []
 
 

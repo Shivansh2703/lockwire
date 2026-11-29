@@ -2,6 +2,7 @@
   "joint": "wrist",
   "current": "feetech.scs0009",
   "load_nm": 0.15,
+  "load_basis": null,
   "chosen": "feetech.sts3250",
   "delta_g": 61.3,
   "candidates": [

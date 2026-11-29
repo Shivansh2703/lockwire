@@ -254,6 +254,8 @@ button {
   padding: var(--sp-3);
 }
 
+.start-note { white-space: pre-line; } /* the engine's note is one line per thing */
+
 /* The Design tab's scene mount fills whatever the frame gives its content
    slot -- `min-height: 0` is the usual flex-child fix that lets a child actually
    shrink/grow inside a column flex parent instead of overflowing to its content size. */
@@ -1501,7 +1503,7 @@ table {
 .shell-center .kit-panel { min-width: 320px; }
 .shell-notices { overflow-wrap: break-word; width: max-content; position: absolute; top: var(--head); left: 50%; transform: translateX(-50%); z-index: 5; display: flex; flex-direction: column; gap: var(--sp-2); max-width: 90%; }
 /* Narrow window: the gap between the side panels is too thin for a banner, so it spans the window above the status row. */
-@media (max-width: 900px) { .shell-notices { top: auto; bottom: 56px; left: 16px !important; right: 16px; width: auto; max-width: none !important; transform: none; } } /* !important: Shell.tsx sets left/maxWidth inline from the panel insets */
+@media (max-width: 900px) { .shell-notices { top: auto; bottom: var(--stack-bottom, 56px); left: 16px !important; right: 16px; width: auto; max-width: none !important; transform: none; } } /* !important: Shell.tsx sets left/maxWidth inline from the panel insets */
 .open-face { display: flex; flex-direction: column; gap: var(--sp-2); }
 .open-face .kit-panel-title { font-size: var(--fs-xl); }
 .open-face-actions { display: flex; }
@@ -1714,7 +1716,7 @@ table {
 .plan-input, .test-input { flex-direction: row; align-items: center; }
 .plan-input .kit-filepick, .test-input .kit-filepick { flex-direction: row; align-items: center; }
 .test-ready { margin: 0; color: var(--muted); font-size: var(--fs-md); }
-.run-rows { max-height: 46vh; }
+.run-rows { max-height: 46vh; padding-bottom: var(--sp-5); } /* the 20px scroll-fade at the foot never lands on the last row */
 .test-rows { padding-bottom: var(--sp-3); }
 .test-score { position: static; padding-top: var(--sp-2); }
 /* Run: rows scroll above the actions, never under them; Start is a normal button. */
@@ -1793,6 +1795,8 @@ table {
 .check-verdict-actions { display: flex; flex-wrap: wrap; gap: var(--sp-2); margin-left: auto; min-width: 0; }
 .check-verdict-kicker, .check-section { font-size: var(--fs-xs); font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
 .check-verdict-word { font-size: var(--fs-3xl); font-weight: 800; line-height: 1.1; color: var(--v); }
+/* A re-check is running: the verdict word goes quiet (same size, nothing moves) until the reply. */
+.check-headline[aria-busy="true"] .check-verdict-word { color: var(--muted); }
 .check-section { margin: 0 0 var(--sp-1); }
 .finding-card.severity-violation > .kit-finding.is-selected { background: color-mix(in srgb, var(--bad) 12%, transparent); box-shadow: inset 3px 0 0 var(--bad); }
 .finding-card.severity-warning > .kit-finding.is-selected { background: color-mix(in srgb, var(--warn) 12%, transparent); box-shadow: inset 3px 0 0 var(--warn); }
@@ -1946,6 +1950,7 @@ table {
 /* r10: run */
 .run-controls-inline { flex-direction: row; align-items: flex-end; flex-wrap: nowrap; }
 .run-controls-inline > :first-child { flex: 1; min-width: 0; }
+.run-controls-inline .kit-filepick { flex-wrap: wrap; } /* the chosen file's chip drops below the button instead of running under Start */
 .run-controls-inline .run-actions { margin-left: auto; flex: none; }
 
 /* r10: plan */
@@ -1974,6 +1979,9 @@ table {
 .assistant-steps { display: flex; flex-basis: 100%; flex-wrap: wrap; gap: var(--sp-15); margin: 0; font: 500 var(--fs-xs) var(--sans); color: var(--muted); } /* in the head, so it stays while the answers scroll */
 .assistant-turn[data-who="you"] { align-self: flex-end; max-width: 85%; padding: var(--sp-15) var(--sp-3); border-radius: var(--radius); background: var(--field); color: var(--ink); overflow-wrap: anywhere; }
 .assistant-turn[data-who="assistant"] { font: 400 var(--fs-base)/1.55 var(--sans); color: var(--ink); overflow-wrap: anywhere; }
+.assistant-fmt-head { margin: 0; }
+.assistant-fmt-list { margin: 0; padding-left: var(--sp-5); white-space: normal; }
+.assistant-turn code { font: var(--fs-sm) var(--mono); padding: 0 var(--sp-1); border-radius: 4px; background: var(--field); }
 .assistant-unverified { text-decoration: underline dotted var(--warn); text-underline-offset: 3px; cursor: help; }
 .assistant-findings { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; border: 1px solid var(--line); border-radius: var(--radius-sm); }
 .assistant-findings li { display: flex; align-items: flex-start; gap: var(--sp-2); padding: var(--sp-2) var(--sp-2) var(--sp-2) var(--sp-3); }
@@ -2068,6 +2076,13 @@ table {
 .shortcuts-sheet dt { min-width: 110px; }
 .shortcuts-sheet dd { margin: 0; color: var(--muted); }
 .shortcuts-sheet kbd { padding: var(--sp-0) var(--sp-2); border-radius: 6px; background: color-mix(in srgb, var(--ink) 10%, transparent); font: 600 var(--fs-sm) var(--mono, ui-monospace, monospace); }
+.guides-sheet { width: min(640px, calc(100vw - 32px)); max-height: 80vh; }
+.guides-list { display: flex; flex-direction: column; gap: var(--sp-1); margin: 0; padding: 0; list-style: none; overflow-y: auto; }
+.guides-item { display: flex; flex-direction: column; gap: var(--sp-0); width: 100%; padding: var(--sp-2) var(--sp-3); border: 0; border-radius: 6px; background: transparent; color: var(--ink); text-align: left; cursor: pointer; font-family: inherit; }
+.guides-item:hover, .guides-item:focus-visible { background: color-mix(in srgb, var(--ink) 8%, transparent); }
+.guides-item span { color: var(--muted); font-size: var(--fs-sm); }
+.guides-text { margin: 0; overflow: auto; white-space: pre-wrap; font-family: inherit; line-height: 1.5; }
+.guides-actions { display: flex; gap: var(--sp-2); justify-content: flex-end; }
 .shell .kit-slot-top { z-index: 8; } /* the More menu and the i popover open over the notices */
 
 /* Chart (kit/Chart.tsx). Series colours are --chart-1..6 above; each is >= 3:1 on --panel. */
@@ -2100,14 +2115,16 @@ table {
 /* ---------- Polish (looks only) ----------
    Fixes found walking every screen at 1280 and 1100: nothing clips, placeholders read. */
 /* The orbit hint wraps inside the uncovered canvas instead of running under a side panel. */
-.shell-hint { white-space: normal; text-align: center; width: max-content; max-width: max(220px, calc(100% - 500px)); bottom: 92px; }
+.shell-hint { white-space: normal; text-align: center; width: max-content; max-width: max(220px, calc(100% - 500px)); bottom: var(--stack-bottom, 92px); }
+/* Narrow window: the notice takes the strip above the bars, so the hint rides above the notice. */
+@media (max-width: 900px) { .shell-hint[style] { bottom: calc(var(--stack-bottom, 92px) + var(--notices-h, 0px) + var(--sp-2)); left: var(--side-left, var(--sp-4)) !important; right: var(--sp-3); transform: none; width: auto; max-width: none; } } /* !important: Shell.tsx sets left inline; here it starts right of the Parts panel */
 /* A notice never squeezes to one word per line between two panels; its button drops below the text. */
-.shell-notices { min-width: min(200px, 90%); }
+/* ...but never wider than the room between the panels (--notice-room, set by Shell.tsx): the text wraps inside it. */
+.shell-notices { min-width: min(200px, var(--notice-room, 90%)); }
 .shell-notices .kit-notice { flex-wrap: wrap; }
 /* Example chips wrap rather than cut a long name. */
 .open-face-new li button { white-space: normal; text-align: left; overflow-wrap: anywhere; }
 /* The start-up error sits above the start card, not on its logo. */
-.shell:has(.open-face-error) .shell-center { padding-top: var(--sp-5); }
 .open-face-error .kit-notice { max-width: min(640px, 100%); }
 /* Placeholder text is hint text: full muted colour (4.5:1), italic keeps it apart from a typed value. */
 input::placeholder, textarea::placeholder { opacity: 1; }

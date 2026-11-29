@@ -315,15 +315,23 @@ class _Row:
     says: str = ""
 
 
+def _said(quantity: str) -> str:
+    """A passed row's name in plain words: the rail, wire or budget it is about."""
+    for pattern, name in ((r"topology/rails/([^/]+)/current_limit", "current on {}"), (r"topology/wires/([^/]+)/ampacity", "current on {}"), (r"budgets/([^/]+)", "budget {}")):  # fmt: skip
+        if m := re.fullmatch(pattern, quantity):
+            return name.format(m[1])
+    return quantity
+
+
 def _rows(report: Any, c: Contract) -> list[_Row]:
     """Every unrounded number the check holds for its findings and passed rows: the typed
     pairs of passed rows, the gravity rows, the standing rows and balance margin, the tip
     distance, each servo's stall torque against its joint's effort, and each servo rail's
     brown-out point. A typed finding carries its own pair (`_gap`)."""
     out = [
-        _Row(r.quantity, True, -abs(o.base() - e.base()), units.convert(o.value, o.unit, e.unit), e.value, e.unit, r.quantity)  # fmt: skip
+        _Row(r.quantity, True, -abs(o.base() - e.base()), units.convert(o.value, o.unit, e.unit), e.value, e.unit, _said(r.quantity))  # fmt: skip
         for r in report.scored_records
-        if (o := r.observed_quantity) is not None and (e := r.expected_quantity) is not None and o.dimension() == e.dimension()  # fmt: skip
+        if (pair := (r.observed_quantity, r.expected_quantity) if r.observed_quantity and r.expected_quantity else r._compared) and (o := pair[0]) is not None and (e := pair[1]) is not None and o.dimension() == e.dimension()  # fmt: skip
     ]
     rules = c.servo if isinstance(c.servo, dict) else {"*": c.servo} if c.servo else {}
     for j in c.model.joints if c.model and rules else ():
@@ -445,8 +453,8 @@ def _worse(before: Any, after: Any, rows_was: list[_Row], rows_now: list[_Row], 
 #: what `_rows` reads for passed rows, and what it does not: the sentence every fix carries
 COMPARED = (
     "Compared for lost margin: joint gravity loads, standing loads, the standing balance margin, tip distance, "
-    "stall torque against effort, brown-out points and any passing row the check gives typed numbers. Not compared: "
-    "current limits, wire ampacity, power budgets and the check's other passing rows; re-run the check after "
+    "stall torque against effort, brown-out points, rail current limits, wire ampacity, budgets and any passing row "
+    "the check gives typed numbers. Not compared: the check's other passing rows; re-run the check after "
     "applying to see them."
 )
 
@@ -457,10 +465,15 @@ def _margins(rows_was: list[_Row], rows_now: list[_Row]) -> list[str]:
     lost = [(r, w) for r in rows_now if r.passed and (w := was.get((r.quantity, r.label))) and r.gap > w.gap + 1e-9 * max(1.0, abs(w.gap))]  # fmt: skip
     # margin = -gap; share lost = (before - after) / before, so rows in different units rank alike
     lost.sort(key=lambda p: (p[0].gap - p[1].gap) / -p[1].gap if p[1].gap < 0 else float("inf"), reverse=True)
-    return [
-        f"{r.label} {w.value:.4g} to {r.value:.4g} {r.unit}, " + (f"of {r.bound:.4g} allowed" if r.value <= r.bound else f"above the {r.bound:.4g} minimum")  # fmt: skip
-        for r, w in lost[:3]
-    ]
+    def said(r: _Row, w: _Row) -> str:
+        a, b = f"{w.value:.4g}", f"{r.value:.4g}"
+        if a == b and w.bound == r.bound:  # four digits print the two alike: show more
+            a, b = f"{w.value:.7g}", f"{r.value:.7g}"
+        if w.bound != r.bound:  # the fix moved the bound itself (a fuse): each number carries its own bound
+            return f"{r.label} {a} {r.unit} of {w.bound:.4g} {r.unit} to {b} {r.unit} of {r.bound:.4g} {r.unit}"
+        return f"{r.label} {a} to {b} {r.unit}, " + (f"of {r.bound:.4g} allowed" if r.value <= r.bound else f"above the {r.bound:.4g} minimum")  # fmt: skip
+
+    return [said(r, w) for r, w in lost[:3]]
 
 
 def _after(c: Contract, report: Any, quantity: str, observed: str, expected: str) -> dict[str, str]:
@@ -576,7 +589,7 @@ def suggest(contract_path: Path | str, finding: str, limit: int = 3) -> dict[str
     try:
         return _suggest(path, finding, limit, start)
     finally:
-        _assert_unchanged(path, before, name="contract")
+        _assert_unchanged(path, before, name="lockfile")
 
 
 def _suggest(path: Path, finding: str, limit: int, start: float) -> dict[str, Any]:

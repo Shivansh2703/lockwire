@@ -24,7 +24,29 @@ def test_two_link_model():
         (0.0, 1.0, 0.0),
     )
     assert (joint.limits.lower, joint.limits.upper) == (-1.0, 1.0)
-    assert "actuators and gear" in notes[0]
+    assert notes == []  # an actuator block alone is no warning; the not-scored line names it
+
+
+@pytest.mark.parametrize(
+    ("extra", "code", "last"),
+    [
+        ([], 0, "GO: records agree"),
+        (["--strict"], 3, "NOT SCORED: under --strict"),
+        (["--strict", "--max-not-scored", "1"], 0, "GO: records agree"),
+    ],
+)
+def test_actuator_block_alone_reads_plain_go_and_stays_under_not_scored(extra, code, last):
+    args = ["check", str(TWO_LINK), "--mass", "2 kg", "--source", "test", *extra]
+    result = runner.invoke(app, args)
+    assert result.exit_code == code, result.output
+    assert last in result.output and "GO with notes" not in result.output
+    assert "actuators (gear, ctrlrange, forcerange)" in result.output
+
+
+def test_other_unread_features_keep_their_warning_without_the_actuator_words():
+    notes: list[str] = []
+    parse_mjcf(FIXTURES / "so101" / "so101_drift.xml", notes)
+    assert notes == ["MJCF file: not compared: joint damping, armature and friction."]
 
 
 @pytest.mark.parametrize(("mass", "code"), [("2 kg", 0), ("1 kg", 1)])

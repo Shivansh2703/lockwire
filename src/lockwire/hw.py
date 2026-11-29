@@ -294,7 +294,7 @@ def route_event(contract: Contract, event: HardwareEvent) -> RoutingResult:
     device = contract.device(event.device) if event.device is not None else None
     if event.device is not None and device is None:
         undetermined.append(
-            f"device {event.device!r} not in contract: cannot bind bus/rail from it"
+            f"device {event.device!r} not in lockfile: cannot bind bus/rail from it"
         )
 
     bus_id = event.bus
@@ -309,7 +309,7 @@ def route_event(contract: Contract, event: HardwareEvent) -> RoutingResult:
 
     if bus_id is not None:
         if not _route_bus(contract, touches, bus_id):
-            undetermined.append(f"bus {bus_id!r} not in contract topology")
+            undetermined.append(f"bus {bus_id!r} not in lockfile topology")
     elif needs_electrical:
         undetermined.append(
             "bus not bound: pass --bus or --device to route to a bus; "
@@ -318,7 +318,7 @@ def route_event(contract: Contract, event: HardwareEvent) -> RoutingResult:
 
     if rail_id is not None:
         if not _route_rail(contract, touches, rail_id):
-            undetermined.append(f"rail {rail_id!r} not in contract topology")
+            undetermined.append(f"rail {rail_id!r} not in lockfile topology")
     elif needs_electrical:
         undetermined.append(
             "rail not bound: pass --rail or --device to route to power/endurance/ampacity; "

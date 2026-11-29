@@ -2,7 +2,7 @@
 
 Feet are collisions with the word foot in their name (``is_foot_name``); a robot with none
 uses the links at the ends of its legs named foot or toe (``is_foot_link_name``). Static,
-level ground, vertical foot forces only.
+level ground, vertical foot forces only. A foot above the centre of mass is dropped.
 """
 
 import itertools
@@ -19,7 +19,8 @@ LINE_TOL_M = 0.010  # ponytail: a fixed tolerance, not derived from the foot siz
 FOOT_RULE = (
     "a collision is a foot when one word of its name is foot (left_foot, foot_fl, leftFoot, foot2); "
     "with none, a link at the end of a leg is a foot when one word of its name is foot or toe "
-    "(FL_foot, LF_FOOT, left_toe_link)"
+    "(FL_foot, LF_FOOT, left_toe_link); a foot above the robot's centre of mass at the file's "
+    "pose is not one"
 )
 NOT_COVERED = (
     "not covered: sideways foot forces, friction, slopes, motion and impacts, legs moving together"
@@ -165,6 +166,16 @@ def _link_feet(root: ET.Element) -> tuple[list[Foot], list[str]]:
     return feet, skipped
 
 
+def feet_by_link_name(root: ET.Element) -> bool:
+    """True when no collision is named foot, so ``find_feet`` falls back to link names (where a
+    root link named world marks a bolted-down robot that does not stand)."""
+    return not any(
+        is_foot_name(el.get("name") or "") and el.find("geometry") is not None
+        for link in root.findall("link")
+        for el in link.findall("collision")
+    )
+
+
 def find_feet(root: ET.Element) -> tuple[list[Foot], list[str]]:
     """(feet, unsupported): each ``<collision>`` with a foot name (``is_foot_name``) as a box,
     sphere or cylinder; ``unsupported`` names the mesh ones and those with no readable size.
@@ -295,6 +306,24 @@ NO_FOOT = (
     f'no foot was found; name a collision on each foot link, <collision name="foot"> with a '
     f"sphere, box or cylinder, or name each foot link with the word foot or toe ({FOOT_RULE})"
 )
+
+
+ABOVE_COM_START = "the parts named foot ("
+
+
+def above_com(names: list[str]) -> str:
+    return (
+        f"{ABOVE_COM_START}{', '.join(dict.fromkeys(names))}) sit above the centre of mass "
+        "at the file's pose, so the robot does not stand on them"
+    )
+
+
+def set_aside(got: dict) -> str | None:
+    """The reason when every foot-named part was set aside as sitting above the centre of mass."""
+    reason = got["stance"]["reason"] or ""
+    return reason if reason.startswith(ABOVE_COM_START) else None
+
+
 FIX_FOOT = (
     "give it a sphere, box or cylinder collision, named foot or on a link named foot or toe, "
     "to score standing"
@@ -329,6 +358,24 @@ def _reach(plan, lp, foot: Foot) -> tuple[tuple | None, list]:
     ]
 
 
+def _beside_unscored(allp, allh, where, sides) -> list[bool]:
+    """Per column of ``allh``: whether its peak pose (row of ``where``) sits next to a pose the
+    loop gave no number. Next to: among the peak's grid neighbours, diagonals too, on the finest grid
+    the sweep scored around it (coarse or refined). Distance is joint by joint as a share of each
+    joint's range, the largest share; the nearest swept pose that is not the peak itself sets the
+    grid step h, and the neighbours are the poses within 1.5 h: the ring one step out, not the next
+    at 2 h. No distance of its own: the lock rule's margin already set which poses got no number.
+    1e-6 of a range only tells the peak's own repeats (refine windows overlap) from other poses."""
+    span = np.array([max(hi - lo, 1e-12) for lo, hi in sides])
+    bad = ~np.isfinite(allh).all(axis=1)
+    out = []
+    for p in where:
+        d = (np.abs(allp - p) / span).max(axis=1)
+        other = d > 1e-6
+        out.append(bool(bad.any() and other.any() and (d[bad] <= 1.5 * d[other].min()).any()))
+    return out
+
+
 def _leg(plan, lp, foot, loop, vary, feet_of, refine, cases) -> tuple[list[dict], dict]:
     """(rows, facts) for one foot's leg swept over its poses, the other legs at the file pose.
 
@@ -339,7 +386,7 @@ def _leg(plan, lp, foot, loop, vary, feet_of, refine, cases) -> tuple[list[dict]
     the foot at (x, 0, -L): z(q) = -x sin q - L cos q, dz/dq = -x at q = 0, and the force's
     moment (r x F) . y = -x F: the same. Rows use the magnitude of the sum, as the holding rows do.
     """
-    facts: dict = {"unlimited": [], "shared": [], "swept": ""}
+    facts: dict = {"unlimited": [], "shared": [], "swept": "", "beside": []}
     scored = []
     for j in vary:
         if j.limits is None or j.limits.effort_limit is None:
@@ -416,12 +463,15 @@ def _leg(plan, lp, foot, loop, vary, feet_of, refine, cases) -> tuple[list[dict]
     with np.errstate(invalid="ignore"):
         i = np.where(np.isfinite(allh), allh, -np.inf).argmax(axis=0)
     peak, where = allh[i, np.arange(allh.shape[1])], allp[i]
+    near = _beside_unscored(allp, allh, where, sides) if loop else [False] * len(peak)
     rows = []
     for ci, (c, f) in enumerate(mine):
         for ji, j in enumerate(scored):
             k, lim = ci * ns + ji, j.limits.effort_limit
             if not math.isfinite(peak[k]):
                 continue  # no pose of this leg got a number
+            if near[k]:
+                facts["beside"].append((j.name, c["case"]))
             rows.append(
                 {
                     "joint": j.name,
@@ -470,7 +520,15 @@ def analyse(model, root: ET.Element, mounted: dict, cuts, refine) -> dict:
         "not_scored": None,
         "unlimited": [],
         "shared": [],
+        "beside": [],  # (joint, case) whose peak pose sits next to a pose the loop gave no number
     }
+    high: list[str] = []  # foot-named parts set aside because they sit above the centre of mass
+    if skipped and (frames := statics.link_frames(model)) is not None:
+        com0 = statics.system_com(model, frames, mounted)
+        # ponytail: a part with no measurable shape is placed by its link origin, which stands in
+        # for its lowest point
+        high = [n for n in skipped if com0 is not None and frames[n.split("/")[0]][0][2] > com0[2]]
+        skipped = [n for n in skipped if n not in high]
     if skipped:  # a foot standing cannot use: no scoring on the others
         bare = {k.get("name") for k in root.findall("link") if k.find("collision") is None}
         return _foot_problem(
@@ -481,12 +539,14 @@ def analyse(model, root: ET.Element, mounted: dict, cuts, refine) -> dict:
             ],
         )
     if not feet:
-        out["stance"]["reason"] = NO_FOOT
+        out["stance"]["reason"] = above_com(high) if high else NO_FOOT
         return out
     lp = None
     try:
         try:
-            plan = statics.gravity_plan(model, devices=mounted, keep_tied=True)  # ponytail: standing still walks a tied piece (open)
+            plan = statics.gravity_plan(
+                model, devices=mounted, keep_tied=True
+            )  # ponytail: standing still walks a tied piece (open)
         except statics.ChainError as e:
             if not str(e).startswith("closed chain"):
                 raise
@@ -518,6 +578,15 @@ def analyse(model, root: ET.Element, mounted: dict, cuts, refine) -> dict:
     com = (plan.kg[:, None] * world).sum(axis=0) / plan.kg.sum()
     weight = float(plan.kg.sum() * statics.STANDARD_G)
     points = [lowest_point(f, rot[f.link], pos[f.link])[0] for f in feet]
+    # ponytail: a foot-named part below the centre of mass that is not a foot still counts
+    keep = [
+        i for i, q in enumerate(points) if q[2] <= com[2]
+    ]  # a foot is not above the centre of mass
+    high += [f.label for i, f in enumerate(feet) if i not in keep]
+    feet, points = [feet[i] for i in keep], [points[i] for i in keep]
+    if not feet:
+        out["stance"]["reason"] = above_com(high)
+        return out
     labels = [f.label for f in feet]
     cases, margin = load_cases(labels, points, com, weight)
     reach = {f.label: _reach(plan, lp, f) for f in feet}
@@ -531,6 +600,7 @@ def analyse(model, root: ET.Element, mounted: dict, cuts, refine) -> dict:
         out["rows"] += rows
         out["unlimited"] += facts["unlimited"]
         out["shared"] += facts["shared"]
+        out["beside"] += facts["beside"]
         ranges[f.label] = facts
     out["stance"] = {
         "feet": [

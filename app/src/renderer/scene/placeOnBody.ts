@@ -15,9 +15,9 @@ export const placeRequest = (target: string, on: string, offset: [number, number
 /**
  * The edit for a part dropped where the ray hit `hit`, or null when nothing was hit or the hit
  * part is no known frame. A hit on a device that declares a mount_frame uses that frame (`mounts`);
- * otherwise a joint, a joint's child or a link. The mount point is the world hit minus the frame's origin.
- * ponytail: translation only, so it assumes the frame's axes are parallel to the world's; the
- * payload carries no link rotations. Add rotation when it does.
+ * otherwise a joint, a joint's child or a link. The mount point is the hit minus the frame's origin,
+ * turned back into the frame's own axes (the engine reads mount_xyz as origin + R * mount_xyz, with R the
+ * link's `rotation`, row-major, robot frame); a link row with no rotation (an older reply) is taken as unrotated.
  */
 export function dropEdit(
   device: string, hit: SceneHit | null,
@@ -30,6 +30,9 @@ export function dropEdit(
   const frame = joint?.child ?? link?.name;
   const origin = joint?.position ?? link?.position;
   if (!frame || !origin || frame === device) return null;
-  const at = hit.point.map((c, i) => Math.round((c - (origin[i] ?? 0)) * 1e4) / 1e4);
+  const r = scene.links.find((l) => l.name === frame)?.rotation;
+  const d = hit.point.map((c, i) => c - (origin[i] ?? 0));
+  const own = r && r.length === 9 ? [0, 1, 2].map((i) => r[i]! * d[0]! + r[3 + i]! * d[1]! + r[6 + i]! * d[2]!) : d; // R transposed times d
+  const at = own.map((c) => Math.round(c * 1e4) / 1e4);
   return placeRequest(device, frame, at as [number, number, number], prov);
 }

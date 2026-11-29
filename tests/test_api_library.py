@@ -52,6 +52,14 @@ REVIEW_FACT = "devices/dev.companion.jetson-orin-nano/power/draw"
 REVIEW_EXPECTED = FIXTURES / "review_note_expected.yaml"
 
 
+def review_expected_bytes() -> bytes:
+    """The recorded review result, which is a 0.2 lock. A write moves it to 0.8 (the version line
+    changes, the end line is added last) and changes nothing else."""
+    text = REVIEW_EXPECTED.read_text(encoding="utf-8")
+    assert text.count('schema_version: "0.2"\n') == 1
+    return (text.replace('schema_version: "0.2"\n', 'schema_version: "0.8"\n') + "lockfile_end: complete\n").encode()
+
+
 def test_mcp_tools_call_the_library_not_checks_directly(monkeypatch):
     """MCP's document is the library's document plus `cli_line` — nothing else.
 

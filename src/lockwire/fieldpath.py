@@ -2,7 +2,7 @@
 
 One resolver for every reader of a contract's `driver.signals.*.field`: the
 schema (syntax), the rosbag2 loader and the live capture node (values). This
-file is vendored byte-for-byte as `ros/lockwire_ros/lockwire_ros/fieldpath.py`,
+file is vendored byte-for-byte into the ROS 2 package,
 because that package must never import lockwire; a test compares the two files.
 Keep it dependency-free and Python 3.10 compatible.
 

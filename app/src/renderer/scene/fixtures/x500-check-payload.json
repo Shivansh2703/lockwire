@@ -372,7 +372,7 @@
         "value": null,
         "unit": "",
         "kind": "not_scored",
-        "not_scored_because": "no deflection is computed: it needs Young's modulus and a section, which the contract schema declares nowhere",
+        "not_scored_because": "no deflection is computed: it needs Young's modulus and a section, which the lockfile schema declares nowhere",
         "id": "deflection"
       },
       {
@@ -398,7 +398,7 @@
     "asset_path": "robot.glb",
     "asset_sha256": "c388e098b2ca377ddee5cb4ca4638d635669ea2e4d658aeea4843ef0e1a5aa2c",
     "expected_asset_sha256": null,
-    "source": "robot.glb (found beside the contract)",
+    "source": "robot.glb (found beside the lockfile)",
     "hash": "6681f56f2bf2ad39cdaae90877f65bc19b474e8e2bef5121cfe43b4c9812e63f",
     "parts": [
       {
@@ -7153,7 +7153,7 @@
     "triangles": 5928,
     "vertices": 10832,
     "display_triangles": 5928,
-    "honesty": "shapes come from the model; positions are declared only where the contract says so"
+    "honesty": "shapes come from the model; positions are declared only where the lockfile says so"
   },
   "graph": {
     "off": {

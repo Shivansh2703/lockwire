@@ -28,7 +28,13 @@ from pathlib import Path
 import numpy as np
 
 from lockwire.mesh_simple import MeshRefusal, read_obj, read_stl
-from lockwire.scene import Scene, ScenePart, SceneRefusal
+from lockwire.scene import (
+    Scene,
+    ScenePart,
+    SceneChangedRefusal,
+    SceneRefusal,
+    SceneXacroRefusal,
+)
 from lockwire.urdf import (
     UnresolvedXacroError,
     _refuse_doctype_entity,
@@ -465,10 +471,10 @@ def _verify_mesh_identity(
         return
     expected = external_assets.get(resolved.resolve())
     if expected is None:
-        raise SceneRefusal(f"{source}: mesh {resolved} has no declared sha256.")
+        raise SceneChangedRefusal(f"{source}: mesh {resolved} has no declared sha256.")
     observed = hashlib.sha256(resolved.read_bytes()).hexdigest()
     if observed != expected:
-        raise SceneRefusal(
+        raise SceneChangedRefusal(
             f"{source}: mesh {resolved} sha256 does not match declared asset: "
             f"observed {observed}, expected {expected}."
         )
@@ -841,7 +847,7 @@ def _refuse_xacro(root: ET.Element, source: Path) -> None:
     try:
         _refuse_unresolved_xacro(root, source)
     except UnresolvedXacroError as exc:
-        raise SceneRefusal(str(exc)) from exc
+        raise SceneXacroRefusal(str(exc)) from exc
 
 
 def _refuse_webots(path: Path) -> None:
@@ -856,6 +862,7 @@ def load_robot_scene(
     *,
     package_roots: tuple[Path, ...] = (),
     external_assets: Mapping[Path, str] | None = None,
+    xacro_args: Mapping[str, str] | None = None,
 ) -> Scene:
     """A `.urdf`, `.sdf` or literal-XML `.xacro` file -> `Scene`.
 
@@ -863,13 +870,14 @@ def load_robot_scene(
     mesh file it read keep their (mtime, size, bytes); the caller gets a fresh `Scene` each time."""
     path = Path(path)
     if path.suffix.lower() not in (".urdf", ".xacro"):
-        return _parse_robot_scene(path, package_roots, external_assets)
+        return _parse_robot_scene(path, package_roots, external_assets, xacro_args)
     key = (
         str(path.resolve()),
         tuple(map(str, package_roots)),
         None
         if external_assets is None
         else tuple(sorted((str(k), v) for k, v in external_assets.items())),
+        tuple(sorted((xacro_args or {}).items())),
     )
     hit = _SCENE_CACHE.get(key)
     if hit is not None and hit[0] == _stamp(path) and all(_stamp(m) == st for m, st in hit[1]):
@@ -877,7 +885,7 @@ def load_robot_scene(
     model_stamp, seen = _stamp(path), []
     token = _MESHES_READ.set(seen)
     try:
-        scene = _parse_robot_scene(path, package_roots, external_assets)
+        scene = _parse_robot_scene(path, package_roots, external_assets, xacro_args)
     finally:
         _MESHES_READ.reset(token)
     if model_stamp is not None and _stamp(path) == model_stamp:
@@ -889,19 +897,23 @@ def _parse_robot_scene(
     path: Path,
     package_roots: tuple[Path, ...],
     external_assets: Mapping[Path, str] | None,
+    xacro_args: Mapping[str, str] | None = None,
 ) -> Scene:
     path = Path(path)
     if not path.is_file():
         raise SceneRefusal(f"{path}: file does not exist.")
     suffix = path.suffix.lower()
     try:
-        raw = read_model_bytes(path)
+        raw = read_model_bytes(path.resolve(), dict(xacro_args or {}))  # absolute, as `start` read it
     except UnresolvedXacroError as exc:
+        raise SceneXacroRefusal(str(exc)) from exc
+    except ValueError as exc:  # the reader's other refusal: a DOCTYPE/ENTITY declaration
         raise SceneRefusal(str(exc)) from exc
     if (own := package_root(path)) is not None:
         package_roots = (*package_roots, own)
-    # Sibling packages: the model folder's parent and grandparent (workspace layouts).
-    package_roots = (*package_roots, *path.resolve().parents[1:3])
+    # The model's own folder first (the nearest copy wins, as `start` records it), then sibling
+    # packages: the model folder's parent and grandparent (workspace layouts).
+    package_roots = (*package_roots, path.resolve().parent, *path.resolve().parents[1:3])
 
     if suffix in (".urdf", ".xacro"):
         _refuse_doctype(raw, path)
@@ -943,6 +955,7 @@ def load_scene_any(
     *,
     package_roots: tuple[Path, ...] = (),
     external_assets: Mapping[Path, str] | None = None,
+    xacro_args: Mapping[str, str] | None = None,
 ) -> Scene:
     """Dispatch a `--scene` path to the glTF reader or this URDF/SDF reader by suffix."""
     from lockwire.scene import load_scene
@@ -952,7 +965,12 @@ def load_scene_any(
     if suffix in (".glb", ".gltf"):
         return load_scene(path)
     if suffix in (".urdf", ".sdf", ".xacro"):
-        return load_robot_scene(path, package_roots=package_roots, external_assets=external_assets)
+        return load_robot_scene(
+            path,
+            package_roots=package_roots,
+            external_assets=external_assets,
+            xacro_args=xacro_args,
+        )
     _refuse_webots(path)
     raise SceneRefusal(
         f"{path}: unsupported scene file extension {suffix!r} "

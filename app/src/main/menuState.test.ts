@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 let dir = "";
 vi.mock("electron", () => ({ app: { getPath: () => dir } }));
 
-import { RECENT_CAP, clearRecent, closeRobot, currentRobot, noteOpened, onMenuState, recentName, recentRobots } from "./menuState";
+import { RECENT_CAP, clearRecent, closeRobot, currentRobot, noteOpened, onMenuState, recentName, recentRobots, setCurrentRobot, shownRefusalOnly } from "./menuState";
 
 const robot = (name: string) => { const p = join(dir, `${name}.yaml`); writeFileSync(p, "x"); return p; };
 beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "recent-")); });
@@ -67,5 +67,39 @@ describe("recent robots", () => {
     noteOpened(robot("d"));
     clearRecent();
     expect(recentRobots()).toEqual([]);
+  });
+});
+
+describe("only a refusal shows", () => {
+  it("is set by the window's report for the open robot, and ends when a verdict shows, another robot opens, a robot opens or Close runs", () => {
+    const a = robot("a");
+    setCurrentRobot(a, true);
+    expect([currentRobot(), shownRefusalOnly()]).toEqual([a, true]);
+    setCurrentRobot(a); // a page read of the same robot says nothing new
+    expect(shownRefusalOnly()).toBe(true);
+    setCurrentRobot(a, false); // the verdict is back
+    expect(shownRefusalOnly()).toBe(false);
+    setCurrentRobot(a, true);
+    setCurrentRobot(robot("b"));
+    expect(shownRefusalOnly()).toBe(false);
+    setCurrentRobot(a, true);
+    noteOpened(a);
+    expect(shownRefusalOnly()).toBe(false);
+    setCurrentRobot(a, true);
+    closeRobot();
+    expect([currentRobot(), shownRefusalOnly()]).toEqual([null, false]);
+    setCurrentRobot(null, true); // no robot: nothing to refuse
+    expect(shownRefusalOnly()).toBe(false);
+  });
+
+  it("tells the menu to rebuild when it changes, and only then", () => {
+    const rebuilt = vi.fn();
+    onMenuState(rebuilt);
+    const a = robot("a");
+    setCurrentRobot(a);
+    rebuilt.mockClear();
+    setCurrentRobot(a, true);
+    setCurrentRobot(a, true);
+    expect(rebuilt).toHaveBeenCalledTimes(1);
   });
 });

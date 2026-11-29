@@ -6,7 +6,7 @@ The sim-jazzy CI job proves container isolation, asset identity, and
 that a disabled controller produces no motion.
 
 These never run Gazebo themselves -- the sim-jazzy job in .github/workflows/ci.yml
-does that (packaging/sim_jazzy/run_e5_10.py), writing its evidence to
+does that (packaging/sim_jazzy/run_sim_traces.py), writing its evidence to
 LOCKWIRE_SIM_OUT. This file only reads and checks that evidence, so it can
 also be pointed at a local run for debugging. Skipped everywhere else: local
 Docker stays paused, and there is nothing to read without LOCKWIRE_SIM=1.

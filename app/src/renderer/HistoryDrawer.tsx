@@ -1,28 +1,24 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 
 import type { ContractUndoRequest, ContractWriteRequest } from "../shared/ipc-contract";
 import type { OnJump } from "./jump";
-import { Button, Disclosure, EmptyState, Field, Jumper, PanelFooter, StatusPill, type Status } from "./kit";
+import { Button, Disclosure, EmptyState, Field, Jumper, Notice, PanelFooter, StatusPill, type Status } from "./kit";
 import { commitSummary, type LogEntry } from "./historyPayload";
 
 const VERDICT: Record<string, Status> = { GO: "go", GO_WITH_NOTES: "warn", "NO-GO": "bad", REFUSED: "bad", NOT_SCORED: "muted" };
 
-// The same one sentence `vcs.NOT_A_REPO` gives every version-control-leg caller when there
-// is no repository (or no `git` on the PATH) to act on. `lockwire log` is a real command;
-// outside a repository it prints its own line ("log failed: not a git repository"), so this
-// reuses the app's one established no-git sentence rather than mirror that line.
 // Display only: "10 Sep" (the entry's own ISO date stays in the tooltip); unparseable text shows as is.
 const shortDate = (iso: string) => {
   const d = new Date(iso);
   return Number.isNaN(d.getTime()) ? iso : `${d.getDate()} ${d.toLocaleDateString("en-US", { month: "short" })}`;
 };
 
-const NOT_A_REPO = "not a git repository: nothing committed";
-
 export interface HistoryDrawerProps {
-  /** `false` outside a repository or with no `git` on the PATH -- entries is ignored. */
-  gitAvailable: boolean;
   entries: LogEntry[];
+  /** No reply yet (a robot was just opened): the frame with no message, nothing false. */
+  pending?: boolean;
+  /** The engine's refusal line for the history (a missing model file), shown as given in place of the rows. */
+  refusal?: string;
   /**
    * Issues `lockwire diff a [b]`, exactly the CLI's own two-argument shape (`b` omitted
    * means "the file on disk", `cli.py`'s own default) -- this component composes the args,
@@ -40,7 +36,8 @@ export interface HistoryDrawerProps {
   result?: ReactNode;
 }
 
-type UndoPlan = { kind: string; scope: string[]; sentence: string };
+// removes_lock: applying deletes the lock file (the save being undone created it). blocked: the engine will refuse it until other files are saved.
+type UndoPlan = { kind: string; scope: string[]; sentence: string; removes_lock?: boolean; blocked?: boolean };
 
 function undoPlan(reply: unknown): UndoPlan | null {
   if (!reply || typeof reply !== "object") return null;
@@ -48,7 +45,10 @@ function undoPlan(reply: unknown): UndoPlan | null {
   if (!payload || typeof payload !== "object") return null;
   const plan = payload as Partial<UndoPlan>;
   return typeof plan.kind === "string" && typeof plan.sentence === "string" && Array.isArray(plan.scope)
-    ? { kind: plan.kind, sentence: plan.sentence, scope: plan.scope.filter((path): path is string => typeof path === "string") }
+    ? {
+        kind: plan.kind, sentence: plan.sentence, scope: plan.scope.filter((path): path is string => typeof path === "string"),
+        ...(plan.removes_lock === true && { removes_lock: true }), ...(plan.blocked === true && { blocked: true }),
+      }
     : null;
 }
 
@@ -63,19 +63,44 @@ function refusal(reply: unknown): string | null {
 // is read off the entry (`lockwire log --json`'s own data model, `gitlog.as_json`); none
 // of it is derived by parsing `message` or re-scoring the commit here (a rule
 // this milestone keeps re-learning).
-export function HistoryDrawer({ gitAvailable, entries, onDiff, contract, expectedRevision, onApplied, result, more, onJump }: HistoryDrawerProps & { onJump?: OnJump }) {
+export function HistoryDrawer({ refusal: refused, pending, entries, onDiff, contract, expectedRevision, onApplied, result, more, onJump }: HistoryDrawerProps & { onJump?: OnJump }) {
   const [message, setMessage] = useState("");
-  const [source, setSource] = useState("HEAD");
-  const [plan, setPlan] = useState<(UndoPlan & { source: string }) | null>(null);
+  const [picked, setPicked] = useState("");
+  const [plan, setPlan] = useState<(UndoPlan & { source: string; mode?: "version"; revision: string }) | null>(null);
+  // What "undo the last change" would do now, asked of the engine (a dry run): null = nothing to undo.
+  const [last, setLast] = useState<"revert" | "restore" | null>(null);
+  const [probeFailed, setProbeFailed] = useState(false);
+  const [probeTry, setProbeTry] = useState(0);
+
+  // A plan belongs to the lock revision it was made for: when the lock changes, the plan is gone.
+  useEffect(() => setPlan(null), [expectedRevision]);
   const [status, setStatus] = useState<string | null>(null);
 
-  if (!gitAvailable) {
-    return <div className="history-drawer-no-repo"><EmptyState title={NOT_A_REPO} /></div>;
-  }
+  useEffect(() => {
+    if (!contract || !expectedRevision || pending || refused) return;
+    let live = true;
+    const ask = window.lockwire?.undoContract?.({ contract, source: "HEAD", apply: false, expected_revision: expectedRevision });
+    Promise.resolve(ask).then((reply) => {
+      if (!live) return;
+      const found = undoPlan(reply);
+      setLast(found?.kind === "revert" || found?.kind === "restore" ? found.kind : null);
+      // a refusal with no saved versions is the normal "never saved yet"; with versions it is a real fault
+      setProbeFailed(entries.length > 0 && refusal(reply) !== null);
+    }, () => { if (live) { setLast(null); setProbeFailed(true); } });
+    return () => { live = false; };
+  }, [contract, expectedRevision, pending, refused, probeTry, entries.length]);
+
+  if (pending) return <div className="history-drawer-pending" />;
+  if (refused) return <div className="history-drawer-refused"><EmptyState title={refused} /></div>;
+
+  // Going back is to an OLDER listed version (the newest is what the file already is), sent as that row's own id.
+  const older = entries.slice(1);
+  const source = older.some((e) => e.sha === picked) ? picked : older[0]?.sha ?? "";
+  const label = (entry: LogEntry) => `${shortDate(entry.date)} · ${commitSummary(entry.message) || entry.message}`;
 
   async function commit() {
     if (!contract || !expectedRevision) {
-      setStatus("lockfile revision missing; reload before commit");
+      setStatus("lockfile revision missing; reload before saving a version");
       return;
     }
     const request: ContractWriteRequest = {
@@ -83,18 +108,19 @@ export function HistoryDrawer({ gitAvailable, entries, onDiff, contract, expecte
       args: { contract, message, paths: [contract], expected_revision: expectedRevision },
     };
     const reply = await window.lockwire.writeContract(request);
-    setStatus(refusal(reply) ?? "commit requested");
+    setStatus(refusal(reply) ?? "version save requested");
   }
 
-  async function planUndo() {
+  async function planUndo(mode?: "version") {
     if (!contract || !expectedRevision) {
       setStatus("lockfile revision missing; reload before undo");
       return;
     }
-    const request: ContractUndoRequest = { contract, source, apply: false, expected_revision: expectedRevision };
+    const planSource = mode ? source : "HEAD";
+    const request: ContractUndoRequest = { contract, source: planSource, apply: false, expected_revision: expectedRevision, ...(mode && { mode }) };
     const reply = await window.lockwire.undoContract(request);
     const nextPlan = undoPlan(reply);
-    setPlan(nextPlan && { ...nextPlan, source });
+    setPlan(nextPlan && { ...nextPlan, source: planSource, mode, revision: expectedRevision });
     setStatus(refusal(reply));
   }
 
@@ -103,7 +129,7 @@ export function HistoryDrawer({ gitAvailable, entries, onDiff, contract, expecte
       setStatus("lockfile revision missing; reload before undo");
       return;
     }
-    const request: ContractUndoRequest = { contract, source: plan.source, apply: true, expected_revision: expectedRevision };
+    const request: ContractUndoRequest = { contract, source: plan.source, apply: true, expected_revision: plan.revision, ...(plan.mode && { mode: plan.mode }) };
     let reply: unknown;
     try {
       reply = await window.lockwire.undoContract(request);
@@ -151,7 +177,7 @@ export function HistoryDrawer({ gitAvailable, entries, onDiff, contract, expecte
               </ul>
             </Disclosure>
           ) : (
-            <p className="history-no-parent">earliest commit for this file</p>
+            <p className="history-no-parent">first saved version of this file</p>
           )}
           <div className="history-entry-actions">
             {/* the commit against its parent, exactly as `git log -p` does */}
@@ -177,30 +203,47 @@ export function HistoryDrawer({ gitAvailable, entries, onDiff, contract, expecte
         <PanelFooter><div className="history-write-actions">
           <Field
             label="Note"
-            aria-label="commit message"
+            aria-label="version note"
             placeholder="What changed"
             value={message}
             onChange={(event: { target: { value: string } }) => setMessage(event.target.value)}
           />
           <Button variant="primary" className="kit-btn kit-btn-primary history-commit" onClick={commit}>Save version</Button>
-          <div className="history-undo"><Disclosure summary="Go back to a version">
-          <Field
-            label="Undo source"
-            aria-label="undo source"
-            value={source}
-            disabled={plan !== null}
-            onChange={(event: { target: { value: string } }) => setSource(event.target.value)}
-          />
-          <Button className="kit-btn kit-btn-secondary history-undo-plan" onClick={planUndo}>Plan undo</Button>
+          {probeFailed && <Notice kind="error" action={{ label: "Try again", onClick: () => setProbeTry((n) => n + 1) }}>Could not read what can be undone. Try again.</Notice>}
+          {(last || older.length > 0) && <div className="history-undo"><Disclosure summary="Undo or go back">
+          {last && (
+            <Button className="kit-btn kit-btn-secondary history-undo-last" disabled={plan !== null} onClick={() => planUndo()}>
+              {last === "revert" ? "Undo the last saved change" : "Discard changes since the last saved version"}
+            </Button>
+          )}
+          {older.length > 0 && (
+            <>
+              <Field
+                label="Go back to an older version"
+                aria-label="go back to older version"
+                control="select"
+                value={source}
+                disabled={plan !== null}
+                onChange={(event: { target: { value: string } }) => setPicked(event.target.value)}
+              >
+                {older.map((entry) => <option key={entry.sha} value={entry.sha}>{label(entry)}</option>)}
+              </Field>
+              <Button className="kit-btn kit-btn-secondary history-undo-version" disabled={plan !== null} onClick={() => planUndo("version")}>Go back to this version</Button>
+            </>
+          )}
           {plan && (
-            <div className="history-undo-plan-result">
-              <p className="history-undo-ref">{plan.source}</p>
+            <div className="history-undo-plan-result" data-removes-lock={plan.removes_lock ? "true" : undefined}>
               <p className="history-undo-scope">{plan.scope.join(", ")}</p>
-              <p>{plan.sentence}</p>
-              <Button variant="primary" className="kit-btn kit-btn-primary history-undo-apply" onClick={applyUndo}>Apply undo</Button>
+              {plan.removes_lock ? <Notice kind="error"><span className="history-undo-sentence">{plan.sentence}</span></Notice> : <p className="history-undo-sentence">{plan.sentence}</p>}
+              {!plan.blocked && (
+                <Button variant="primary" className="kit-btn kit-btn-primary history-undo-apply" onClick={applyUndo}>
+                  {plan.removes_lock ? `Remove ${plan.scope[0]?.split("/").pop() ?? "the lock file"}` : "Apply"}
+                </Button>
+              )}
+              <Button variant="quiet" className="kit-btn kit-btn-quiet history-undo-cancel" onClick={() => setPlan(null)}>Cancel</Button>
             </div>
           )}
-          </Disclosure></div>
+          </Disclosure></div>}
           {status && <p className="history-write-status">{status}</p>}
         </div></PanelFooter>
       )}

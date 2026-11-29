@@ -6,7 +6,8 @@ hardware. Every tool is a thin wrapper around lockwire's existing, already-teste
 functions (`checks.py`, `describe.py`, `plan.py`, `preflight/runner.py`, and
 `api.upgrade`) - nothing here recomputes a verdict or re-derives a role. The
 upgrade tool is the one non-overwriting file writer; ``review_value`` also writes, in
-place, and takes ``expected_revision`` to refuse a stale file.
+place: without ``expected_revision`` it is a dry run that returns the revision, and with
+that revision it writes, refusing a file that changed since.
 """
 
 from __future__ import annotations
@@ -101,6 +102,10 @@ CONTRACT_ALIAS = Annotated[
 REVISION = Annotated[
     str | None, _arg("SHA-256 of the contract bytes you read; refuses a file changed since.")
 ]
+DESIGN_REVISION = Annotated[
+    str | None,
+    _arg("The revision the dry run returned; required with apply=true, refuses a file changed since."),
+]
 
 
 DESIGN_SOURCE = Annotated[str | None, _arg("Where the values come from (a file, a person's note).")]
@@ -108,17 +113,29 @@ DESIGN_WITNESS = Annotated[
     str | None, _arg("The real person who vouches; never blank, 'you' or an assistant.")
 ]
 DESIGN_APPLY = Annotated[
-    bool, _arg("false (default): a proposal, nothing written; true: write it.")
+    bool,
+    _arg(
+        "false (default): a proposal, nothing written, with its revision; true: write it, "
+        "with that revision as expected_revision."
+    ),
 ]
 
 
-def _plain(error: Exception) -> str:
+def _plain(error: Exception, *, reading: bool = False) -> str:
     """The CLI's plain line for a file-system failure (no Errno); other errors as they are."""
     if isinstance(error, OSError):
         from lockwire.cli import plain_os_error
 
-        return without_values(plain_os_error(error))
+        return without_values(plain_os_error(error, reading=reading))
     return without_values(str(error))
+
+
+def _stale_hint(error: Exception, tool_again: str) -> str:
+    """The engine's sentence, and for a stale file what the agent does next."""
+    from lockwire.edit import EditConflict
+
+    hint = f"; {tool_again} and pass the new revision it returns" if isinstance(error, EditConflict) else ""
+    return _plain(error).replace("--witness", "witness") + hint  # the tool's argument, not a flag
 
 
 def _one_name(first: str | None, second: str | None, names: str) -> str:
@@ -153,7 +170,7 @@ def _load_contract(contract: str) -> Contract:
     except ContractError as error:  # the user's file: the same plain lines the CLI prints
         raise ToolError(str(error)) from error
     except (OSError, KeyError, TypeError, ValueError, YAMLError) as error:
-        raise ToolError(_plain(error)) from error
+        raise ToolError(_plain(error, reading=True)) from error
 
 
 def build_server() -> MCPServer:
@@ -206,8 +223,12 @@ def build_server() -> MCPServer:
             str | None,
             _arg("SHA-256 of the contract bytes you read; only used with actuator_evidence."),
         ] = None,
+        include_forces: Annotated[
+            bool,
+            _arg("Also return the `forces` block (masses, joint torques, standing rows); default off, it is most of the reply."),
+        ] = False,
     ) -> dict[str, Any]:
-        """Run lockwire's record-level checks on the contract and return its verdict and findings, each carrying a `next_command` where one applies; refuses a contract path that does not exist."""
+        """Run lockwire's record-level checks on the contract and return its verdict and findings, each carrying a `next_command` where one applies; the bulky `forces` block only with include_forces=true; refuses a contract path that does not exist."""
         contract = _one_name(contract, path, "`contract` or `path`")
         loaded = _load_contract(contract)
         try:
@@ -220,7 +241,7 @@ def build_server() -> MCPServer:
                 options["expected_revision"] = expected_revision
             document = api.check(loaded, **options)
         except (OSError, TypeError, ValueError, YAMLError) as error:
-            raise ToolError(_plain(error)) from error
+            raise ToolError(_plain(error, reading=True)) from error
         line = ["check", contract]
         if actuator_evidence is not None:
             for case_id in sorted(actuator_evidence):
@@ -230,6 +251,8 @@ def build_server() -> MCPServer:
             line += ["--evidence-root", evidence_root]
         if expected_revision is not None:
             line += ["--expected-revision", expected_revision]
+        if not include_forces:
+            document.pop("forces", None)
         return _with_cli_line(document, _cli_line(*line))
 
     @server.tool()
@@ -246,10 +269,14 @@ def build_server() -> MCPServer:
             str | None,
             _arg("A list_robots id whose datasheet to compare with; default: recognised."),
         ] = None,
+        include_forces: Annotated[
+            bool,
+            _arg("Also return the `forces` block (masses, joint torques, standing rows); default off, it is most of the reply."),
+        ] = False,
     ) -> dict[str, Any]:
         """Check a robot model file (.urdf/.xacro/.sdf) at `path` with no lockfile, optionally
-        against a datasheet mass. Same document as check_contract plus `not_compared`.
-        Writes nothing."""
+        against a datasheet mass. Same document as check_contract plus `not_compared`;
+        the bulky `forces` block only with include_forces=true. Writes nothing."""
         import tempfile
 
         from lockwire.schema import load_contract
@@ -288,7 +315,9 @@ def build_server() -> MCPServer:
         except ModelDefect as error:  # the CLI's NO-GO, not a tool failure
             document = api.defect_document(file, error)
         except (OSError, SyntaxError, TypeError, ValueError, YAMLError) as error:
-            raise ToolError(_plain(error)) from error
+            raise ToolError(_plain(error, reading=True)) from error
+        if not include_forces:
+            document.pop("forces", None)
         return _with_cli_line(document, _cli_line(*line))
 
     @server.tool()
@@ -307,7 +336,7 @@ def build_server() -> MCPServer:
         try:
             _report, document = sim_document(Path(path), loaded, Path(lock_path))
         except (OSError, SyntaxError, TypeError, ValueError) as error:
-            raise ToolError(_plain(error)) from error
+            raise ToolError(_plain(error, reading=True)) from error
         return _with_cli_line(document, _cli_line("check-sim", path, "--lock", lock_path))
 
     @server.tool()
@@ -393,7 +422,7 @@ def build_server() -> MCPServer:
                         path=path,
                         value=value,
                         source=source,
-                        witness=resolve_witness(witness) or WHAT_IF_WITNESS,
+                        witness=resolve_witness(witness, refuse=False) or WHAT_IF_WITNESS,
                     )
                 )
             document = plugins.pick("what_if", api.what_if)(contract, changes)
@@ -482,6 +511,12 @@ def build_server() -> MCPServer:
         ]
         if missing:
             raise ToolError(f"REFUSED: the {kind} edit requires {', '.join(missing)}")
+        if apply and expected_revision is None:
+            raise ToolError(
+                "REFUSED: expected_revision is required to apply an edit; call this tool "
+                "without apply first and pass the revision it returns"
+            )
+        seen = edit.contract_revision(contract)
         try:
             witness = resolve_witness(witness)
             if rename_to is not None:
@@ -522,9 +557,14 @@ def build_server() -> MCPServer:
                     expected_revision=expected_revision,
                 )
         except (EditRefusal, UnsupportedSchemaVersion, OSError, YAMLError) as error:
-            raise ToolError(f"REFUSED: {_plain(error)}") from error
+            raise ToolError(
+                f"REFUSED: {_stale_hint(error, 'run this tool again without apply')}"
+            ) from error
         return {
             "written": result.written,
+            # the revision the next write passes: of the bytes this diff was made from, or of
+            # the file this call just wrote
+            "revision": edit.contract_revision(contract) if result.written else seen,
             "diff": result.diff,
             "lines": result.lines,
             "cli_line": (
@@ -547,11 +587,11 @@ def build_server() -> MCPServer:
             list[dict[str, Any]] | None,
             _arg("Shapes: {kind: box|cylinder|sphere|mesh, size/radius/length/mesh}."),
         ] = None,
-        expected_revision: REVISION = None,
+        expected_revision: DESIGN_REVISION = None,
         apply: DESIGN_APPLY = False,
     ) -> dict[str, Any]:
         """Add one link (a shape with a mass) to the contract's robot model. A proposal by default
-        (diff, nothing written); writes only with apply=true. Refuses a duplicate name, a bad witness or a stale expected_revision."""
+        (diff, nothing written); writes only with apply=true and the revision the proposal returned as expected_revision. Refuses a duplicate name, a bad witness or a missing or stale expected_revision."""
         return _design_edit(
             contract,
             "link",
@@ -583,11 +623,11 @@ def build_server() -> MCPServer:
         limits: Annotated[
             dict[str, Any] | None, _arg("{lower, upper, effort, velocity}, SI units.")
         ] = None,
-        expected_revision: REVISION = None,
+        expected_revision: DESIGN_REVISION = None,
         apply: DESIGN_APPLY = False,
     ) -> dict[str, Any]:
         """Join two existing links with a joint. A proposal by default (diff, nothing written); writes
-        only with apply=true. Refuses an unknown link, a second parent, a loop, a bad type, a bad witness or a stale expected_revision."""
+        only with apply=true and the revision the proposal returned as expected_revision. Refuses an unknown link, a second parent, a loop, a bad type, a bad witness or a missing or stale expected_revision."""
         return _design_edit(
             contract,
             "joint",
@@ -620,11 +660,11 @@ def build_server() -> MCPServer:
         mass: Annotated[str | None, _arg("e.g. '25 g'.")] = None,
         rail: Annotated[str | None, _arg("A power rail id.")] = None,
         draw: Annotated[str | None, _arg("e.g. '5 W'.")] = None,
-        expected_revision: REVISION = None,
+        expected_revision: DESIGN_REVISION = None,
         apply: DESIGN_APPLY = False,
     ) -> dict[str, Any]:
         """Add one device to the contract. A proposal by default (diff, nothing written); writes only
-        with apply=true. Refuses a duplicate id, an unknown model or rail, a bad witness or a stale expected_revision."""
+        with apply=true and the revision the proposal returned as expected_revision. Refuses a duplicate id, an unknown model or rail, a bad witness or a missing or stale expected_revision."""
         return _design_edit(
             contract,
             "device",
@@ -655,11 +695,11 @@ def build_server() -> MCPServer:
         ] = None,
         source: DESIGN_SOURCE = None,
         witness: DESIGN_WITNESS = None,
-        expected_revision: REVISION = None,
+        expected_revision: DESIGN_REVISION = None,
         apply: DESIGN_APPLY = False,
     ) -> dict[str, Any]:
         """Add one shape to an existing link. A proposal by default (diff, nothing written); writes only
-        with apply=true. Refuses an unknown link, a bad shape, a bad witness or a stale expected_revision."""
+        with apply=true and the revision the proposal returned as expected_revision. Refuses an unknown link, a bad shape, a bad witness or a missing or stale expected_revision."""
         return _design_edit(
             contract,
             "shape",
@@ -683,11 +723,11 @@ def build_server() -> MCPServer:
         max: Annotated[float | None, _arg("Highest allowed value.")] = None,
         source: DESIGN_SOURCE = None,
         witness: DESIGN_WITNESS = None,
-        expected_revision: REVISION = None,
+        expected_revision: DESIGN_REVISION = None,
         apply: DESIGN_APPLY = False,
     ) -> dict[str, Any]:
         """Declare a named dimension a shape or joint origin can use by name. A proposal by default (diff,
-        nothing written); writes only with apply=true. Refuses a duplicate name, a value outside min..max, a bad witness or a stale expected_revision."""
+        nothing written); writes only with apply=true and the revision the proposal returned as expected_revision. Refuses a duplicate name, a value outside min..max, a bad witness or a missing or stale expected_revision."""
         return _design_edit(
             contract,
             "param",
@@ -708,11 +748,11 @@ def build_server() -> MCPServer:
         value: Annotated[float | None, _arg("The new value, in the param's own unit.")] = None,
         source: DESIGN_SOURCE = None,
         witness: DESIGN_WITNESS = None,
-        expected_revision: REVISION = None,
+        expected_revision: DESIGN_REVISION = None,
         apply: DESIGN_APPLY = False,
     ) -> dict[str, Any]:
         """Set a named dimension to a new value; every shape and joint using it follows. A proposal by
-        default (diff, nothing written); writes only with apply=true. Refuses an unknown name, a value outside min..max, a bad witness or a stale expected_revision."""
+        default (diff, nothing written); writes only with apply=true and the revision the proposal returned as expected_revision. Refuses an unknown name, a value outside min..max, a bad witness or a missing or stale expected_revision."""
         return _design_edit(
             contract,
             "param",
@@ -744,11 +784,11 @@ def build_server() -> MCPServer:
         name: Annotated[str | None, _arg("The new link's name; default: from the part id.")] = None,
         source: DESIGN_SOURCE = None,
         witness: DESIGN_WITNESS = None,
-        expected_revision: REVISION = None,
+        expected_revision: DESIGN_REVISION = None,
         apply: DESIGN_APPLY = False,
     ) -> dict[str, Any]:
         """Attach a catalog part to a link at a given frame and join it with a joint; no offset or limit is guessed. A
-        proposal by default (diff, nothing written); writes only with apply=true. Refuses an unknown part or link, a missing frame, a bad witness or a stale expected_revision."""
+        proposal by default (diff, nothing written); writes only with apply=true and the revision the proposal returned as expected_revision. Refuses an unknown part or link, a missing frame, a bad witness or a missing or stale expected_revision."""
         return _design_edit(
             contract,
             "attach",
@@ -776,11 +816,11 @@ def build_server() -> MCPServer:
         name: Annotated[str | None, _arg("The link or joint name, or the device id.")] = None,
         source: DESIGN_SOURCE = None,
         witness: DESIGN_WITNESS = None,
-        expected_revision: REVISION = None,
+        expected_revision: DESIGN_REVISION = None,
         apply: DESIGN_APPLY = False,
     ) -> dict[str, Any]:
         """Delete one link, joint or device. A proposal by default (diff, nothing written); writes only
-        with apply=true. Refuses a link a joint still holds, a device still named elsewhere, a bad witness or a stale expected_revision."""
+        with apply=true and the revision the proposal returned as expected_revision. Deleting a link also removes the joint that only attached it. Refuses a link that still holds other parts or carries a device, a device still named elsewhere, a bad witness or a missing or stale expected_revision."""
         return _design_edit(
             contract,
             kind,
@@ -803,11 +843,11 @@ def build_server() -> MCPServer:
         new_name: Annotated[str | None, _arg("The new name.")] = None,
         source: DESIGN_SOURCE = None,
         witness: DESIGN_WITNESS = None,
-        expected_revision: REVISION = None,
+        expected_revision: DESIGN_REVISION = None,
         apply: DESIGN_APPLY = False,
     ) -> dict[str, Any]:
         """Rename one link, joint, device, rail, wire, param or group and every reference to it, in one write.
-        A proposal by default (diff, nothing written); writes only with apply=true. Refuses an unknown kind or name, a name already taken, a bad witness or a stale expected_revision."""
+        A proposal by default (diff, nothing written); writes only with apply=true and the revision the proposal returned as expected_revision. Refuses an unknown kind or name, a name already taken, a bad witness or a missing or stale expected_revision."""
         return _design_edit(
             contract,
             kind,
@@ -862,7 +902,8 @@ def build_server() -> MCPServer:
         # plan.yaml path, so the line names the same file the plan would be
         # saved to and cannot itself be replayed until it exists on disk.
         try:
-            refuse_unreadable_model(loaded, Path(contract))
+            # plan never reads the model: a missing file still answers
+            refuse_unreadable_model(loaded, Path(contract), missing_ok=True)
         except ModelFileRefusal as error:
             raise ToolError(str(error)) from error
         return _with_cli_line(
@@ -891,14 +932,17 @@ def build_server() -> MCPServer:
         state: Annotated[str, _arg("'approved' or 'questioned'.")],
         witness: Annotated[str, _arg("The human reviewer's name.")],
         note: Annotated[str | None, _arg("Why; required when questioned.")] = None,
-        expected_revision: REVISION = None,
+        expected_revision: Annotated[
+            str | None,
+            _arg("The revision the preview returned; without it nothing is written."),
+        ] = None,
     ) -> dict[str, Any]:
         """Approve or question one already-declared value, writing the reviewer's
         note into the file; refuses a blank/"you"/assistant-name witness, a
         questioned review with no note, a fact with no provenance yet, or a
-        contract path that does not exist. Give expected_revision (the SHA-256 of the
-        contract bytes you read) to refuse a stale file; omitted, no stale check is made.
-        This is a writer, like the CLI's review: it edits the file in place."""
+        contract path that does not exist. Without expected_revision it only previews (diff,
+        written false, and the revision to send back); with the revision from that preview it
+        writes, and refuses a file that changed since. A writer, like the CLI's review."""
         _load_contract(contract)
         flag = "--approve" if state == "approved" else "--question"
         extra = ("--note", note) if note is not None else ()
@@ -909,10 +953,13 @@ def build_server() -> MCPServer:
                 state,
                 witness=witness,
                 note=note,
+                dry_run=expected_revision is None,
                 expected_revision=expected_revision,
             )
         except (EditRefusal, UnsupportedSchemaVersion, OSError, YAMLError) as error:
-            raise ToolError(_plain(error)) from error
+            raise ToolError(
+                _stale_hint(error, "run this tool again without expected_revision")
+            ) from error
         return _with_cli_line(
             document,
             _cli_line("review", contract, path, flag, "--witness", witness, *extra),
@@ -942,8 +989,8 @@ def build_server() -> MCPServer:
             _arg("SHA-256 of the contract bytes you read; given WITH part_id, writes the swap."),
         ] = None,
     ) -> dict[str, Any]:
-        """Rank catalog servos for one joint by its real gravity load (fit: stall >= 2x load,
-        tight: >= 1x, too weak) and list each joint above it, load before -> after. Writes only
+        """Rank catalog servos for one joint by its load, in the air or standing for a leg
+        joint (fit: stall >= 2x load, tight: >= 1x, too weak) and list each joint above it, load before -> after. Writes only
         when part_id AND expected_revision are both given: the joint's servo: entry and one
         device carrying the servo mass difference; the file's version line is left as it is."""
         from lockwire.swap import apply_swap, preview, shown_ratio
@@ -981,7 +1028,7 @@ def build_server() -> MCPServer:
             "load_nm": round(pv.load, 3),
             "chosen": pv.chosen.id if pv.chosen else None,
             "knock_on": knock,
-            "notes": pv.notes or ["no cited alternatives yet"] * (not pv.candidates),
+            "notes": pv.standing + pv.notes or ["no cited alternatives yet"] * (not pv.candidates),
             "candidates": [
                 {
                     "id": x.id,
@@ -996,7 +1043,7 @@ def build_server() -> MCPServer:
             ],  # fmt: skip
             "written": bool(written and written.written),
             "cli_line": _cli_line(*line),
-        }
+        } | ({"load_basis": pv.basis} if pv.basis else {})
 
     plugins.load(mcp=server)  # a plugin adds its own tools
     return server

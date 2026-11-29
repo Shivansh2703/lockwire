@@ -4,7 +4,7 @@
 // bytes checked from another folder lose the model file next to the lock and report different findings.
 // A failure of any step is "could not compare", never a verdict: the card can still be signed.
 import { randomUUID } from "node:crypto";
-import { constants, copyFileSync, lstatSync, readdirSync, rmSync } from "node:fs";
+import { chmodSync, constants, copyFileSync, lstatSync, readdirSync, rmSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 
 import { PRODUCT_NAME } from "../shared/branding";
@@ -27,7 +27,7 @@ async function check(contract: string): Promise<{ verdict: string; findings: Fin
   const reply = await runSidecarCommand({ command: "check", args: { contract } });
   const doc = reply.payload;
   if (reply.refusal || !isRecord(doc) || typeof doc.verdict !== "string" || !Array.isArray(doc.findings)) return null;
-  return { verdict: doc.verdict, findings: doc.findings.filter(isRecord).map((f) => ({ severity: text(f.severity), quantity: text(f.quantity), observed: text(f.observed), expected: text(f.expected) })) };
+  return { verdict: doc.verdict, findings: doc.findings.filter(isRecord).map((f) => ({ severity: text(f.severity), quantity: text(f.quantity), observed: text(f.observed), expected: text(f.expected), ...(typeof f.observed_shown === "string" ? { observedShown: f.observed_shown } : {}) })) };
 }
 
 const same = (a: Finding, b: Finding) => a.quantity === b.quantity && a.severity === b.severity && a.observed === b.observed && a.expected === b.expected;
@@ -39,7 +39,7 @@ export function findingChanges(before: Finding[], after: Finding[]): AssistantFi
   const gone = before.filter((b) => !after.some((a) => same(a, b)));
   const changes: AssistantFindingChange[] = after.filter((a) => !before.some((b) => same(a, b))).map((a) => {
     const i = gone.findIndex((b) => b.quantity === a.quantity);
-    return i < 0 ? { kind: "new", ...a } : { kind: "changed", ...a, was: gone.splice(i, 1)[0]!.observed };
+    return i < 0 ? { kind: "new", ...a } : { kind: "changed", ...a, ...((b) => ({ was: b.observed, ...(b.observedShown ? { wasShown: b.observedShown } : {}) }))(gone.splice(i, 1)[0]!) };
   });
   return [...changes, ...gone.map((b) => ({ kind: "cleared" as const, ...b }))].sort((a, b) => rank(a) - rank(b)).map(clip);
 }
@@ -74,19 +74,25 @@ export async function compareProposal(contract: string, apply: (copy: string) =>
   let late = false;
   const run = async (): Promise<AssistantComparison> => {
     copyFileSync(contract, copy, constants.COPYFILE_EXCL); // first: a file that cannot be copied costs no engine call
+    chmodSync(copy, 0o600); // the copy is ours to edit even when the person set the lock read-only; the lock is not touched
     const before = await check(contract);
     if (late || !before || (await apply(copy)) !== null || late) return failed;
     const after = await check(copy);
     return after && !late ? { before: before.verdict, after: after.verdict, changes: findingChanges(before.findings, after.findings) } : failed;
   };
-  try {
-    return await Promise.race([run().catch(() => failed), new Promise<AssistantComparison>((resolve) => (timer = setTimeout(() => ((late = true), resolve(failed)), COMPARE_BOUND_MS)))]);
-  } finally {
-    clearTimeout(timer);
+  const clean = () => {
     try {
       for (const name of readdirSync(folder)) if (name.includes(token)) rmSync(join(folder, name), { force: true });
     } catch {
       // the folder is gone or unreadable: nothing of ours is left to remove
     }
+  };
+  const running = run().catch(() => failed);
+  try {
+    return await Promise.race([running, new Promise<AssistantComparison>((resolve) => (timer = setTimeout(() => ((late = true), resolve(failed)), COMPARE_BOUND_MS)))]);
+  } finally {
+    clearTimeout(timer);
+    clean();
+    if (late) void running.then(clean); // a call still in flight at the bound may write the copy or its journal again when it settles
   }
 }

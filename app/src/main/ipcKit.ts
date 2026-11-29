@@ -1,4 +1,7 @@
 import { VERDICT_EXIT_CODES, type CheckPayload } from "../shared/api.gen";
+import { realpathSync } from "node:fs";
+import { resolve } from "node:path";
+
 import { callSidecar } from "./sidecar";
 
 // Helpers shared by the free dispatch (ipc.ts) and the paid handlers (pro/): argument guards and the
@@ -16,6 +19,13 @@ export function hasOnlyKeys(value: Record<string, unknown>, allowed: readonly st
 
 export function hasStrings(value: Record<string, unknown>, names: readonly string[]): boolean {
   return names.every((name) => typeof value[name] === "string");
+}
+
+/** Two paths name the same file: the engine answers with resolved real paths, the renderer may hold a linked one. */
+export function samePlace(a: string, b: string | null): boolean {
+  if (b === null) return false;
+  const real = (p: string) => { try { return realpathSync(p); } catch { return resolve(p); } };
+  return real(a) === real(b);
 }
 
 export function isEmptyRequest(args: unknown): boolean {

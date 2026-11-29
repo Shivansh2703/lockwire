@@ -63,7 +63,7 @@ def _violations(path: Path, tmp: Path) -> dict[str, list[str]]:
         if f["severity"] == "violation":
             lines = [f"VIOLATION {f['quantity']}: {f['observed']}, expected {f['expected']}"]
             cmd = f.get("next_command")
-            if cmd and " --force" in cmd:  # re-locking discards locked entries: not an agent's call
+            if cmd and " --force" in cmd:  # re-locking takes a model change into the lock: a person's call
                 cmd = None
                 lines.append("  the model changed: a person must review it and re-lock, not you")
             lines += [f"  run: {cmd}"] if cmd else []

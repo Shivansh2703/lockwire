@@ -228,6 +228,7 @@ export function FindingRow({
   onChip,
   advice,
   noWord,
+  word,
 }: {
   severity: Status;
   title: ReactNode;
@@ -243,16 +244,18 @@ export function FindingRow({
   advice?: boolean;
   /** No visible state word (a row outside the counted check, e.g. the 3D view's placement). */
   noWord?: boolean;
+  /** The visible state word, when the row's own word is not the severity's (frames without mass: Note). */
+  word?: string;
 }) {
   const [expanded, setExpanded] = useState(false);
   const list = (chips ?? []).map((c) => (typeof c === "string" ? { label: c } : c)).flatMap((c) => (expanded && c.more ? c.more : [c]));
   const head = (
     <>
       <span className={`kit-mark kit-s-${advice ? "muted" : severity}`} aria-hidden="true">{advice ? <b className="finding-info">i</b> : MARK[severity] ? <Icon name={MARK[severity]} /> : <i className="kit-dot" />}</span>
-      <span className="kit-sr">{advice ? "Advice" : SEVERITY_WORD[severity]}: </span>
+      <span className="kit-sr">{advice ? "Advice" : word ?? SEVERITY_WORD[severity]}: </span>
       <span className="kit-finding-head">
         <span className="kit-finding-title">{title}</span>
-        {!advice && !noWord && VISIBLE_WORD[severity] && <small className={`kit-finding-word kit-s-${severity}`} aria-hidden="true">{VISIBLE_WORD[severity]}</small>}
+        {!advice && !noWord && (word ?? VISIBLE_WORD[severity]) && <small className={`kit-finding-word kit-s-${severity}`} aria-hidden="true">{word ?? VISIBLE_WORD[severity]}</small>}
       </span>
     </>
   );

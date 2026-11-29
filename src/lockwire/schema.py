@@ -31,6 +31,7 @@ import os
 import re
 import shutil
 import tempfile
+import unicodedata
 from collections import Counter
 from copy import deepcopy
 from decimal import Decimal
@@ -59,19 +60,25 @@ from lockwire import fieldpath, units
 # 0.5: a URDF <axis/> with no xyz reads (1, 0, 0) per the URDF spec (0.4 and older read 0 0 1).
 # 0.6: format bump for the optional ``servo:`` field (same shape).
 # 0.7: format bump for pin-to-pin wires and the optional rail (what changes meaning).
-SCHEMA_VERSION = "0.7"
-SUPPORTED_SCHEMA_VERSIONS = frozenset({"0.2", "0.3", "0.4", "0.5", "0.6", SCHEMA_VERSION})
-_V04_ON = frozenset({"0.4", "0.5", "0.6", SCHEMA_VERSION})  # versions with the 0.4 sections
+# 0.8: a lock ends with the line `lockfile_end: complete`, so a cut-short file is refused.
+SCHEMA_VERSION = "0.8"
+SUPPORTED_SCHEMA_VERSIONS = frozenset({"0.2", "0.3", "0.4", "0.5", "0.6", "0.7", SCHEMA_VERSION})
+MODEL_NAME_MAX = 80  # a catalog part name; longer is a paragraph, not a name
+_V04_ON = frozenset({"0.4", "0.5", "0.6", "0.7", SCHEMA_VERSION})  # versions with the 0.4 sections
+_V07_ON = frozenset({"0.7", SCHEMA_VERSION})  # versions with the 0.7 shapes
+_KEYLESS_VERSION = "0.7"  # a lock with no schema_version line reads as the last format before 0.8
+LOCKFILE_END = "complete"
 
 
 def _declared_version(document: Any) -> object:
-    """The version a document declares. A keyless one is current, in load and upgrade alike.
+    """The version a document declares. A keyless one reads as 0.7, in load and upgrade alike
+    (it needs no end line; any write gives it a version line and the end line).
 
     An unquoted YAML float such as ``0.3`` spells a supported version.
     """
     if not isinstance(document, dict):
         return None
-    declared = document.get("schema_version", SCHEMA_VERSION)
+    declared = document.get("schema_version", _KEYLESS_VERSION)
     if isinstance(declared, float) and str(declared) in SUPPORTED_SCHEMA_VERSIONS:
         return str(declared)
     return declared
@@ -733,17 +740,25 @@ class Joint(Base):
         return self
 
 
-_NOT_STRUCTURE = {"limits": {"acceleration"}}
+_NOT_STRUCTURE = {
+    "limits": {
+        "acceleration",
+        "lower_enforced_by",
+        "upper_enforced_by",
+        "effort_enforced_by",
+        "velocity_enforced_by",
+    }
+}
 
 
 def _model_structure_hash(links: list[Link], joints: list[Joint]) -> str:
-    """Canonical v0.2 hash; axis and limits (except acceleration) are load-bearing structure."""
+    """Canonical v0.2 hash; axis and limits (except declared facts) are load-bearing structure."""
 
     payload = {
         "links": sorted(link.name for link in links),
         "joints": sorted(
-            # Acceleration is a declared fact the URDF cannot carry: keep it out of the
-            # hash so declaring it is not structure drift.
+            # Acceleration and the four *_enforced_by are declared facts the URDF cannot
+            # carry: keep them out of the hash so declaring them is not structure drift.
             (
                 joint.model_dump(mode="json", exclude_none=True, exclude=_NOT_STRUCTURE)
                 for joint in joints
@@ -1163,6 +1178,22 @@ class DeviceModel(Base):
     # Optional and additive, so SCHEMA_VERSION does not move and every older lock loads unchanged:
     # the id of a cited motor+prop thrust table (thrust_tables.yaml) consumed by `lockwire fly`.
     thrust_table: str | None = None
+    # 0.8: the part's own name from the catalog ("Raspberry Pi 5"). Display only: no check reads it.
+    name: str | None = None
+
+    @field_validator("name")
+    @classmethod
+    def _plain_name(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        text = value.strip()
+        if not text:
+            raise ValueError("a model name must not be empty")
+        if len(text) > MODEL_NAME_MAX:
+            raise ValueError(f"a model name is at most {MODEL_NAME_MAX} characters")
+        if any(unicodedata.category(c).startswith("C") for c in text):
+            raise ValueError("a model name is plain text: no line breaks or control characters")
+        return text
 
 
 IdentityStrength = Literal["instance", "model", "positional"]
@@ -1274,8 +1305,9 @@ class Driver(Base):
     nominal_rate_hz: float | None = None
     dds_deadline_s: float | None = None  # opt-in ROS 2 requested deadline, not packet loss
     payload_bytes: int | None = None  # bandwidth-budget summand
-    # ROS 2 capture operands. Optional and read by nothing in the check
-    # path - `lockwire_ros`'s capture node is the only consumer, so a contract
+    # ROS 2 capture operands. Optional; the ROS 2 capture node reads them,
+    # and a paid stage of the gate reads the signal field paths (an
+    # `effort[name=J]` path ties a recorded effort to joint J). A contract
     # without them behaves exactly as it did before schema 0.3 gained them.
     # ULog could hardcode its topic->signal map (`ulog.py`) because PX4's
     # vocabulary is fixed; ROS 2 topics are named per robot, so the map has to
@@ -1478,7 +1510,7 @@ class SignalEnvelope(EnvelopeEvidence):
     variance_floor: float | None = None  # CUSUM reference value
     # Stage-3 one-shot floor (preflight ``sanity``): the capture's minimum
     # sliding-window population variance must be >= this value. Not the CUSUM
-    # reference - that is ``variance_floor`` (docs/stats_design.md);
+    # reference - that is ``variance_floor``;
     # baseline/CUSUM must not read this field.
     oneshot_variance_min: float | None = None
 
@@ -2985,7 +3017,7 @@ class ContactNormalLaw(Base):
         if self.kind == "hard" and (
             any(value is not None for value in scalar_values) or self.points
         ):
-            raise ValueError("hard contact has no numeric contract default")
+            raise ValueError("hard contact has no numeric lockfile default")
         if self.kind == "linear" and self.pressure_overclosure_slope is None:
             raise ValueError("linear contact requires pressure-overclosure slope")
         if self.clearance_coefficient is not None and self.clearance_coefficient.base() < 0:
@@ -4248,6 +4280,9 @@ class Contract(Base):
     active_variant: str | None = None
     # Additive (0.7 only): None so old files save unchanged. No check reads it.
     groups: list[Group] | None = None
+    # The 0.8 end line. Read so a file carrying it loads; never dumped by model_dump
+    # (`save_contract` writes it, last).
+    lockfile_end: Literal["complete"] | None = Field(default=None, exclude=True)
     # True once a param name was resolved in memory (to_file_data then restores names).
     _resolved: bool = PrivateAttr(default=False)
 
@@ -4395,29 +4430,39 @@ class Contract(Base):
         return self
 
     @model_validator(mode="after")
+    def _end_line_is_08(self) -> "Contract":
+        if self.lockfile_end is not None and self.schema_version != SCHEMA_VERSION:
+            raise ValueError(
+                f"lockfile_end belongs to lockfile format {SCHEMA_VERSION} only "
+                f"(this file is {self.schema_version}): remove the line, or set schema_version to "
+                f'"{SCHEMA_VERSION}"'
+            )
+        return self
+
+    @model_validator(mode="after")
     def _printed_needs_06(self, info: ValidationInfo) -> "Contract":
         legacy = self.schema_version in {"0.2", "0.3", "0.4", "0.5"}
         if self.printed and legacy and not (info.context or {}).get("upgrading"):
             raise ValueError(
                 f"printed: needs lockfile format 0.6 or later (this file is "
-                f"{self.schema_version}); 'lockwire upgrade' writes a 0.7 copy"
+                f"{self.schema_version}); 'lockwire upgrade' writes a 0.8 copy"
             )
         return self
 
     @model_validator(mode="after")
     def _anonymous_model_needs_07(self) -> "Contract":
-        if self.model is not None and self.model.provenance is None and self.schema_version != SCHEMA_VERSION:
+        if self.model is not None and self.model.provenance is None and self.schema_version not in _V07_ON:
             raise ValueError(
-                f"model without provenance needs lockfile format {SCHEMA_VERSION} "
+                f"model without provenance needs lockfile format 0.7 "
                 f"(this file is {self.schema_version})"
             )
         return self
 
     @model_validator(mode="after")
     def _witnessless_needs_07(self) -> "Contract":
-        if self.schema_version != SCHEMA_VERSION and _has_witnessless(self):
+        if self.schema_version not in _V07_ON and _has_witnessless(self):
             raise ValueError(
-                f"a provenance without a witness needs lockfile format {SCHEMA_VERSION} "
+                f"a provenance without a witness needs lockfile format 0.7 "
                 f"(this file is {self.schema_version})"
             )
         return self
@@ -4426,9 +4471,9 @@ class Contract(Base):
     def _mesh_scale_needs_07(self) -> "Contract":
         links = self.model.links if self.model is not None else []
         shapes = [s for link in links for s in (*(link.geometry or ()), *(link.collision or ()))]
-        if self.schema_version != SCHEMA_VERSION and any(s.scale is not None for s in shapes):
+        if self.schema_version not in _V07_ON and any(s.scale is not None for s in shapes):
             raise ValueError(
-                f"a mesh scale needs lockfile format {SCHEMA_VERSION} "
+                f"a mesh scale needs lockfile format 0.7 "
                 f"(this file is {self.schema_version})"
             )
         return self
@@ -4437,9 +4482,9 @@ class Contract(Base):
     def _holes_need_07(self) -> "Contract":
         links = self.model.links if self.model is not None else []
         shapes = [s for link in links for s in (*(link.geometry or ()), *(link.collision or ()))]
-        if self.schema_version != SCHEMA_VERSION and any(s.holes is not None for s in shapes):
+        if self.schema_version not in _V07_ON and any(s.holes is not None for s in shapes):
             raise ValueError(
-                f"holes need lockfile format {SCHEMA_VERSION} "
+                f"holes need lockfile format 0.7 "
                 f"(this file is {self.schema_version})"
             )
         return self
@@ -4448,9 +4493,9 @@ class Contract(Base):
     def _valid_groups(self) -> "Contract":
         if not self.groups:
             return self
-        if self.schema_version != SCHEMA_VERSION:
+        if self.schema_version not in _V07_ON:
             raise ValueError(
-                f"groups need lockfile format {SCHEMA_VERSION} (this file is {self.schema_version})"
+                f"groups need lockfile format 0.7 (this file is {self.schema_version})"
             )
         names = [g.name for g in self.groups]
         if dup := sorted({n for n in names if names.count(n) > 1}):
@@ -4476,7 +4521,17 @@ class Contract(Base):
         if legacy and not upgrading and any(m.thrust_table for m in self.device_models):
             raise ValueError(
                 f"device_models thrust_table needs lockfile format 0.6 or later (this file is "
-                f"{self.schema_version}); 'lockwire upgrade' writes a 0.7 copy"
+                f"{self.schema_version}); 'lockwire upgrade' writes a 0.8 copy"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _model_name_needs_08(self, info: ValidationInfo) -> "Contract":
+        upgrading = (info.context or {}).get("upgrading")
+        if self.schema_version != SCHEMA_VERSION and not upgrading and any(m.name for m in self.device_models):
+            raise ValueError(
+                f"device_models name needs lockfile format {SCHEMA_VERSION} (this file is "
+                f"{self.schema_version}); 'lockwire upgrade' writes a {SCHEMA_VERSION} copy"
             )
         return self
 
@@ -4803,16 +4858,37 @@ _NOT_A_LOCKFILE = (
 )
 
 
+def _readable_loc(data: Any, loc: tuple[Any, ...]) -> str:
+    """The error path with a list position replaced by that entry's own ``id`` when it has a
+    plain string one ("devices/dev.pi5/power/rail"); otherwise the position stays. Error text only."""
+    node, parts = data, []
+    for seg in loc:
+        parts.append(str(seg))
+        try:
+            if isinstance(node, dict):
+                node = node.get(seg)
+            elif isinstance(node, list) and isinstance(seg, int) and 0 <= seg < len(node):
+                node = node[seg]
+                entry_id = node.get("id") if isinstance(node, dict) else None
+                if isinstance(entry_id, str) and entry_id.strip() and "/" not in entry_id:
+                    parts[-1] = entry_id
+            else:
+                node = None
+        except Exception:  # a malformed document keeps today's path
+            node = None
+    return "/".join(parts)
+
+
 class ContractError(ValueError):
     """A lockfile that failed validation: the user's mistake, not a lockwire bug. ``lines`` is
     one ``<file>: <slash/path>: <plain message>`` (``<file>: <slash/path> is missing``) per
     error; ``main`` and the MCP tools print them as they are (exit 2) instead of pydantic's dump."""
 
-    def __init__(self, error: ValidationError, name: str) -> None:
+    def __init__(self, error: ValidationError, name: str, data: Any = None) -> None:
         self.lines = []
         for e in error.errors():
             msg = plain_message(e)
-            where = "/".join(map(str, e["loc"]))
+            where = _readable_loc(data, e["loc"])
             if e["type"] == "missing" and where:
                 self.lines.append(f"{name}: {where} is missing")
                 continue
@@ -4823,6 +4899,54 @@ class ContractError(ValueError):
                 "or make a new one with lockwire start <robot.urdf>"
             )
         super().__init__("\n".join(self.lines))
+
+
+class LockfileCutShort(ContractError):
+    """A 0.8 lock without its end line, or with something after it. A ``ContractError``, so every
+    door that refuses a bad lock shows its one line and exits 2 with no verdict."""
+
+    def __init__(self, line: str) -> None:  # noqa: B042 - no pydantic error to wrap
+        self.lines = [line]
+        ValueError.__init__(self, line)
+
+
+def plain_end_line_refusal(error: MarkedYAMLError, name: str) -> "LockfileCutShort | None":
+    """The two end-line mishaps the YAML library words in its own terms, said plainly: a second
+    `lockfile_end` line, and a second document after a `---` line. None for any other YAML error."""
+    said = f"{error.context or ''} {error.problem or ''}"
+    if 'duplicate key "lockfile_end"' in said:
+        return LockfileCutShort(
+            f"{name}: lockfile_end appears more than once. Keep one `lockfile_end: complete` line, as the last line of the file."
+        )
+    if "another document" in said:
+        return LockfileCutShort(
+            f"{name}: the file holds a second document after a `---` line, and a lock is one document. "
+            "Remove the `---` line and what follows it (or move that text into the lock above `lockfile_end: complete`)."
+        )
+    return None
+
+
+def _check_end_line(data: dict[str, Any], declared: object, name: str) -> None:
+    """A lock that says 0.8 must end with ``lockfile_end: complete`` as its last top-level key.
+    ``data`` is the parsed YAML, whose key order is the file's own (ruamel keeps it), so "last"
+    is the text order. A file with no version line is read as 0.7 and needs no line."""
+    has_end = "lockfile_end" in data
+    if declared == SCHEMA_VERSION and "schema_version" in data:
+        if has_end and list(data)[-1] != "lockfile_end":
+            raise LockfileCutShort(
+                f"{name}: something comes after lockfile_end: complete. "
+                "Move `lockfile_end: complete` to the end of the file."
+            )
+        if data.get("lockfile_end") != LOCKFILE_END:
+            raise LockfileCutShort(
+                f"{name} looks cut short: its last line, lockfile_end: complete, is missing. "
+                "Restore it from git. If you removed that line yourself, put it back as the last line."
+            )
+    elif has_end:
+        raise LockfileCutShort(
+            f"{name}: lockfile_end belongs to lockfile format {SCHEMA_VERSION} only "
+            f"(this file says {declared}). Remove the line, or set schema_version to \"{SCHEMA_VERSION}\"."
+        )
 
 
 def load_contract(path: Path) -> Contract:
@@ -4850,6 +4974,8 @@ def load_contract_bytes(raw: bytes, *, upgrading: bool = False, name: str = "loc
             "To make one from your robot: lockwire start <robot.urdf>"
         ) from error
     except MarkedYAMLError as error:  # error path only: one plain line, not a parser dump
+        if (plain := plain_end_line_refusal(error, name)) is not None:
+            raise plain from error
         mark = error.problem_mark
         where = f"line {mark.line + 1}, column {mark.column + 1}: " if mark else ""
         raise ValueError(
@@ -4864,25 +4990,82 @@ def load_contract_bytes(raw: bytes, *, upgrading: bool = False, name: str = "loc
         raise UnsupportedSchemaVersion(declared, SUPPORTED_SCHEMA_VERSIONS)
     if isinstance(data, dict) and "schema_version" in data:
         data["schema_version"] = declared
+    _check_end_line(data, declared, name)
+    data.pop("lockfile_end", None)  # checked above; a loaded Contract does not carry it
     try:
         return Contract.model_validate(data, context={"upgrading": upgrading})
     except ValidationError as error:
-        raise ContractError(error, name) from error
+        raise ContractError(error, name, data) from error
 
 
 def upgrade_contract_document(document: dict[str, Any]) -> dict[str, Any]:
     """Return a proposed current-version document without mutating the caller's object."""
 
     proposed = deepcopy(document)
-    declared = _declared_version(proposed)
+    _check_upgradable(proposed)
+    proposed["schema_version"] = SCHEMA_VERSION
+    proposed.pop("lockfile_end", None)
+    proposed["lockfile_end"] = LOCKFILE_END
+    return proposed
+
+
+def _check_upgradable(document: dict[str, Any]) -> object:
+    """Refuse a document an upgrade (and so any write that moves it to 0.8) cannot carry up."""
+    declared = _declared_version(document)
     if declared not in SUPPORTED_SCHEMA_VERSIONS:
         raise UnsupportedSchemaVersion(declared, SUPPORTED_SCHEMA_VERSIONS)
-    if declared in {"0.2", "0.3"} and ("structural" in proposed or "simulation" in proposed):
+    if declared in {"0.2", "0.3"} and ("structural" in document or "simulation" in document):
         raise ValueError("legacy lockfile must not contain structural or simulation v1 sections")
-    if declared in {"0.2", "0.3"} and proposed.get("actuator_cases"):
+    if declared in {"0.2", "0.3"} and document.get("actuator_cases"):
         raise ValueError("legacy lockfile must not contain actuator_cases")
-    proposed["schema_version"] = SCHEMA_VERSION
-    return proposed
+    return declared
+
+
+def seal_text(text: str) -> str:
+    """``seal_document`` for a lock copied as text: the version line says the current version
+    (a keyless file gets one on top) and ``lockfile_end: complete`` ends the file. Nothing else
+    changes. The caller has checked the text is a lock it may move up."""
+    eol = "\r\n" if "\r\n" in text else "\n"
+    text, count = re.subn(
+        r"^(schema_version:[ \t]*)([\"']?)[^\"'\s#]+\2",
+        lambda m: f"{m[1]}{m[2]}{SCHEMA_VERSION}{m[2]}",
+        text,
+        count=1,
+        flags=re.MULTILINE,
+    )
+    if not count:
+        text = f'schema_version: "{SCHEMA_VERSION}"{eol}{text}'
+    if not re.search(r"^lockfile_end:", text, re.MULTILINE):
+        text += ("" if text.endswith("\n") else eol) + f"lockfile_end: {LOCKFILE_END}{eol}"
+    return text
+
+
+def seal_document(document: Any) -> bool:
+    """The one rule for a text-preserving write: the version line says the current version and
+    ``lockfile_end: complete`` is the last key. Moves an older lock up through the same checks as
+    ``upgrade``; returns True when the version moved. A document that does not declare a version
+    this Lockwire reads is left alone (the caller refuses it). Changes nothing when already sealed."""
+    if not isinstance(document, dict):
+        return False
+    declared = _declared_version(document)
+    if declared not in SUPPORTED_SCHEMA_VERSIONS:
+        return False
+    moved = "schema_version" not in document or str(document["schema_version"]) != SCHEMA_VERSION
+    if moved:
+        _check_upgradable(document)
+        old = document.get("schema_version")
+        if old is None:
+            insert = getattr(document, "insert", None)
+            if insert is not None:
+                insert(0, "schema_version", SCHEMA_VERSION)
+            else:
+                document["schema_version"] = SCHEMA_VERSION
+        else:
+            document["schema_version"] = type(old)(SCHEMA_VERSION) if isinstance(old, str) else SCHEMA_VERSION
+    if not document or list(document)[-1] != "lockfile_end" or document["lockfile_end"] != LOCKFILE_END:
+        document.pop("lockfile_end", None)
+        document["lockfile_end"] = LOCKFILE_END
+    return moved
 
 
 def upgrade_contract_text(text: str) -> str:
@@ -4893,18 +5076,13 @@ def upgrade_contract_text(text: str) -> str:
     if not isinstance(data, dict):
         raise ValueError("lockfile must be a mapping")
     proposed = upgrade_contract_document(data)
-    if _declared_version(data) in {"0.5", "0.6"}:  # same shape, so edit the version line only
-        edited, count = re.subn(
-            r"^(schema_version:[ \t]*[\"']?)0\.[56](?=[\"']?[ \t]*(?:#[^\r\n]*)?\r?$)",  # CRLF too
-            r"\g<1>0.7",
-            text,
-            count=1,
-            flags=re.MULTILINE,
-        )
-        if (
-            count
-            and _declared_version(_load_yaml_guarded(_yaml(), StringIO(edited))) == SCHEMA_VERSION
-        ):
+    if _declared_version(data) in {"0.5", "0.6", "0.7"} and "schema_version" in data:
+        edited = seal_text(text)  # same shape, so edit the version line and add the end line only
+        try:
+            again = _load_yaml_guarded(_yaml(), StringIO(edited))
+        except MarkedYAMLError:  # a lock written as one flow mapping ({...}) cannot take a line after it
+            again = None
+        if isinstance(again, dict) and _declared_version(again) == SCHEMA_VERSION and "lockfile_end" in again:
             return edited
     output = StringIO()
     _yaml().dump(proposed, output)
@@ -4914,6 +5092,8 @@ def upgrade_contract_text(text: str) -> str:
 def save_contract(contract: Contract, path: Path) -> None:
     """Write a fresh dump atomically (temp file + replace); comments are not kept."""
     data: Any = contract.to_file_data(mode="json", exclude_none=True)
+    data["schema_version"] = SCHEMA_VERSION  # every write moves an older lock up
+    data["lockfile_end"] = LOCKFILE_END  # last key, after every section
     fd, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:

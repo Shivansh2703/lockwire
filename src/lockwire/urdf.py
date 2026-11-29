@@ -16,6 +16,7 @@ import re
 import threading
 import typing
 import xml.etree.ElementTree as ET
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -32,6 +33,7 @@ from lockwire.schema import (
     PrincipalInertia,
     Provenance,
     Quantity,
+    _NOT_STRUCTURE,
     _model_structure_hash,
 )
 
@@ -131,6 +133,16 @@ def _refuse_find_escape(path: Path, name: str) -> None:
         raise _refusal(path, f"it reads {f}, outside the robot's package")
 
 
+# Set by the page alone: every file a reader opens besides the top model file (xacro, MJCF and SDF includes)
+# is appended here, resolved. Unset everywhere else, so no reader's behaviour changes.
+INCLUDED_FILES: ContextVar[list[Path] | None] = ContextVar("included_files", default=None)
+
+
+def _note_included(path: Path) -> None:
+    if (seen := INCLUDED_FILES.get()) is not None:
+        seen.append(Path(path).resolve())
+
+
 def read_model_bytes(
     path: Path, xacro_args: dict[str, str] | None = None, warnings: list[str] | None = None
 ) -> bytes:
@@ -197,6 +209,7 @@ def read_model_bytes(
             inside(f)
             if _has_doctype_entity(Path(f).read_bytes()):  # before xacro parses it
                 refuse(f"{f} has a DOCTYPE or ENTITY declaration, which is not allowed")
+            _note_included(f)
             yield f
 
     def safe_eval(expr, *a, **k):
@@ -425,6 +438,13 @@ def _structure_hash(root: ET.Element) -> str:
 _AXIS_TYPES = ("revolute", "continuous", "prismatic", "planar")
 
 
+def _structure_limits(joint: Joint) -> dict:
+    """A joint's limits without the declared facts a model file cannot carry."""
+    if joint.limits is None:
+        return {}
+    return joint.limits.model_dump(exclude=_NOT_STRUCTURE["limits"])
+
+
 def _same_axis(locked: Joint, disk: Joint) -> bool:
     """Equal axes; an unset locked axis equals the default on axis-bearing joints."""
     if locked.type in ("fixed", "floating") and disk.type == locked.type:
@@ -470,6 +490,16 @@ def legacy_follower_hash(model: ModelRecord, topology: "UrdfTopology", legacy: b
     strip = {"limits": None, "mimic": None}
     joints = tuple(j.model_copy(update=strip) if j.mimic else j for j in topology.joints)
     return locked_record_hash(model, replace(topology, joints=joints), legacy)
+
+
+def unrecorded_followers(model: ModelRecord, topology: "UrdfTopology") -> set[str]:
+    """Follower joints whose limits and mimic the lock never recorded (written before 0.5.2)."""
+    locked = {j.name: j for j in model.joints}
+    return {
+        j.name
+        for j in topology.joints
+        if j.mimic and j.name in locked and locked[j.name].limits is None and not locked[j.name].mimic
+    }
 
 
 _JOINT_TYPES = typing.get_args(Joint.model_fields["type"].annotation)
@@ -647,6 +677,7 @@ def describe_structure_drift(model: ModelRecord, topology: UrdfTopology) -> str:
             parts.append("joint removed: " + ", ".join(removed_joints))
 
         moved: list[str] = []
+        old_followers = unrecorded_followers(model, topology)
         for name in sorted(disk_joints.keys() & contract_joints.keys()):
             disk = disk_joints[name]
             locked = contract_joints[name]
@@ -661,7 +692,7 @@ def describe_structure_drift(model: ModelRecord, topology: UrdfTopology) -> str:
                 changes.append("origin moved")
             if not _same_axis(locked, disk):
                 changes.append("axis changed")
-            if disk.limits != locked.limits:
+            if name not in old_followers and _structure_limits(disk) != _structure_limits(locked):
                 changes.append("limits changed")
             if changes:
                 moved.append(f"{name} ({'; '.join(changes)})")
@@ -670,11 +701,49 @@ def describe_structure_drift(model: ModelRecord, topology: UrdfTopology) -> str:
     elif topology.joints:
         # Contract predates this fix (or was locked from a joint-less source): the
         # hash may still be moving on joint changes the link diff above can't see.
-        parts.append("joints not recorded in this contract: re-run init to record them")
+        parts.append("joints not recorded in this lockfile: re-run init to record them")
 
     if not parts:
         parts.append("kinematic topology changed")
     return "; ".join(parts)
+
+
+_LIMIT_UNITS = {
+    "lower": ("rad", "m"),
+    "upper": ("rad", "m"),
+    "effort": ("N*m", "N"),
+    "velocity": ("rad/s", "m/s"),
+    "acceleration": ("rad/s^2", "m/s^2"),
+}
+
+
+def _limit_pair(old: float | None, new: float | None, unit: str) -> tuple[str, str]:
+    """Plain-words old and new values: 6 significant digits, 'not set' for a missing bound."""
+    a, b = (None if v is None else f"{v:g}" for v in (old, new))
+    if a == b:  # the change would vanish at 6 digits: print both in full
+        a, b = repr(old), repr(new)
+    return tuple("not set" if t is None else f"{t} {unit}" for t in (a, b))  # type: ignore[return-value]
+
+
+def describe_limit_changes(model: ModelRecord, topology: UrdfTopology) -> str:
+    """Old and new values of each changed joint limit, in the lock's units ('' if none)."""
+    disk_joints = {joint.name: joint for joint in topology.joints}
+    old_followers = unrecorded_followers(model, topology)
+    lines: list[str] = []
+    for locked in sorted(model.joints, key=lambda j: j.name):
+        disk = disk_joints.get(locked.name)
+        if disk is None or locked.name in old_followers:
+            continue
+        old, new = _structure_limits(locked), _structure_limits(disk)
+        parts = []
+        for key, (rotary, linear) in _LIMIT_UNITS.items():
+            if old.get(key) != new.get(key):
+                unit = linear if disk.type == "prismatic" else rotary
+                was, now = _limit_pair(old.get(key), new.get(key), unit)
+                parts.append(f"{key}: was {was}, now {now}")
+        if parts:
+            lines.append(f"{locked.name} limits: " + ", ".join(parts))
+    return "; ".join(lines)
 
 
 def mesh_refs(root: ET.Element) -> list[MeshRef]:

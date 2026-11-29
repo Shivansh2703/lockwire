@@ -55,4 +55,11 @@ describe("the home folder never reaches the model, whatever stands around it", (
     expect(inFolder("C:\\r\\a.yaml", [], ["C:\\Users\\someone"])(JSON.stringify("see C:\\Users\\someone\\x.stl"))).not.toMatch(/someone/i);
     expect(inFolder("/r/a.yaml", [], ["/Users/John Smith"])("at /Users/John Smith/x.stl")).toBe("at ~/x.stl");
   });
+
+  it("the page's included files, asked for as a section, reach the model without the home folder; one inside the robot's folder reads relative", () => {
+    const reply = JSON.stringify({ included_files: ["/Users/someone/robots/arm/parts/hand.xacro", "/Users/someone/shared/common.xacro"] });
+    const seen = inFolder("/Users/someone/robots/arm/lock.yaml", [], ["/Users/someone"])(reply);
+    expect(seen).not.toMatch(/someone/);
+    expect(seen).toContain("parts/hand.xacro");
+  });
 });

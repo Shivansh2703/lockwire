@@ -521,7 +521,7 @@ wheels = [
 
 [[package]]
 name = "lockwire"
-version = "0.5.3"
+version = "0.5.4"
 source = { editable = "." }
 dependencies = [
     { name = "numpy" },

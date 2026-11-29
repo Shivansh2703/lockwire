@@ -128,6 +128,30 @@ def _html_data(html: str) -> dict:
     return json.loads(payload)
 
 
+@pytest.mark.parametrize(
+    ("head", "ours"),
+    [
+        ("<title>lockwire lockfile report</title>", True),
+        ("<title>lockwire contract report</title>", True),  # a page an older Lockwire wrote
+        ("<title>my notes</title>", False),
+    ],
+)
+def test_report_overwrites_only_a_page_it_wrote(tmp_path, head, ours):
+    lock = tmp_path / "robot.yaml"
+    shutil.copy(X500, lock)
+    page = tmp_path / "robot-report.html"
+    page.write_text(f"<html><head>{head}</head></html>")
+
+    result = CliRunner().invoke(app, ["report", str(lock)])
+
+    if ours:
+        assert result.exit_code != 2 and "replaced" in result.output
+        assert "<title>lockwire lockfile report</title>" in page.read_text()
+    else:
+        assert result.exit_code == 2 and "is not a Lockwire report" in result.output
+        assert page.read_text() == f"<html><head>{head}</head></html>"
+
+
 def test_x500_report_contains_real_pm02_no_go(tmp_path):
     out = tmp_path / "report.html"
 
@@ -909,6 +933,17 @@ def test_scored_line_counts_comparison_violations_only(clean_contract):
     assert references_index == scored_index + 1
 
 
+def test_dangling_edge_path_counts_as_a_broken_reference_not_an_other_violation(clean_contract):
+    """A dependency edge whose quantity path does not resolve has no reference-shaped quantity:
+    the report knows it is a broken reference only by the sentence the check writes."""
+    clean_contract.edges[0].quantity = "devices/dev.gone/physical/mass"
+    report = run_record_checks(clean_contract)
+    dangling = [f for f in report if f.quantity == "devices/dev.gone/physical/mass"]
+    assert dangling and dangling[0].expected == "a lockfile path that resolves"
+    _, text = _plain_render(report)
+    assert "reference: 1 broken" in text and "other violation" not in text
+
+
 def test_real_nogo_that_is_not_a_reference_prints_no_broken_references(clean_contract):
     """A NO-GO like a brownout is a violation, not a broken reference: the
     ``references:`` line counts only what check_reference_integrity reports."""
@@ -1059,6 +1094,19 @@ def test_report_has_print_stylesheet():
     assert "overflow:visible" in print_block
 
 
+def test_side_column_panels_do_not_shrink_so_the_column_scrolls():
+    """In the wide layout the right column has a height limit and scrolls; a panel that may shrink is
+    squeezed and cut instead, so the column never overflows. This pins the rule (no panel shrinks),
+    not the layout itself; the layout was measured in a real hidden browser window.
+
+    Mutation bite: dropping `.side>.panel{flex:none}` from the wide block makes this go red.
+    """
+    html = render_html(load_contract(FIXTURES / "contract_clean.yaml"))
+    wide = re.search(r"@media\(min-width:1000px\)\{(.*?)\}\}\s*@media", html, re.S).group(1)
+    assert ".side>.panel{flex:none" in wide
+    assert ".side{display:flex;flex-direction:column" in html  # the column this rule is for
+
+
 def test_printed_report_carries_verdict_findings_and_lockfile_name(tmp_path):
     """File > Export > Report (PDF) prints this page, so on paper it must carry the verdict and
     counts, the lockfile's name (never its folder), what to add, and every finding unbroken.
@@ -1205,11 +1253,13 @@ def test_the_emitted_report_carries_its_identity_line():
     )
 
 
-def test_fourbar_changepoint_scored_warning_is_counted():
-    path = Path(__file__).parent / "fixtures/fourbar_changepoint/lockwire.yaml"
+def test_fourbar_changepoint_scored_warning_is_counted(tmp_path):
+    from conftest import lockfile_only
+
+    path = lockfile_only(Path(__file__).parent / "fixtures/fourbar_changepoint/lockwire.yaml", tmp_path)
     report = run_record_checks(load_contract(path), contract_path=path)
     _, text = _plain_render(report)
-    assert "scored 1: 0 add up, 0 do not, 1 warn" in text
+    assert "scored 2: 0 add up, 0 do not, 1 warn, 1 model check" in text  # the lock is its own model
 
 
 def test_html_report_carries_the_model_value_finding(tmp_path, testbot_urdf, monkeypatch):
@@ -1223,6 +1273,22 @@ def test_html_report_carries_the_model_value_finding(tmp_path, testbot_urdf, mon
     urdf.write_text(testbot_urdf.read_text().replace('"1.2"', '"1.32"', 1))
     html = render_html(contract, tmp_path / "lockwire.yaml")
     assert f"model/links/{contract.model.links[0].name}/mass" in html
+
+
+def test_report_datasheet_mass_figure_carries_its_unit_in_html_and_page_card(tmp_path, monkeypatch):
+    from lockwire.page import build_payload
+
+    shutil.copy(FIXTURES / "turtlebot3" / "turtlebot3_waffle_pi.urdf", tmp_path)
+    monkeypatch.chdir(tmp_path)
+    assert CliRunner().invoke(app, ["start", "turtlebot3_waffle_pi.urdf"]).exit_code == 0
+    lock = tmp_path / "lockwire.yaml"
+    cli = CliRunner().invoke(app, ["check", str(lock), "--all"]).output
+    assert "sum of link masses: 1.554 kg," in cli
+    contract = load_contract(lock)
+    html = render_html(contract, lock)
+    assert "sum of link masses: 1.554 kg" in html and "sum of link masses: 1.554," not in html
+    card = next(c for c in build_payload(contract, contract_path=lock)["cards"] if c["quantity"].endswith("/mass_total"))
+    assert "sum of link masses: 1.554 kg." in card["body"] and "sum of link masses: 1.554 kg\n" in card["raw"]
 
 
 def test_scored_line_parts_add_up_to_n():
@@ -1340,9 +1406,13 @@ def test_redacted_report_has_no_folder_name_with_a_space_anywhere(tmp_path, monk
     lock = _spaced_lock(tmp_path, case)
     out = tmp_path / "r.html"
     runner = CliRunner()
-    assert (
-        runner.invoke(app, ["report", str(lock), "-o", str(out), "--redact-paths"]).exit_code == 0
-    )
+    result = runner.invoke(app, ["report", str(lock), "-o", str(out), "--redact-paths"])
+    if case == "deleted":  # no model file, no report; the refusal names the file only
+        said = " ".join(result.output.split())
+        assert result.exit_code == 2 and "the model file r.urdf is missing" in said
+        assert not any(word in said for word in ("secret", "sub dir", "model dir")), said
+        return
+    assert result.exit_code == 0
     redacted = out.read_text()
     for word in ("secret", "sub dir", "other place", "model dir", "My Projects", "my home"):
         assert word not in redacted, word
@@ -1551,3 +1621,13 @@ def test_mesh_line_says_missing_and_its_or_their_at_print_time_only():
     assert plain_text(one) == "1 mesh file was missing or not inside the robot's package folder at lock; its bytes are not compared"
     assert plain_text(two) == "2 mesh files were missing or not inside the robot's package folder; their bytes are not compared"
     assert plain_text("URDF sum of link masses: 1.5") == "model file sum of link masses: 1.5"
+
+
+def test_run_from_the_filesystem_root_keeps_every_slash(monkeypatch):
+    """From `/` nothing is "inside the current folder": the path in a printed command keeps its slashes."""
+    from lockwire.report import _here
+
+    monkeypatch.setattr("os.getcwd", lambda: "/")
+    cmd = "lockwire open topology/rails/rail.controller-12v/voltage"
+    assert _here(cmd) == cmd
+    assert _here("/etc/lock.yaml") == "/etc/lock.yaml"

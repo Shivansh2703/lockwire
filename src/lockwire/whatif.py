@@ -157,6 +157,6 @@ def what_if(
             diff=proposal.result.diff,
         )
     finally:
-        _assert_unchanged(original, original_before, name="contract")
+        _assert_unchanged(original, original_before, name="lockfile")
         for name, path, before in watched:
             _assert_unchanged(path, before, name=name)

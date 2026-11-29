@@ -46,3 +46,14 @@ it("shows a loading line, warns on a too-weak pick, and clears an old error when
     expect(el.textContent!.includes("boom")).toBe(boom); // the second apply clears the first error
   }
 });
+
+it("names the standing load when the engine sizes on it", async () => {
+  const basis = "standing with all feet down at the file's pose (in the air 0.15 N*m)";
+  Object.assign(window, { lockwire: { swapPreview: vi.fn().mockResolvedValue({ ...FIXTURE, load_nm: 0.65, load_basis: basis }), writeContract: vi.fn() } });
+  const el = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(el);
+  await act(async () => root.render(<SwapPanel contract="/r.yaml" revision="rev1" joint="hip" onClose={() => {}} onApplied={() => {}} />));
+  expect(el.querySelector(".check-note")!.textContent).toBe(`Now feetech.scs0009, load 0.65 N·m ${basis}. Fit means the stall torque is at least twice the load.`);
+  act(() => root.unmount());
+  el.remove();
+});

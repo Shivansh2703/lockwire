@@ -1,6 +1,13 @@
 Solo-12 meshes in scene.glb are from robot_properties_solo (https://github.com/open-dynamic-robot-initiative/robot_properties_solo), BSD 3-Clause, below.
 Numbers in contract.yaml are read from open_robot_actuator_hardware, which carries the same licence.
 
+solo12.urdf.xacro and leg.xacro: shipped unmodified, byte for byte, from
+open-dynamic-robot-initiative/robot_properties_solo (src/robot_properties_solo/resources/xacro/,
+commit 2201f454f4caffa0cad307fa8cbd1d64dd844008,
+https://github.com/open-dynamic-robot-initiative/robot_properties_solo), Copyright (c) 2019, New York
+University and Max Planck Gesellschaft, licensed under the BSD 3-Clause licence below (the repo's
+license.txt at that commit). The meshes they name are not shipped.
+
 BSD 3-Clause License
 
 Copyright (c) 2019, New York University and Max Planck Gesellschaft.

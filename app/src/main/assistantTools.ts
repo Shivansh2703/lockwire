@@ -142,7 +142,7 @@ Object.assign(DESCRIPTIONS, {
 
 Object.assign(DESCRIPTIONS, {
   "swap-preview":
-    "Ranks the catalog servos that could replace the one on a joint by the joint's real gravity load, and shows what each choice does to the joints above it. " +
+    "Ranks the catalog servos that could replace the one on a joint by the joint's load (in the air, or standing for a leg joint), and shows what each choice does to the joints above it. " +
     "Use it when the person asks whether a servo is strong enough or what a different one would change. " +
     "Give the joint name. It reads the file and changes nothing; to make the swap, propose it with swap.",
   swap:

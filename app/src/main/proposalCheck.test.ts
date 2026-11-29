@@ -1,7 +1,7 @@
 // A card's before and after. The engine here is a small stand-in that reads and writes whatever file it is handed, as the real one does:
 // a "robot" is {limit, draw} and its check is NO-GO while draw is over limit. So a wrong file in any call shows up in the result or on disk.
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, rmSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, rmSync, mkdtempSync, readdirSync, readFileSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 
@@ -96,6 +96,20 @@ describe("a comparison that is refused, stuck or crashed leaves the folder clean
     expect(files()).toEqual(["lockwire.yaml"]);
   });
 
+  it.skipIf(process.platform === "win32")("a read-only lock is previewed on a writable copy and its own mode is left alone", async () => {
+    writeFileSync(C, JSON.stringify(OVER));
+    chmodSync(C, 0o400);
+    let copyMode = 0;
+    try {
+      const done = await compareProposal(C, async (copy) => ((copyMode = statSync(copy).mode & 0o777), null));
+      expect(copyMode).toBe(0o600);
+      expect(done).not.toEqual({ error: COULD_NOT_COMPARE });
+      expect(statSync(C).mode & 0o777).toBe(0o400);
+    } finally {
+      chmodSync(C, 0o644);
+    }
+  });
+
   it("past the bound the card returns the fixed sentence, the copy is gone, and a late engine reply is ignored", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     writeFileSync(C, JSON.stringify(OVER));
@@ -115,12 +129,11 @@ describe("a comparison that is refused, stuck or crashed leaves the folder clean
     expect(files()).toEqual(["lockwire.yaml"]);
     release(); // the engine answers late and writes its copy again
     await new Promise((r) => setImmediate(r));
-    expect(existsSync(copyPath)).toBe(true); // the late write is left for the sweep...
-    const old = new Date(Date.now() - 6 * 60_000);
-    utimesSync(copyPath, old, old);
+    await new Promise((r) => setImmediate(r));
+    expect(existsSync(copyPath)).toBe(false); // the late write is removed when the call settles
+    expect(files()).toEqual(["lockwire.yaml"]);
+    expect(readFileSync(C, "utf8")).toBe(JSON.stringify(OVER)); // the person's lock is untouched
     vi.useRealTimers();
-    await compareProposal(C, async () => null);
-    expect(files()).toEqual(["lockwire.yaml"]); // ...and the next comparison clears it
   });
 
   it("the next comparison sweeps stale copies and journals, and only those", async () => {

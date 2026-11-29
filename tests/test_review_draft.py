@@ -324,9 +324,9 @@ def test_spec_proposal_uses_the_exact_revision_bytes_through_aba(
         contract.write_bytes(b"# transient bytes\n" + original)
         return payload
 
-    def restore_then_load(raw_bytes: bytes):
+    def restore_then_load(raw_bytes: bytes, *name):
         contract.write_bytes(original)
-        return load_bytes(raw_bytes)
+        return load_bytes(raw_bytes, *name)
 
     monkeypatch.setattr(review_draft, "read_artifact", write_during_evidence_admission)
     monkeypatch.setattr(edit, "_load_doc_bytes_guarded", restore_then_load)

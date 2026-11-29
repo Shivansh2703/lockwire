@@ -17,6 +17,8 @@ const RUN = "import sys,json\nfrom pydantic import TypeAdapter\nfrom lockwire.se
 const callSidecar = vi.fn(async (_path: string, init?: { body?: string }) => ({ json: async () => JSON.parse(py(RUN, init!.body!)) }));
 vi.mock("./sidecar", async (orig) => ({ ...(await orig<object>()), callSidecar: (...a: [string, { body?: string }]) => callSidecar(...a) }));
 
+let insideRuns = -1, bracketed = 0; // /v1/run calls made while ownWrite's callback ran: the write must be inside the bracket
+vi.mock("./outsideEdit", () => ({ ownWrite: vi.fn(async (f: () => Promise<unknown>) => { const n = callSidecar.mock.calls.length; const r = await f(); insideRuns = callSidecar.mock.calls.length - n; bracketed++; return r; }) }));
 const { handleApply, recordBatch, runSteps } = await import("./assistant");
 const { citedParts, templateDims, templateUnreadable, UNCLASSIFIED_FAMILY } = await import("./assistantDesign");
 
@@ -67,6 +69,13 @@ describe("a card of several edits", () => {
     expect(bytes()).not.toBe(before);
     expect(engine("undo-edit", { contract }).refusal).toBeFalsy();
     expect(bytes()).toBe(before); // one accept is one undo step
+  }, 180_000);
+
+  it("a batch apply runs its one batch-edit inside the ownWrite bracket (a bare re-arm after it would leave a push window)", async () => {
+    const card = mixedCard();
+    [bracketed, insideRuns] = [0, -1];
+    expect(await handleApply({ id: card.id, witness: "Test Person" })).toEqual({ ok: true });
+    expect([bracketed, insideRuns]).toEqual([1, 1]);
   }, 180_000);
 
   it("a declare-only batch the engine refuses writes nothing: the folder is byte-identical", async () => {

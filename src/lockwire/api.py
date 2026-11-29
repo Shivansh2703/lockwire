@@ -36,15 +36,22 @@ import hashlib
 import os
 import tempfile
 from collections.abc import Iterable, Mapping
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
 from ruamel.yaml import YAMLError
 
 from lockwire import blame as blame_history
 from lockwire import gitref, units
+from lockwire.urdf import INCLUDED_FILES
 from lockwire.catalog import load_catalog
-from lockwire.checks import check_urdf_drift, crash_is_a_bug, refuse_unreadable_model, run_record_checks
+from lockwire.checks import (
+    ModelFileRefusal,
+    check_urdf_drift,
+    crash_is_a_bug,
+    refuse_unreadable_model,
+    run_record_checks,
+)
 from lockwire.describe import describe_all
 from lockwire.edit import (
     Change,
@@ -233,16 +240,23 @@ def page(
         resolved_path = Path(contract_path)
     else:
         resolved_path = None if isinstance(contract, Contract) else Path(contract)
-    document = _build_payload(
-        loaded,
-        preflight=preflight,
-        scene=scene,
-        scene_source=scene_source,
-        contract_path=resolved_path,
-        plan_path=Path(plan_path) if plan_path is not None else None,
-        plan_outcomes=plan_outcomes,
-        cli_line=cli_line,
-    )
+    included: list[Path] = []
+    token = INCLUDED_FILES.set(included)
+    try:
+        document = _build_payload(
+            loaded,
+            preflight=preflight,
+            scene=scene,
+            scene_source=scene_source,
+            contract_path=resolved_path,
+            plan_path=Path(plan_path) if plan_path is not None else None,
+            plan_outcomes=plan_outcomes,
+            cli_line=cli_line,
+        )
+    finally:
+        INCLUDED_FILES.reset(token)
+    if included:  # the files the model includes, for the app to watch; absent when there are none
+        document["included_files"] = sorted({str(p) for p in included})
     if resolved_path is not None:
         document["revision"] = contract_revision(resolved_path)
     return document
@@ -520,6 +534,9 @@ def verdict_document(
     accepted = getattr(findings, "accepted", None)
     if accepted:  # a gap accepted on record is shown, never dropped from the document
         document["accepted"] = [finding.model_dump(mode="json") for finding in accepted]
+    unmatched = getattr(findings, "unmatched_accepted", None)
+    if unmatched:  # accepted rows no current finding matches
+        document["accepted_unmatched"] = list(unmatched)
     outcomes = getattr(findings, "outcomes", None)
     if outcomes is not None:
         document["outcomes"] = [outcome.model_dump(mode="json") for outcome in outcomes]
@@ -589,6 +606,8 @@ def check_document(
         len(scored_records),
         getattr(findings, "scored", None),
     )
+    if notes := getattr(findings, "notes", None):  # the lines the text output prints after the verdict
+        document["notes"] = list(notes)
     # Only the paid check slot produces case reports; without it the key is absent.
     case_reports = getattr(findings, "actuator_case_reports", [])
     if case_reports:
@@ -759,7 +778,7 @@ def _actuator_check_context(
     if not any(supplied):
         return None, None, contract_revision(contract_path) if contract_path is not None else None
     if contract_path is None:
-        raise ValueError("actuator evidence requires a path-backed contract")
+        raise ValueError("actuator evidence requires a path-backed lockfile")
     assert (
         actuator_evidence is not None
         and evidence_root is not None
@@ -770,10 +789,10 @@ def _actuator_check_context(
         or expected_revision != expected_revision.lower()
         or any(character not in "0123456789abcdef" for character in expected_revision)
     ):
-        raise ValueError("expected_revision must be the full lowercase raw contract sha256")
+        raise ValueError("expected_revision must be the full lowercase raw lockfile sha256")
     revision = contract_revision(contract_path)
     if expected_revision != revision:
-        raise ValueError("contract changed since evidence was selected; reload before checking")
+        raise ValueError("lockfile changed since evidence was selected; reload before checking")
     declared_case_ids = {case.id for case in contract.actuator_cases}
     foreign = sorted(set(actuator_evidence) - declared_case_ids)
     if foreign:
@@ -889,7 +908,9 @@ def plan(
         parsed = Plan.model_validate(plan)
     else:
         parsed = load_plan(Path(plan))
-    refuse_unreadable_model(loaded, None if isinstance(contract, Contract) else Path(contract))
+    refuse_unreadable_model(  # plan never reads the model: a missing file still answers
+        loaded, None if isinstance(contract, Contract) else Path(contract), missing_ok=True
+    )
     report = _validate_plan(loaded, parsed)
     # Joined into the typed shape (steps, finding_labels) so every install writes one document.
     document = verdict_document(loaded, report, PLAN_ARTIFACT_TYPE)
@@ -1288,7 +1309,7 @@ def diff(
     """
     contract_path = Path(contract)
     if b is None and not contract_path.exists():
-        raise FileNotFoundError(f"no contract at {contract_path}")
+        raise FileNotFoundError(f"no lockfile at {contract_path}")
     repo = gitref.repo_root(contract_path if contract_path.exists() else Path.cwd())
     before = _diff_side(a, contract_path, repo, revisions_only)
     after = (
@@ -1311,8 +1332,13 @@ def _contract_at(ref: str, relpath: str, *, repo: Path) -> Contract | None:
         return None
 
 
-def log(contract: Path | str, revision_range: str | None = None) -> list[dict[str, Any]]:
-    """The ``lockwire log --json`` rows for commits touching ``contract``."""
+def log(
+    contract: Path | str, revision_range: str | None = None, *, skipped: list[str] | None = None
+) -> list[dict[str, Any]]:
+    """The ``lockwire log --json`` rows for commits touching ``contract``.
+
+    An older commit whose model file cannot be read gets the REFUSED row and its sha is added to
+    ``skipped``; the newest commit's lock is judged as ``check`` judges it, so it still refuses."""
     contract_path = Path(contract)
     repo = gitref.repo_root(contract_path if contract_path.exists() else Path.cwd())
     if repo is None:
@@ -1342,13 +1368,22 @@ def log(contract: Path | str, revision_range: str | None = None) -> list[dict[st
             parent = _contract_at(f"{sha}^", parent_relpath, repo=repo)
         except UnsupportedSchemaVersion:
             parent = None
-        entries.append(
-            {
-                **row,
-                "verdict": verdict_word(verdict(run_record_checks(current)).code),
-                "fact_diff": fact_diff(parent, current).as_json() if parent else None,
-            }
-        )
+        try:
+            refuse_unreadable_model(current, repo / historical_relpath)  # beside the lock where it lived then
+            word = verdict_word(verdict(run_record_checks(current)).code)
+        except ModelFileRefusal:
+            if not entries:
+                raise
+            entries.append({**row, "verdict": "REFUSED", "fact_diff": None})
+            if skipped is not None:
+                skipped.append(sha)
+            historical_relpath = parent_relpath
+            continue
+        try:
+            diff = fact_diff(parent, current).as_json() if parent else None
+        except ModelFileRefusal:  # the older lock's model file is gone: no diff against it
+            diff = None
+        entries.append({**row, "verdict": word, "fact_diff": diff})
         historical_relpath = parent_relpath
     return entries
 
@@ -1420,21 +1455,21 @@ def upgrade(
     if len(expected_revision) != 64 or any(
         character not in "0123456789abcdef" for character in expected_revision
     ):
-        raise ValueError("expected_revision must be the full lowercase raw contract sha256")
+        raise ValueError("expected_revision must be the full lowercase raw lockfile sha256")
     if contract_path.resolve() == out_path.resolve():
-        raise ValueError("upgrade output must differ from the legacy contract")
+        raise ValueError("upgrade output must differ from the legacy lockfile")
     raw = contract_path.read_bytes()
     if hashlib.sha256(raw).hexdigest() != expected_revision:
-        raise ValueError("legacy contract changed since its revision was selected")
+        raise ValueError("legacy lockfile changed since its revision was selected")
     upgraded = upgrade_contract_text(raw.decode("utf-8")).encode("utf-8")
     legacy = load_contract_bytes(raw, upgrading=True, name=contract_path.name)
-    if legacy.schema_version not in {"0.2", "0.3", "0.4", "0.5", "0.6"}:
+    if legacy.schema_version not in {"0.2", "0.3", "0.4", "0.5", "0.6", "0.7"}:
         raise ValueError(
-            "upgrade requires an explicit legacy schema_version 0.2, 0.3, 0.4, 0.5 or 0.6"
+            "upgrade requires an explicit legacy schema_version 0.2, 0.3, 0.4, 0.5, 0.6 or 0.7"
         )
     load_contract_bytes(upgraded)
     if contract_path.read_bytes() != raw:
-        raise ValueError("legacy contract changed during upgrade")
+        raise ValueError("legacy lockfile changed during upgrade")
 
     fd, temporary_name = tempfile.mkstemp(
         prefix=f".{out_path.name}.", suffix=".tmp", dir=out_path.parent
@@ -1445,7 +1480,7 @@ def upgrade(
             handle.flush()
             os.fsync(handle.fileno())
         if contract_path.read_bytes() != raw:
-            raise ValueError("legacy contract changed during upgrade")
+            raise ValueError("legacy lockfile changed during upgrade")
         link_new(temporary_name, out_path)
     finally:
         Path(temporary_name).unlink(missing_ok=True)
@@ -1543,13 +1578,25 @@ def _with_declared_shapes(contract: Contract, scene: Any) -> Any:
     )
 
 
+def _selected_xacro_args(
+    contract: Contract, contract_path: Path, scene_path: Path
+) -> dict[str, str] | None:
+    """The xacro arguments `start` recorded, only when the scene is the contract's own model."""
+
+    if contract.model is None or not contract.model.xacro_args:
+        return None
+    declared = contract_path.parent / contract.model.source
+    return contract.model.xacro_args if declared.resolve() == scene_path.resolve() else None
+
+
 def load_scene(
     contract_path: Path | str, scene: Path | str | None, package_root: Iterable[Path | str] = ()
 ) -> tuple[Any, str | None]:
     """Find and load the scene named by ``--scene``, or discovered beside the
     contract - the one "which scene, from where" decision ``report`` and
     ``gui`` both need. Returns ``(None, None)`` when there is nothing to load;
-    raises ``lockwire.scene.SceneRefusal`` on a scene that fails to parse.
+    raises ``lockwire.scene.SceneRefusal`` on a scene named by ``scene`` that fails to parse. A
+    discovered scene that is refused returns ``(None, <one plain sentence>)`` instead.
 
     Scene *discovery* (``_find_scene``) is CLI-argument shaped and stays in
     ``cli.py``; imported here deferred so importing ``lockwire.api`` alone never
@@ -1557,20 +1604,68 @@ def load_scene(
     """
     from lockwire.cli import _find_scene  # noqa: PLC0415 - deferred, see docstring
 
+    from lockwire.scene import SceneRefusal  # noqa: PLC0415 - public scene error
+
     scene_path, discovered = _find_scene(Path(contract_path), Path(scene) if scene else None)
     if scene_path is None:
         return None, None
-    loaded_contract = load_contract(Path(contract_path))
+    try:
+        return _load_scene_at(Path(contract_path), scene_path, discovered, package_root)
+    except SceneRefusal as error:
+        if not discovered:  # a scene the user named stays fatal
+            raise
+        return None, scene_fallback_note(error, contract_path)
+
+
+def scene_fallback_note(error: Exception, contract_path: Path | str) -> str:
+    """The one sentence for a DISCOVERED scene that was refused: no 3D scene, the shapes come from
+    the lockfile, nothing else fails. Every door that discovers a scene calls this (``load_scene``
+    here, the served check page); an explicit ``--scene`` never reaches it."""
+    from lockwire.cli import _find_scene  # noqa: PLC0415 - deferred, as load_scene
+    from lockwire.scene import SceneChangedRefusal, SceneXacroRefusal  # noqa: PLC0415
+
+    # Built only from file names, a relative path as the lock writes it, and fixed phrases: no text
+    # of the refusal (it carries paths), never an absolute path.
+    path, _ = _find_scene(Path(contract_path), None)
+    name = path.name if path else "the model"
+    lock = Path(contract_path).name
+    tail = "showing the shapes from the lockfile."
+    if isinstance(error, SceneChangedRefusal):
+        return f"3D view: {name} changed since the lockfile was made, so its meshes are not drawn; {tail}"
+    if isinstance(error, SceneXacroRefusal):
+        return (
+            f"3D view: {name} could not be expanded here, so its meshes are not drawn; {tail} "
+            f"Run lockwire check {lock} to see why."
+        )
+    how = f"Run lockwire report {lock} with --scene and the model file to see why."
+    try:
+        source = load_contract(Path(contract_path)).model.source
+        folder = Path(contract_path).resolve().parent
+        absolute = Path(source).is_absolute() or PureWindowsPath(source).is_absolute()
+        if path is not None and path.resolve() == (folder / source).resolve() and not absolute:
+            how = f"Run lockwire report {lock} --scene {source} to see why."
+        elif path is not None and path.resolve().parent == folder:  # a sidecar beside the lock
+            how = f"Run lockwire report {lock} --scene {name} to see why."
+    except Exception:  # noqa: BLE001 - the hint is best effort; the sentence stands without it
+        pass
+    return f"3D view: {name} could not be loaded here; {tail} {how}"
+
+
+def _load_scene_at(
+    contract_path: Path, scene_path: Path, discovered: bool, package_root: Iterable[Path | str]
+) -> tuple[Any, str | None]:
+    loaded_contract = load_contract(contract_path)
     loaded_scene = load_scene_any(
         scene_path,
         package_roots=tuple(Path(p) for p in package_root),
-        external_assets=_selected_external_meshes(loaded_contract, Path(contract_path), scene_path),
+        external_assets=_selected_external_meshes(loaded_contract, contract_path, scene_path),
+        xacro_args=_selected_xacro_args(loaded_contract, contract_path, scene_path),
     )
     from lockwire.scene_view import scene_asset_identity
 
-    scene_asset_identity(loaded_contract, loaded_scene, Path(contract_path))
+    scene_asset_identity(loaded_contract, loaded_scene, contract_path)
     if scene_path.suffix.lower() in (".glb", ".gltf"):
         loaded_scene = _with_declared_shapes(loaded_contract, loaded_scene)
     if discovered:
-        return loaded_scene, f"{scene_path.name} (found beside the contract)"
+        return loaded_scene, f"{scene_path.name} (found beside the lockfile)"
     return loaded_scene, f"{scene_path.name} (given)"

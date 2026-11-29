@@ -82,7 +82,10 @@ def check_diff_drive_slip(contract: Contract, contract_path: Path | None = None)
         return []
     if None in (b.wheel_radius_m, b.track_width_m, b.tyre_friction_mu):
         return []
+    from lockwire.checks import _mounted_masses  # noqa: PLC0415  (lazy: checks loads this module)
+
     mass = sum(k.mass.base() for k in contract.model.links if k.mass is not None)
+    mass += sum(kg for at in _mounted_masses(contract)[0].values() for _, kg in at)  # mounted devices
     if mass <= 0:
         return []
     out = []

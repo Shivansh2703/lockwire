@@ -14,65 +14,92 @@ robot:
   name: Quadruped
   id: solo-12
 model:
-  source: https://raw.githubusercontent.com/open-dynamic-robot-initiative/robot_properties_solo/2201f454f4caffa0cad307fa8cbd1d64dd844008/src/robot_properties_solo/resources/xacro/solo12.urdf.xacro
+  source: solo12.urdf.xacro
   source_sha256: 4246b7a555735652db611446fea89efe707c86637da534839b1d5464b83c4fe3
   structure_hash: 0caad19666484d6b36ed1e057ffcb81bd0c58e819fd1e7b97508f0bd7377c9f1
+  mesh_refs:
+  - {link: FL_LOWER_LEG, uri: package://robot_properties_solo/resources/meshes/stl/without_foot/solo_lower_leg_v2_left_side.stl, scale: '1 1 1'}
+  - {link: FL_SHOULDER, uri: package://robot_properties_solo/resources/meshes/stl/solo12/solo12_hip_fe_fl.stl, scale: '1 1 1'}
+  - {link: FL_UPPER_LEG, uri: package://robot_properties_solo/resources/meshes/stl/without_foot/solo_upper_leg_left_side.stl, scale: '1 1 1'}
+  - {link: FR_LOWER_LEG, uri: package://robot_properties_solo/resources/meshes/stl/without_foot/solo_lower_leg_v2_right_side.stl, scale: '1 1 1'}
+  - {link: FR_SHOULDER, uri: package://robot_properties_solo/resources/meshes/stl/solo12/solo12_hip_fe_fr.stl, scale: '1 1 1'}
+  - {link: FR_UPPER_LEG, uri: package://robot_properties_solo/resources/meshes/stl/without_foot/solo_upper_leg_right_side.stl, scale: '1 1 1'}
+  - {link: HL_LOWER_LEG, uri: package://robot_properties_solo/resources/meshes/stl/without_foot/solo_lower_leg_v2_left_side.stl, scale: '1 1 1'}
+  - {link: HL_SHOULDER, uri: package://robot_properties_solo/resources/meshes/stl/solo12/solo12_hip_fe_hl.stl, scale: '1 1 1'}
+  - {link: HL_UPPER_LEG, uri: package://robot_properties_solo/resources/meshes/stl/without_foot/solo_upper_leg_left_side.stl, scale: '1 1 1'}
+  - {link: HR_LOWER_LEG, uri: package://robot_properties_solo/resources/meshes/stl/without_foot/solo_lower_leg_v2_right_side.stl, scale: '1 1 1'}
+  - {link: HR_SHOULDER, uri: package://robot_properties_solo/resources/meshes/stl/solo12/solo12_hip_fe_hr.stl, scale: '1 1 1'}
+  - {link: HR_UPPER_LEG, uri: package://robot_properties_solo/resources/meshes/stl/without_foot/solo_upper_leg_right_side.stl, scale: '1 1 1'}
+  - {link: base_link, uri: package://robot_properties_solo/resources/meshes/stl/solo12/solo_12_base.stl, scale: '1 1 1'}
   links:
   - name: base_link
     mass: {value: 1.25123725, unit: kg}
     com: [-0.00082966, 1.05e-06, -0.0006021]
     frame: base_link
+    inertia: {moments_kgm2: [0.0026620570819974898, 0.013885220928201138, 0.016053721989801373], axes: [[0.999993791498849, 0.003282522117655727, 0.0012814102790959451], [-0.0032825447092349985, 0.9999946123150507, 1.5527494978400168e-05], [-0.0012813524059153724, -1.9733685108041403e-05, 0.9999991788729596]]}
   - name: FL_SHOULDER
     mass: {value: 0.14196048, unit: kg}
     com: [-0.09407251, -0.00438935, 1.384e-05]
     frame: FL_SHOULDER
+    inertia: {moments_kgm2: [2.42271531183076e-05, 0.0003805000082007492, 0.0003864328386809432], axes: [[0.9947504572154013, -0.10233017503872649, 0.0002512892630830089], [9.111932251307139e-05, -0.0015698982688779049, -0.9999987635575829], [0.10233044301193661, 0.994749250161049, -0.00155233276452579]]}
   - name: FL_UPPER_LEG
     mass: {value: 0.14737324, unit: kg}
     com: [1.53e-05, 0.0176764, -0.0783823]
     frame: FL_UPPER_LEG
+    inertia: {moments_kgm2: [2.4446748686752405e-05, 0.00041540000391142724, 0.00042174324740182036], axes: [[0.0002540494823699291, -0.1162947667622255, -0.9932147112697136], [0.9999982871097288, 0.00185047228764437, 3.911420529586671e-05], [-0.0018333675215033364, 0.9932130199388409, -0.11629503767357774]]}
   - name: FL_LOWER_LEG
     mass: {value: 0.02318294, unit: kg}
     com: [0.0, 0.00776716, -0.07003876]
     frame: FL_LOWER_LEG
+    inertia: {moments_kgm2: [1.3426388233746162e-06, 8.508e-05, 8.584736117662537e-05], axes: [[-0.0, -0.02367395141902492, -0.9997197327372355], [1.0, 0.0, 0.0], [0.0, -0.9997197327372355, 0.02367395141902492]]}
   - {name: FL_FOOT}
   - name: FR_SHOULDER
     mass: {value: 0.14196048, unit: kg}
     com: [-0.09407251, 0.00438935, -1.384e-05]
     frame: FR_SHOULDER
+    inertia: {moments_kgm2: [2.42271531183076e-05, 0.0003805000082007492, 0.0003864328386809432], axes: [[0.9947504572154013, 0.10233017503872649, -0.0002512892630830089], [-9.111932251307139e-05, -0.0015698982688779049, -0.9999987635575829], [-0.10233044301193661, 0.994749250161049, -0.00155233276452579]]}
   - name: FR_UPPER_LEG
     mass: {value: 0.14737324, unit: kg}
     com: [-1.53e-05, -0.0176764, -0.0783823]
     frame: FR_UPPER_LEG
+    inertia: {moments_kgm2: [2.4446748686752405e-05, 0.00041540000391142724, 0.00042174324740182036], axes: [[-0.0002540494823699291, 0.1162947667622255, -0.9932147112697136], [0.9999982871097288, 0.00185047228764437, -3.911420529586671e-05], [-0.0018333675215033364, 0.9932130199388409, 0.11629503767357774]]}
   - name: FR_LOWER_LEG
     mass: {value: 0.02318294, unit: kg}
     com: [0.0, -0.00776716, -0.07003876]
     frame: FR_LOWER_LEG
+    inertia: {moments_kgm2: [1.3426388233746162e-06, 8.508e-05, 8.584736117662537e-05], axes: [[0.0, 0.02367395141902492, -0.9997197327372355], [1.0, 0.0, 0.0], [-0.0, -0.9997197327372355, -0.02367395141902492]]}
   - {name: FR_FOOT}
   - name: HL_SHOULDER
     mass: {value: 0.14196048, unit: kg}
     com: [0.09407251, -0.00438935, -1.384e-05]
     frame: HL_SHOULDER
+    inertia: {moments_kgm2: [2.42271531183076e-05, 0.0003805000082007492, 0.0003864328386809432], axes: [[0.9947504572154013, 0.10233017503872649, 0.0002512892630830089], [9.111932251307139e-05, 0.0015698982688779049, -0.9999987635575829], [-0.10233044301193661, 0.994749250161049, 0.00155233276452579]]}
   - name: HL_UPPER_LEG
     mass: {value: 0.14737324, unit: kg}
     com: [1.53e-05, 0.0176764, -0.0783823]
     frame: HL_UPPER_LEG
+    inertia: {moments_kgm2: [2.4446748686752405e-05, 0.00041540000391142724, 0.00042174324740182036], axes: [[0.0002540494823699291, -0.1162947667622255, -0.9932147112697136], [0.9999982871097288, 0.00185047228764437, 3.911420529586671e-05], [-0.0018333675215033364, 0.9932130199388409, -0.11629503767357774]]}
   - name: HL_LOWER_LEG
     mass: {value: 0.02318294, unit: kg}
     com: [0.0, 0.00776716, -0.07003876]
     frame: HL_LOWER_LEG
+    inertia: {moments_kgm2: [1.3426388233746162e-06, 8.508e-05, 8.584736117662537e-05], axes: [[-0.0, -0.02367395141902492, -0.9997197327372355], [1.0, 0.0, 0.0], [0.0, -0.9997197327372355, 0.02367395141902492]]}
   - {name: HL_FOOT}
   - name: HR_SHOULDER
     mass: {value: 0.14196048, unit: kg}
     com: [0.09407251, 0.00438935, 1.384e-05]
     frame: HR_SHOULDER
+    inertia: {moments_kgm2: [2.42271531183076e-05, 0.0003805000082007492, 0.0003864328386809432], axes: [[0.9947504572154013, -0.10233017503872649, -0.0002512892630830089], [-9.111932251307139e-05, 0.0015698982688779049, -0.9999987635575829], [0.10233044301193661, 0.994749250161049, 0.00155233276452579]]}
   - name: HR_UPPER_LEG
     mass: {value: 0.14737324, unit: kg}
     com: [-1.53e-05, -0.0176764, -0.0783823]
     frame: HR_UPPER_LEG
+    inertia: {moments_kgm2: [2.4446748686752405e-05, 0.00041540000391142724, 0.00042174324740182036], axes: [[-0.0002540494823699291, 0.1162947667622255, -0.9932147112697136], [0.9999982871097288, 0.00185047228764437, -3.911420529586671e-05], [-0.0018333675215033364, 0.9932130199388409, 0.11629503767357774]]}
   - name: HR_LOWER_LEG
     mass: {value: 0.02318294, unit: kg}
     com: [0.0, -0.00776716, -0.07003876]
     frame: HR_LOWER_LEG
+    inertia: {moments_kgm2: [1.3426388233746162e-06, 8.508e-05, 8.584736117662537e-05], axes: [[0.0, 0.02367395141902492, -0.9997197327372355], [1.0, 0.0, 0.0], [-0.0, -0.9997197327372355, -0.02367395141902492]]}
   - {name: HR_FOOT}
   joints:
   - name: FL_HAA
@@ -218,9 +245,9 @@ model:
   zero_mass_links: [FL_FOOT, FR_FOOT, HL_FOOT, HR_FOOT]
   provenance:
     witness: w0
-    source: https://raw.githubusercontent.com/open-dynamic-robot-initiative/robot_properties_solo/2201f454f4caffa0cad307fa8cbd1d64dd844008/src/robot_properties_solo/resources/xacro/solo12.urdf.xacro
+    source: solo12.urdf.xacro
     locked_at: 2026-10-15
-    note: "Link masses are the <mass> values of solo12.urdf.xacro and its leg.xacro include at open-dynamic-robot-initiative/robot_properties_solo@2201f45, expanded with xacro, read 2026-10-15; the sha256 is of solo12.urdf.xacro. Links and joints are lockwire's own URDF import (lockwire start) of the expanded URDF, with inertia and centre-of-mass columns dropped; structure_hash is of the expanded file. Each actuator mounts on the link its joint (HAA, HFE, KFE) drives, the link whose mesh its scene node draws."
+    note: "The model files are shipped beside this lock, byte for byte as fetched from https://raw.githubusercontent.com/open-dynamic-robot-initiative/robot_properties_solo/2201f454f4caffa0cad307fa8cbd1d64dd844008/src/robot_properties_solo/resources/xacro/solo12.urdf.xacro and the leg.xacro it includes (same folder, same commit); licence notice in solo12.urdf.xacro.NOTICE and leg.xacro.NOTICE. Link masses are the <mass> values of solo12.urdf.xacro and its leg.xacro include at open-dynamic-robot-initiative/robot_properties_solo@2201f45, expanded with xacro, read 2026-10-15; the sha256 is of solo12.urdf.xacro. Links, joints, link inertia and mesh references are lockwire's own URDF import (lockwire start) of the expanded URDF; structure_hash is of the expanded file. Each actuator mounts on the link its joint (HAA, HFE, KFE) drives, the link whose mesh its scene node draws."
 
 families:
 - id: fam.actuator.module

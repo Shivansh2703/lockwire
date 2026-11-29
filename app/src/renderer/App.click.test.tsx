@@ -8,6 +8,7 @@ import type { PagePayload, PlanPayload } from "../shared/api.gen";
 import { X500_CHECK_PAYLOAD } from "./checkFace.fixture";
 import { applyHighlight, focusCamera } from "./scene/robotScene";
 import { getSelectedPartId, setSelectedPartId } from "./scene/selectionStore";
+import fivebarPage from "./fivebar.page.recorded.json"; // the engine's whole page reply for the five-bar example (tests/fixtures/fivebar.sdf)
 
 // The named things in the five tabs act. The canvas stub draws one pick button per part
 // so a "3D pick" can be clicked like the real one (store first, then onPick).
@@ -198,5 +199,21 @@ describe("Find a part (Ctrl+F)", () => {
     expect(framed()).toEqual(["dev.cam", "dev.cam"]);
     await find();
     expect(framed()).toEqual(["dev.cam"]);
+  });
+
+  it("lists the joint that closes a loop: picking it opens the same card a click does", async () => {
+    await open(PLAN, fivebarPage as unknown as PagePayload);
+    tab("Design");
+    act(() => setSelectedPartId("closure")); // a click in the 3D view
+    const afterClick = container.querySelector(".design-face")?.textContent;
+    expect(afterClick).toContain("closure");
+    act(() => setSelectedPartId(null));
+    act(() => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "f", ctrlKey: true, bubbles: true, cancelable: true })); });
+    const box = container.querySelector<HTMLInputElement>(".find-part input")!;
+    act(() => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(box, "clos"); box.dispatchEvent(new Event("input", { bubbles: true })); });
+    expect(container.querySelector(".find-part-none")).toBeNull();
+    act(() => { box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
+    expect(getSelectedPartId()).toBe("closure");
+    expect(container.querySelector(".design-face")?.textContent).toBe(afterClick);
   });
 });

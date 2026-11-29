@@ -13,6 +13,7 @@ from pathlib import Path
 import numpy as np
 
 from lockwire import plugins
+from lockwire.confine import refuse_lockfiles
 from lockwire.scene_urdf import _IDENTITY_POSE, _compose, mesh_root
 from lockwire.schema import Joint, Link, ModelRecord
 from lockwire.mesh_simple import read_stl
@@ -506,6 +507,7 @@ def write_mesh(
     segments: int = SEGMENTS,
     force: bool = False,
     source_root: Path | None = None,
+    contract: Path | None = None,
 ) -> tuple[list[Path], list[str]]:
     """One STL, OBJ or DAE per shaped link in its own frame, plus assembly.<fmt> at the zero pose, in `out`.
 
@@ -554,6 +556,7 @@ def write_mesh(
         for name, t in files.items()
     }
     _refuse_own_files(model, source_root, targets)
+    refuse_lockfiles(targets, contract)
     if not force and (taken := [p for p in targets if p.exists()]):
         raise FileExistsError(f"{taken[0]} already exists; pass force to overwrite it")
     out.mkdir(parents=True, exist_ok=True)

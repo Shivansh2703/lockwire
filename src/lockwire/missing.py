@@ -134,7 +134,7 @@ class _Where:
         if self.bare:
             return what
         relock = cli_line("lockwire", "start", self.model, "--out", self.lock, "--force")
-        return f"{what} Then re-create the lock: {relock} (this replaces the lock, so entries you added to it are lost)."
+        return f"{what} Then update the lock from the model: {relock} (what you declared is kept)."
 
     def declare(self, path: str, value: str) -> str:
         return cli_line("lockwire", "declare", self.lock, path, value, "--source", SOURCE, "--witness", WITNESS)
@@ -223,8 +223,8 @@ def _how_model_file(units, where, contract) -> str | None:
         return None
     again = cli_line("lockwire", "start", "<your model file>", "--out", where.lock, "--force")
     return (
-        f"Put the model file back at {where.recorded}, or re-create the lock from your copy: {again} "
-        "(this replaces the lock, so entries you added to it are lost)."
+        f"Put the model file back at {where.recorded}, or update the lock from your copy: {again} "
+        "(what you declared is kept)."
     )
 
 

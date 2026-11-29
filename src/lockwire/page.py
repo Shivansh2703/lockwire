@@ -47,8 +47,10 @@ from lockwire.report import (
     format_display,
     RecordReport,
     VerdictCode,
+    accepted_scored,
     advice_phrase,
     limit_raised_mark,
+    observed_text,
     verdict,
     verdict_headline,
     _SEVERITY_RANK,
@@ -74,6 +76,7 @@ from lockwire.copy import (
     instead_row,
     robot_title,
     value_name,
+    with_names,
 )
 from lockwire.schema import Contract, JointOrigin, Provenance, Quantity, mass_derivation
 from lockwire.relevance import involved, robot_graph
@@ -169,6 +172,7 @@ def _instead(alternatives: Any) -> list[dict[str, str]]:
     ]
 
 
+@with_names
 def finding_labels(contract: Contract, findings: list[Finding]) -> list[dict[str, Any]]:
     """Per finding (same order): its label and typed targets, for Plan and Test rows."""
     out = []
@@ -284,7 +288,7 @@ def _sentence_words(contract: Contract, group: list[Finding]) -> tuple[str, str]
             measured = f"Computed {first.observed}. {_upper_first(first.expected)}."
         else:  # only preflight (stage set) and the health ledger's samples are readings; the rest are read from the files
             reading = first.stage is not None or first.quantity.startswith("health/")
-            measured = f"{'Measured' if reading else 'Found'} {first.observed}. Needs {first.expected}."
+            measured = f"{'Measured' if reading else 'Found'} {observed_text(first)}. Needs {first.expected}."
         if first.delta:
             measured += f" {_upper_first(delta_words(first.delta))}."
 
@@ -448,7 +452,7 @@ def _sentence_words(contract: Contract, group: list[Finding]) -> tuple[str, str]
         return (
             f"{len(group)} {thing} not declared",
             f"{_join([finding.quantity.split('/')[1] for finding in group])}: "
-            "the model names parts the contract doesn't declare: declare them "
+            "the model names parts the lockfile doesn't declare: declare them "
             f"({cli_line('lockwire', 'add', 'device')} …), or give the model extras.lockwire.id for "
             "the parts that are devices, or leave them as structure by removing the id",
         )
@@ -545,7 +549,7 @@ def _raw_text(group: list[Finding], *, redact_paths: bool = False) -> str:
     blocks = []
     for finding in group:
         lines = [f"{finding.severity.upper()} {finding.quantity}"]
-        lines.append(f"  observed   {plain_text(finding.observed)}")
+        lines.append(f"  observed   {plain_text(observed_text(finding))}")
         lines.append(f"  expected   {plain_text(finding.expected)}")
         owner = finding.owner
         source = finding.source
@@ -663,6 +667,7 @@ def _targets(contract: Contract, group: list[Finding]) -> list[dict[str, Any]]:
     return found
 
 
+@with_names
 def step_targets(contract: Contract, plan_path: str | Path) -> list[list[dict[str, Any]]]:
     """Typed targets per plan step (index-aligned), through ``_targets`` so a rail lights its
     consumers exactly as a finding does. A step naming an id the contract lacks gets []."""
@@ -757,7 +762,8 @@ def _support_polygon(contract: Contract) -> dict[str, Any] | None:
 def _robot_model(contract: Contract) -> dict[str, list[dict[str, Any]]]:
     """The model's joints and links with world-frame positions (parent chain composed), so the
     robot view draws it with no kinematics and no mesh files. Each link also lists its
-    primitives (box, cylinder, sphere) for the overlap check, and the declared collision_pairs."""
+    primitives (box, cylinder, sphere) for the overlap check, and the declared collision_pairs.
+    A joint that closes a loop (its child already placed) goes in closing_joints, drawn only."""
     from lockwire.scene_urdf import _IDENTITY_POSE, _apply_r, _compose  # noqa: PLC0415
     from lockwire.scene_urdf import _mat3_mul, _rpy_matrix  # noqa: PLC0415
 
@@ -770,6 +776,7 @@ def _robot_model(contract: Contract) -> dict[str, list[dict[str, Any]]]:
     children = {joint.child for joint in model.joints}
     link_pose = {link.name: _IDENTITY_POSE for link in model.links if link.name not in children}
     joint_rows: dict[str, dict[str, Any]] = {}
+    closing: dict[str, dict[str, Any]] = {}  # a joint whose child is already placed closes a loop
     headroom = _headroom(contract)
     tips = _tip_readout(contract)
     stack = list(link_pose)
@@ -777,12 +784,13 @@ def _robot_model(contract: Contract) -> dict[str, list[dict[str, Any]]]:
         name = stack.pop()
         for joint in kids.get(name, []):
             frame = _compose(link_pose[name], joint.origin.xyz, joint.origin.rpy)
-            if joint.child in link_pose:
-                continue  # a cycle or second parent: first one wins
-            link_pose[joint.child] = frame
+            # a second parent: the link stays where the first one put it
+            placed = joint.child in link_pose
+            if not placed:
+                link_pose[joint.child] = frame
             axis = joint.axis or (1.0, 0.0, 0.0)
             limits = joint.limits
-            joint_rows[joint.name] = {
+            (closing if placed else joint_rows)[joint.name] = {
                 "name": joint.name,
                 "type": joint.type,
                 "parent": joint.parent,
@@ -799,7 +807,8 @@ def _robot_model(contract: Contract) -> dict[str, list[dict[str, Any]]]:
                 "headroom": headroom.get(joint.name),
                 "tip": tips.get(joint.name),
             }
-            stack.append(joint.child)
+            if not placed:
+                stack.append(joint.child)
     scale = {"mm": 1e-3, "cm": 1e-2}
     named = {p.name: p.value * scale.get(p.unit or "m", 1.0) for p in contract.params or []}
 
@@ -838,12 +847,15 @@ def _robot_model(contract: Contract) -> dict[str, list[dict[str, Any]]]:
             return f"mass {link.mass.value:.3g} kg, derived from its shapes and material"
         return why if isinstance(why := mass_derivation(link), str) else None
 
+    loop = [closing[j.name] for j in model.joints if j.name in closing]
     return {
+        **({"closing_joints": loop} if loop else {}),  # absent on an open chain
         "joints": [joint_rows[j.name] for j in model.joints if j.name in joint_rows],
         "links": [
             {
                 "name": link.name,
                 "position": list(link_pose[link.name][1]),
+                "rotation": [v for row in link_pose[link.name][0] for v in row],
                 "solids": solids(link),
                 "com": com(link),
                 "mass_note": mass_note(link),
@@ -1128,7 +1140,7 @@ def _card_figures(
                     "declared",
                     "schema.Contract.topology.rails.capacity",
                 ),
-                "Both numbers are as declared in your contract: the budget's limit and the rail's capacity.",
+                "Both numbers are as declared in your lockfile: the budget's limit and the rail's capacity.",
             )
         return (
             _figure(finding.observed_quantity, "derived", "checks.check_budgets"),
@@ -1402,6 +1414,7 @@ def _scored_name(quantity: str) -> str:
     return short_name(quantity)
 
 
+@with_names
 def _scored_title(contract: Contract, record: Any) -> str:
     """``_scored_title_words`` with field words said plainly (``report.plain_text``)."""
     return plain_text(_scored_title_words(contract, record))
@@ -1433,7 +1446,7 @@ def _scored_title_words(contract: Contract, record: Any) -> str:
         return f"{short_name(device_id)} on the {record.observed} rail, as declared: {record.margin}"
     if quantity.startswith("devices/") and quantity.endswith("/placement"):
         device_id = quantity.split("/")[1]
-        return f"{short_name(device_id)} sits where the contract says: {record.margin}"
+        return f"{short_name(device_id)} sits where the lockfile says: {record.margin}"
     if quantity.startswith("devices/") and "/envelopes/" in quantity:
         parts = quantity.split("/")
         return f"{short_name(parts[1])} {parts[-1]}: {record.observed} {record.expected}, {record.margin}"
@@ -1821,6 +1834,7 @@ def _add_part_options(contract: Contract) -> dict[str, Any]:
     }
 
 
+@with_names
 def build_declare_form(contract: Contract) -> dict[str, Any]:
     """The Declare form's payload: every declarable quantity in
     `contract`, plus a pre-filled witness box. The form's face
@@ -1828,7 +1842,7 @@ def build_declare_form(contract: Contract) -> dict[str, Any]:
     already be here as a string or a kinded figure."""
     return {
         "rows": _declare_rows(Contract, contract, "", (), None),
-        "witness": {"prefill": resolve_witness(None)},
+        "witness": {"prefill": resolve_witness(None, refuse=False)},
         "add_part": _add_part_options(contract),
     }
 
@@ -1879,7 +1893,7 @@ def _reference_face(contract: Contract, contract_path: Path | None) -> dict[str,
         {
             "title": "Reference sheets",
             "content": files["SYSTEM.md"],
-            "provenance": "generated from the contract",
+            "provenance": "generated from the lockfile",
             "cli_line": cli_line("lockwire", "describe", cpath),
         },
         {
@@ -1887,7 +1901,7 @@ def _reference_face(contract: Contract, contract_path: Path | None) -> dict[str,
             "content": "A kept, versioned, print-ready document: an identity line and "
             "provenance on every page: what a student hands a supervisor.\n\n"
             + engineer_detail(contract),
-            "provenance": "generated from the contract, deterministic",
+            "provenance": "generated from the lockfile, deterministic",
             "cli_line": cli_line("lockwire", "report", cpath, "-o", "report.html", "--no-open"),
         },
         {
@@ -1937,7 +1951,7 @@ def _accepted_rows(contract: Contract, accepted: list[Finding]) -> list[dict[str
         rows.append(
             {
                 "title": title,
-                "observed": f.observed,
+                "observed": observed_text(f),
                 "reason": pin.reason,
                 "witness": witness_words(pin.provenance.witness) or "no name on record",
                 "date": str(pin.provenance.locked_at),
@@ -1960,6 +1974,7 @@ def _swept_graph(contract: Contract) -> dict[str, dict[str, Any]]:
     return graph
 
 
+@with_names
 def _wiring(contract: Contract) -> dict[str, list[dict[str, Any]]]:
     """The wiring diagram's data: one block per device that carries a connector or ends a wire,
     one entry per pin-to-pin wire. A wire with no pin ends (a bare rail feed) has nowhere to draw.
@@ -2337,6 +2352,7 @@ def _requirements(
 
 
 @_redaction_scope
+@with_names
 def build_payload(
     contract: Contract,
     *,
@@ -2411,6 +2427,9 @@ def build_payload(
         "adds_up": _adds_up_rows(contract, scored_records),
         "cards": cards,
         "accepted": _accepted_rows(contract, getattr(record, "accepted", [])),
+        # the command line's "N accepted" (the rest are "other accepted"); None where it prints no such split
+        "notes": list(getattr(record, "notes", [])),
+        "accepted_scored": accepted_scored(record) if isinstance(record, RecordReport) and record.scored else None,
         "model_changed": any(is_lock_drift(f) for f in record_findings),
         **_robot_model(contract),
         "support_polygon": _support_polygon(contract),
@@ -2481,10 +2500,12 @@ def build_payload(
 # ------------------------------------------------ motion preview series
 
 
+@with_names
 def motion_preview(contract: Contract, plan: Any) -> dict[str, Any] | None:
     """Per-sample speed, acceleration and torque of the plan's fastest moves, back to back.
 
-    Same move as ``statics.move_peak_torques`` (every joint on the slowest joint's trapezoid),
+    The move shape of ``statics.move_peak_torques`` (every joint on the slowest joint's trapezoid;
+    that helper takes no devices and nothing calls it), mounted devices counted,
     one segment after the other from the first segment's pose. Absolute values, with each
     joint's own limit beside them. None when a moving joint lacks a speed or acceleration limit
     or the model cannot be walked: nothing is guessed.
@@ -2494,8 +2515,12 @@ def motion_preview(contract: Contract, plan: Any) -> dict[str, Any] | None:
     from lockwire.plan import plan_segments, trapezoid_time  # noqa: PLC0415
     from lockwire.statics import gravity_plan, rnea, trapezoid_profile  # noqa: PLC0415
 
+    from lockwire.checks import _mounted_masses  # noqa: PLC0415
+
     model = contract.model
     gp = gravity_plan(model) if model is not None else None
+    # mounted devices weigh on the joints here as in the hold-torque line
+    mounted = _mounted_masses(contract)[0] if model is not None and hasattr(contract, "devices") else None
     segs = plan_segments(plan)
     if gp is None or len(segs) < 2:
         return None
@@ -2524,6 +2549,7 @@ def motion_preview(contract: Contract, plan: Any) -> dict[str, Any] | None:
                 [cur[n] + d * si for n, d in zip(names, delta)],
                 [d * vi for d in delta],
                 [d * ai for d in delta],
+                devices=mounted,
             )
             if tau is None:
                 return None

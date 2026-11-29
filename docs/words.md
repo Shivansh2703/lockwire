@@ -88,7 +88,7 @@ name with `--witness` to replace it.
 
 `start` writes the lockfile only: no page is written, no browser is opened, and it never loads a
 scene, so an unresolved `package://` mesh does not stop it. Exit 1, in `start --help`'s words: the URDF/SDF could not
-be parsed, no robot has that name, or the contract could not be read or written. A model path that does not exist is
+be parsed, no robot has that name, or the lockfile could not be read or written. A model path that does not exist is
 exit 2, the same code `check` gives it.
 
 ## Words Lockwire does not use

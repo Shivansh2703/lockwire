@@ -26,7 +26,7 @@ from pydantic import BaseModel
 
 from lockwire import plugins, standing, statics, units
 from lockwire.advice import build_rail_alternatives
-from lockwire.catalog import SourcedNumber, belt_pitch, load_catalog, recognise, wire_ohm_per_m
+from lockwire.catalog import SourcedNumber, belt_pitch, load_catalog, recognise, tied_rows, wire_ohm_per_m
 from lockwire.cli_line import cli_line
 from lockwire.edit import resolve_source, source_is_absolute, witness_words
 from lockwire.report import (
@@ -40,7 +40,7 @@ from lockwire.report import (
 )
 from lockwire.mechanism import NAMED_SET, Mechanism, analyse_model
 from lockwire.scene import Scene
-from lockwire.scene_urdf import resolve_asset, sibling_hint
+from lockwire.scene_urdf import resolve_asset, sibling_hint, sibling_package
 from lockwire.scene_view import resolve_scene
 from lockwire.presets import NOT_SOURCED, choose_preset
 from lockwire.schema import (
@@ -60,9 +60,12 @@ from lockwire.schema import (
 from lockwire.sdf import loop_cuts, parse_sdf, posed_joint_links, read_sdf_root, read_sdf_topology, urdf_view
 from lockwire.urdf import (
     _has_doctype_entity,
+    _same_axis,
+    describe_limit_changes,
     describe_structure_drift,
     legacy_axis_joints,
     legacy_follower_hash,
+    unrecorded_followers,
     locked_record_hash,
     mesh_refs,
     parse_urdf,
@@ -126,6 +129,7 @@ class _ScoreBook:
         self._n = 0
         self.records: list[ScoredRecord] = []
         self.joint_torques: list[dict] = []  # one row per scored joint, for the check document
+        self.extra_sections: dict[str, list[dict]] = {}  # extra top-level sections a plugin adds to the JSON document
         self.standing: dict | None = None  # check_standing_sweep's stance and rows, same use
         self.unheld: list[tuple[str, float]] = []  # payloads no joint's holding torque carries
         self.notes: list[str] = []  # plain lines printed after the verdict; never a finding
@@ -150,6 +154,7 @@ class _ScoreBook:
         *,
         observed_quantity: Quantity | None = None,
         expected_quantity: Quantity | None = None,
+        compared: tuple[Quantity, Quantity] | None = None,
         provenance: Provenance | None = None,
         detail: str | None = None,
         unsolved_poses: tuple = (),
@@ -164,21 +169,22 @@ class _ScoreBook:
         ``observed_quantity``/``expected_quantity`` are optional typed magnitudes
         (mirrors ``Finding``): a caller with real compared numbers (a preflight
         band/limit check) can pass them so a reader can show the numbers without
-        re-deriving them; record checks leave them unset.
+        re-deriving them; record checks leave them unset. ``compared`` is the same pair for a
+        limit row, kept off every document (the fix search reads it).
         """
-        self.records.append(
-            ScoredRecord(
-                quantity=quantity,
-                observed=observed,
-                expected=expected,
-                margin=margin,
-                observed_quantity=observed_quantity,
-                expected_quantity=expected_quantity,
-                provenance=provenance,
-                detail=detail,
-                unsolved_poses=unsolved_poses,
-            )
+        record = ScoredRecord(
+            quantity=quantity,
+            observed=observed,
+            expected=expected,
+            margin=margin,
+            observed_quantity=observed_quantity,
+            expected_quantity=expected_quantity,
+            provenance=provenance,
+            detail=detail,
+            unsolved_poses=unsolved_poses,
         )
+        record._compared = compared  # for the fix search only; in no document
+        self.records.append(record)
 
     @property
     def keys(self) -> frozenset[str]:
@@ -222,7 +228,11 @@ class CheckCrashed(Exception):
 
 
 class ModelFileRefusal(ValueError):
-    """The lock's model file is there but cannot be read: no verdict, and its own plain sentence."""
+    """The lock's model file is there but cannot be read: no verdict, and its own plain sentence.
+    `shown` and `why` carry the file's name and the reason, for a caller that only adds a note."""
+
+    shown: str = ""
+    why: str = ""
 
 
 def crash_is_a_bug(run):
@@ -386,8 +396,13 @@ def run_record_checks(
     findings += check_torque_budgets(contract, scores=scores)
     findings += check_gravity_reach(contract, scores=scores, contract_path=contract_path)
     findings += check_tip_over(contract)
-    findings += check_standing_load(contract)
-    findings += check_standing_sweep(contract, scores=scores, contract_path=contract_path)
+    sweep = check_standing_sweep(contract, scores=scores, contract_path=contract_path)
+    # the sweep scored the robot on feet it found by name: "standing load was not checked" is false
+    swept = bool(scores.standing and scores.standing["rows"]) and not any(
+        f.quantity == "model/standing" for f in sweep
+    )
+    findings += check_standing_load(contract, swept=swept)
+    findings += sweep
     scores.payload_notes()
     findings += check_hold_torque(contract, plan)
     findings += check_bus_bandwidth(contract, scores=scores)
@@ -448,6 +463,17 @@ def run_record_checks(
     findings = _lock_relative(findings, contract_path)
     scores.notes[:] = [_lock_relative_text(n, contract_path, command=True) for n in scores.notes]
     findings, accepted = _set_aside_accepted(contract, findings)
+    matched = {(f.quantity, canonical_observed(f.observed)) for f in accepted}
+    seen = {f.quantity for f in findings}  # ids this run reports as live findings, at any value
+    unmatched = [
+        {
+            "id": a.id,
+            "observed": a.observed,
+            "kind": "fires_again" if a.id in seen else "not_in_this_run",
+        }
+        for a in contract.accepted or []
+        if (a.id, canonical_observed(a.observed)) not in matched
+    ]
     return RecordReport(
         findings,
         compute_system_cg(contract),
@@ -458,6 +484,7 @@ def run_record_checks(
         standing=scores.standing,
         actuator_case_reports=actuator_case_reports,
         accepted=accepted,
+        unmatched_accepted=unmatched,
         notes=scores.notes,
     )
 
@@ -519,9 +546,19 @@ _OLD_WORDS: tuple[tuple[re.Pattern[str], Any], ...] = (
     (re.compile(r"^URDF is a web link; "), "model file is a web link; "),
     (re.compile(r"^no URDF provenance; "), "no model file in provenance; "),
     (re.compile(r"^URDF (.+) absent; "), r"model file \1 absent; "),
-    (re.compile(r"^URDF (.+): relative path, no contract base dir \u2014 "), r"model file \1: relative path, no contract base dir: "),
+    (re.compile(r"^URDF (.+): relative path, no contract base dir \u2014 "), r"model file \1: relative path, no lockfile base dir: "),
+    (re.compile(r"^model file (.+): relative path, no contract base dir: "), r"model file \1: relative path, no lockfile base dir: "),  # 0.5.3
     (re.compile(r"^URDF unreadable \("), "model file unreadable ("),
     (re.compile(r"^(\d+) mesh files were not found( at lock)?;"), lambda m: f"{_meshes_said(int(m[1]), m[2] or '')};"),
+    (  # 0.5.3 said "1 mesh file ... were"; the count and the verb now agree
+        re.compile(r"^1 mesh file in a sibling package were not recorded at lock (.*); their bytes"),
+        r"1 mesh file in a sibling package was not recorded at lock \1; its bytes",
+    ),
+    (re.compile(r" \(Espressif ESP32 datasheet Table 3-1\)$"), ""),
+    (
+        re.compile(r"^not scored: this loop is a four-bar whose joint axes the contract does not record,"),
+        "not scored: this loop is a four-bar whose joint axes the lockfile does not record,",
+    ),
 )
 
 
@@ -714,9 +751,9 @@ def check_source_portability(c: Contract) -> list[Finding]:
             severity="warning",
             quantity=quantity,
             observed=repr(source),
-            expected="a path relative to the contract, a URL or a cited title",
+            expected="a path relative to the lockfile, a URL or a cited title",
             source=source,
-            action="check the evidence in beside the contract and re-declare this "
+            action="check the evidence in beside the lockfile and re-declare this "
             "fact with the relative path",
         )
         for quantity, source in _iter_source_fields(c, "")
@@ -890,7 +927,7 @@ def check_reference_integrity(c: Contract) -> list[Finding]:
                     severity="violation",
                     quantity=e.quantity,
                     observed="unresolvable path",
-                    expected="a contract path that resolves",
+                    expected="a lockfile path that resolves",
                     dependent=", ".join(e.code),
                     owner=e.owner,
                     action="fix the edge's quantity path: the code it guards is now unguarded",
@@ -2170,7 +2207,18 @@ def _format_hours(hours: float) -> str:
     return f"{hours:.2f} h"
 
 
-def unusable_effort_finding(quantity: str, effort: float, **extra: Any) -> Finding:
+_PASSIVE_PIN_ACTION = (
+    "set the joint effort limit from the datasheet; "
+    "if the joint has no motor (a passive pin in a linkage), leave it at 0"
+)
+
+
+def unusable_effort_finding(
+    quantity: str,
+    effort: float,
+    action: str = "set the joint effort limit from the datasheet",
+    **extra: Any,
+) -> Finding:
     """Warning for a joint effort that is set but not a usable limit (0 = unset, <0 = invalid)."""
     label = "unset (0)" if effort == 0 else f"invalid (negative) {effort:g}"
     return Finding(
@@ -2178,7 +2226,7 @@ def unusable_effort_finding(quantity: str, effort: float, **extra: Any) -> Findi
         quantity=quantity,
         observed=f"joint torque limit is {label} in the model; torque is not checked",
         expected="a positive joint effort limit",
-        action="set the joint effort limit from the datasheet",
+        action=action,
         **extra,
     )
 
@@ -2389,6 +2437,7 @@ def check_budgets(
                         f"{format_magnitude(headroom_w, 'W')} headroom "
                         f"({headroom_w / limit_w * 100:.0f}%)"
                     ),
+                    compared=(Quantity(value=total_w, unit="W"), Quantity(value=limit_w, unit="W")),
                 )
 
         elif b.kind == "mass_total":
@@ -2468,6 +2517,7 @@ def check_budgets(
                         f"{format_magnitude(headroom_kg, 'kg')} headroom "
                         f"({headroom_kg / limit_kg * 100:.0f}%)"
                     ),
+                    compared=(Quantity(value=total_kg, unit="kg"), Quantity(value=limit_kg, unit="kg")),
                 )
             if b.nominal is not None and total_kg > 0.0:
                 nominal_kg = b.nominal.base()
@@ -2639,6 +2689,7 @@ def check_budgets(
                         f">= {_format_hours(required_h)}", ("limit", b.limit_enforced_by)
                     ),
                     margin=f"{_format_hours(headroom_h)} to spare",
+                    compared=(Quantity(value=hours, unit="h"), Quantity(value=required_h, unit="h")),
                 )
 
     return out
@@ -2874,6 +2925,7 @@ def check_ampacity(c: Contract, *, scores: _ScoreBook | None = None) -> list[Fin
                     f"{format_magnitude(headroom_a, 'A')} headroom "
                     f"({headroom_a / limit_a * 100:.0f}%)"
                 ),
+                compared=(Quantity(value=draw_a, unit="A"), Quantity(value=limit_a, unit="A")),
             )
 
     return out
@@ -3017,6 +3069,7 @@ def check_rail_current(c: Contract, *, scores: _ScoreBook | None = None) -> list
                     f"{format_magnitude(headroom_a, 'A')} headroom "
                     f"({headroom_a / limit_a * 100:.0f}%)"
                 ),
+                compared=(Quantity(value=draw_a, unit="A"), Quantity(value=limit_a, unit="A")),
             )
     return out
 
@@ -3136,7 +3189,7 @@ def _transmissions(c: Contract, contract_path: Path | None) -> tuple[set[str], d
     return named, reduction
 
 
-_CONTACT_NAME = re.compile(r"wheel|foot(?!print)|feet|toe|paw|caster|skid", re.I)
+_CONTACT_NAME = re.compile(r"wheel|foot(?!print)|feet|toe|paw|caster|castor|skid", re.I)
 _CONTACT_BAND_M = 0.05  # ponytail: a fixed band under the lowest candidate; declared contacts replace it
 
 
@@ -3159,7 +3212,7 @@ def _tip(c: Contract, contacts: list[str] | None) -> list[Finding] | tuple:
         if not (contacts or named):
             return []
         return [_tip_not_scored("the links do not form one tree from a single root link")]
-    com = statics.system_com(c.model, frames)
+    com = statics.system_com(c.model, frames, _mounted_masses(c)[0])
     if com is None:
         return []
     if contacts is None:
@@ -3185,8 +3238,9 @@ def check_tip_over(c: Contract, *, contacts: list[str] | None = None) -> list[Fi
     """NO-GO when the robot would tip over: its centre of mass sits outside the area its wheels or feet touch.
 
     ``contacts`` names the ground-touching links (declared contacts will pass them). Left None, they are the
-    links named wheel/foot/feet/toe/paw/caster/skid within 5 cm of the lowest such link, at the zero
-    pose, gravity along the root -Z. The polygon is the convex hull of their origins; that is
+    links named wheel/foot/feet/toe/paw/caster/castor/skid within 5 cm of the lowest such link, at the zero
+    pose, gravity along the root -Z. Device masses mounted on a link count at their mount point (the
+    same rule as the arm gravity check). The polygon is the convex hull of their origins; that is
     geometry and needs no sourced number. Silent with no contacts or no centre of mass; not scored
     (with the reason) for a second root or fewer than three non-collinear contacts.
 
@@ -3199,12 +3253,23 @@ def check_tip_over(c: Contract, *, contacts: list[str] | None = None) -> list[Fi
         return got
     com, hull, contacts, dist = got
     where = f"centre of mass at ({com[0]:.3f}, {com[1]:.3f}) m over {len(hull)} contact points ({', '.join(contacts)})"
+    mounted, uncounted = _mounted_masses(c)
+    tail = ""  # only when a device mass moved the centre: otherwise the line is the one a lock already holds
+    if mounted:
+        n = sum(len(rows) for rows in mounted.values())
+        kg = sum(m for rows in mounted.values() for _, m in rows)
+        notes = [f"includes {n} device masses ({kg:g} kg)"]
+        if uncounted:
+            more = f", +{len(uncounted) - 3} more" if len(uncounted) > 3 else ""
+            names = ", ".join(uncounted[:3])
+            notes.append(f"{len(uncounted)} device masses not counted: {names}{more}")
+        tail = f" ({'; '.join(notes)})"
     if dist < 0:
         return [
             Finding(
                 severity="violation",
                 quantity="model/tip_over",
-                observed=f"{where} falls {-dist * 1000:.0f} mm outside the support polygon: it tips",
+                observed=f"{where} falls {-dist * 1000:.0f} mm outside the support polygon: it tips{tail}",
                 expected="CoM ground projection inside the support polygon",
                 action="move mass toward the support polygon or widen the contacts",
             )
@@ -3216,7 +3281,7 @@ def check_tip_over(c: Contract, *, contacts: list[str] | None = None) -> list[Fi
         Finding(
             severity="warning",
             quantity="model/tip_margin",
-            observed=f"{where} is {dist * 1000:.0f} mm inside the edge: tip margin {100 * dist / centred:.0f}%",
+            observed=f"{where} is {dist * 1000:.0f} mm inside the edge: tip margin {100 * dist / centred:.0f}%{tail}",
             expected="no cited margin threshold yet",
             action="none needed unless the robot will tilt or accelerate hard",
             advice_unsourced=True,  # margin convention from memory, no source yet
@@ -3233,7 +3298,7 @@ def _standing_rows(
     """(body weight N, contact count, [(joint, standing torque N*m, effort limit or None)]) for a
     robot on its declared support contacts; None without contacts, a single-root tree or link masses.
 
-    Static, level ground, the weight (all link masses x g) shared equally over the contacts, the
+    Static, level ground, the weight (all link and mounted-device masses x g) shared equally over the contacts, the
     zero pose. Each contact pushes up with that share; a joint on the root-to-contact chain
     carries |(r x F) . axis|, r from the joint origin to the contact point. A joint on several
     contact chains carries the sum of the signed torques (one force vector per contact).
@@ -3245,6 +3310,7 @@ def _standing_rows(
     mass = sum(lk.mass.base() for lk in c.model.links if lk.mass is not None and lk.mass.base() > 0)
     if frames is None or mass <= 0:
         return None
+    mass += sum(kg for at in _mounted_masses(c)[0].values() for _, kg in at)  # mounted devices
     by_child = {j.child: j for j in c.model.joints}
     load = mass * statics.STANDARD_G / len(c.contacts)
     signed: dict[str, float] = {}
@@ -3282,7 +3348,7 @@ def _standing_rows(
     )
 
 
-def check_standing_load(c: Contract) -> list[Finding]:
+def check_standing_load(c: Contract, *, swept: bool = False) -> list[Finding]:
     """Warns when a joint cannot carry the robot standing on its declared support contacts.
 
     check_gravity_reach hangs each leg from a fixed body; a legged robot on its feet loads the
@@ -3291,7 +3357,9 @@ def check_standing_load(c: Contract) -> list[Finding]:
     (that limit is the model's own); the per-joint margins are one advice line (the equal share is
     an unsourced convention). Never a violation. A legged robot with no contacts declared gets one
     advice note saying standing load was not checked; "legged" is two or more leaf links
-    named foot/feet/toe/tibia/leg.
+    named foot/feet/toe/tibia/leg. No note when ``swept``: the standing sweep already scored the
+    robot on feet found by name, so the load was checked (no finding is emitted, so an old
+    acceptance has nothing to match).
     """
     if c.model is None:
         return []
@@ -3299,7 +3367,7 @@ def check_standing_load(c: Contract) -> list[Finding]:
     if got is None:
         parents = {j.parent for j in c.model.joints}
         legs = [k.name for k in c.model.links if _LEG_NAME.search(k.name) and k.name not in parents]
-        if c.contacts or len(legs) < 2:
+        if c.contacts or len(legs) < 2 or swept:
             return []
         return [
             Finding(
@@ -3361,6 +3429,17 @@ _STAND_SPAN = {  # what a grouped warning's count covers
 }
 
 
+# appended to a grouped standing warning's action when its peak pose sits beside a pose the loop
+# gave no number (standing._beside_unscored); the number there is set by the lock rule's margin
+_BESIDE_LOCK = (
+    "; this pose is next to one the loop cannot reach, where torque rises without bound, so the "
+    "number depends on how close the leg is allowed to go"
+)
+
+
+_BOLTED_HINT = ". If this robot is bolted down, name its root link world."
+
+
 def _standing_group(kind: str, rows: list[dict], cases: list[dict]) -> Finding:
     """One warning for a stance kind's rows over their limits: the worst joint (the largest share
     of its limit) with its numbers, then how many more joints of that stance kind are over, each
@@ -3406,14 +3485,30 @@ def _standing_group(kind: str, rows: list[dict], cases: list[dict]) -> Finding:
     )
 
 
+def standing_sweep(c: Contract, contract_path: Path | None = None) -> dict | None:
+    """``standing.analyse`` of the model file the lock names, exactly as check_standing_sweep runs
+    it (Part Swap reads its rows); None without a model or a readable model file."""
+    found = _urdf_root(c, contract_path) if c.model is not None else None
+    if found is None:
+        return None
+    path, root = found
+
+    def cuts():
+        if path.suffix.lower() != ".sdf":
+            raise ValueError("closed chain: the loop's pins are read from an SDF file")
+        return loop_cuts(path)
+
+    return standing.analyse(c.model, root, _mounted_masses(c)[0], cuts, _loop_refine)
+
+
 def check_standing_sweep(
     c: Contract, *, scores: _ScoreBook | None = None, contract_path: Path | None = None
 ) -> list[Finding]:
-    """Each joint's torque with the robot on its feet (collisions with the word foot in their name, else leg-end links named foot or toe), over every pose its leg can reach.
+    """Each joint's torque with the robot on its feet (collisions with the word foot in their name, else leg-end links named foot or toe; a foot-named part above the robot's centre of mass is not a foot), over every pose its leg can reach.
 
     Feet are the model's collisions with the word foot in the name (left_foot, foot_fl, leftFoot,
     foot2; not footrest or barefoot), as a sphere, box or cylinder; with none, the leg-end links
-    named foot or toe (FL_foot, LF_FOOT, left_toe_link) with their lowest such collision. A robot
+    named foot or toe (FL_foot, LF_FOOT, left_toe_link) with their lowest such collision. A foot-named part above the robot's centre of mass at the file's pose is not a foot (a camera bracket's mounting foot). A robot
     with neither is left alone, and one with a foot of another kind is not scored for standing at all. Static, level ground, vertical foot forces: with
     all feet down they balance the weight and tipping moments about the centre of mass with the
     least sum of squares; a four-footed robot also gets each diagonal pair (a line, not an
@@ -3430,22 +3525,16 @@ def check_standing_sweep(
     """
     if c.model is None:
         return []
-    found = _urdf_root(c, contract_path)
-    if found is None:
+    got = standing_sweep(c, contract_path)
+    if got is None:
         if scores is not None:
             scores.standing = {"stance": standing.empty_stance(standing.NO_FOOT), "rows": []}
         return []
-    path, root = found
-
-    def cuts():
-        if path.suffix.lower() != ".sdf":
-            raise ValueError("closed chain: the loop's pins are read from an SDF file")
-        return loop_cuts(path)
-
-    got = standing.analyse(c.model, root, _mounted_masses(c)[0], cuts, _loop_refine)
     if scores is not None:
         scores.standing = {"stance": got["stance"], "rows": got["rows"]}
     stance = got["stance"]
+    found = _urdf_root(c, contract_path)
+    hint = _BOLTED_HINT if found and standing.feet_by_link_name(found[1]) else ""
     out: list[Finding] = []
     if got["not_scored"]:
         return [
@@ -3455,6 +3544,16 @@ def check_standing_sweep(
                 observed=f"standing load not scored: {got['not_scored']}",
                 expected="a kinematic tree or planar closed loops with masses and CoMs, and every foot a sphere, box or cylinder",
                 action="see the reason; the holding-torque rows are unaffected",
+            )
+        ]
+    if aside := standing.set_aside(got):
+        return [
+            Finding(
+                severity="not_scored",
+                quantity="model/standing",
+                observed=f"standing load not checked: {aside}",
+                expected="a foot at or below the centre of mass at the model file's pose",
+                action="if they are feet, draw the model file with them below the centre of mass; if they are not, nothing is missing",
             )
         ]
     tips = [x for x in stance["cases"] if x["case"] == "all_feet" and x["forces"] is None]
@@ -3470,7 +3569,7 @@ def check_standing_sweep(
                     else f"; the centre of mass is {-stance['balance_margin_m'] * 1000:.0f} mm outside the support polygon (no force split)"
                 ),
                 expected="centre of mass inside the support polygon",
-                action="move mass toward the feet or widen the stance",
+                action="move mass toward the feet or widen the stance" + hint,
             )
         )
     over: dict[str, list[dict]] = {}  # stance kind -> its rows over the limit, warned as one
@@ -3494,7 +3593,8 @@ def check_standing_sweep(
                     expected=f"<= {limit:.2f} N*m joint effort limit",
                     delta=f"+{at - limit:.2f} N*m",
                     dependent=quantity,
-                    action="raise its effort limit, move the feet or the centre of mass, or lighten the robot",
+                    action="raise its effort limit, move the feet or the centre of mass, or lighten the robot"
+                    + hint,
                 )
             )
         elif peak > limit:
@@ -3510,6 +3610,10 @@ def check_standing_sweep(
             )
     for kind, rows in over.items():  # one warning per stance kind, so a long list stays readable
         out.append(_standing_group(kind, rows, stance["cases"]))
+        worst = max(rows, key=lambda r: r["share"])  # the row _standing_group names
+        if (worst["joint"], worst["case"]) in got["beside"]:
+            out[-1] = out[-1].model_copy(update={"action": out[-1].action + _BESIDE_LOCK})
+        out[-1] = out[-1].model_copy(update={"action": out[-1].action + hint})
         if scores is not None:
             scores.record(out[-1].quantity)
     named = got["unlimited"] + got["shared"]
@@ -3523,7 +3627,7 @@ def check_standing_sweep(
                     "no effort limit, or shared by several legs"
                 ),
                 expected="a positive effort limit on a joint of one leg",
-                action="give the joint an effort limit",
+                action="give the joint an effort limit; a joint with no motor (a passive pin) stays at 0 and is not scored",
             )
         )
     return out
@@ -3538,7 +3642,7 @@ def check_hold_torque(c: Contract, plan: "Plan | None") -> list[Finding]:
     if plan is None or c.model is None:
         return []
     try:
-        gp = statics.gravity_plan(c.model)
+        gp = statics.gravity_plan(c.model, devices=_mounted_masses(c)[0])
     except statics.ChainError:
         return []
     out = tied_not_scored(c.model, "hold torque", {n for s in plan.segments for n in s.pose})
@@ -3773,7 +3877,7 @@ def _loop_worst(
     a grid over their ranges, and name every joint of a solved loop in ``solved``; returns why
     not, when it could not. The pins come from the SDF on disk: a record alone does not say
     where a looped link's frame sits (sdf.loop_cuts)."""
-    names = (c.model.provenance.source, c.model.source)
+    names = (c.model.provenance.source if c.model.provenance else "", c.model.source)
     named = next((n for n in names if n.lower().endswith(".sdf")), None)
     if named is None:
         return None  # not an SDF: the walk's own reason stands
@@ -4598,8 +4702,9 @@ def shown_path(path: Path | None) -> str:
     cwd-relative when absolute under cwd, else absolute (always runnable)."""
     if path is None:
         return "lockwire.yaml"
-    if path.is_absolute() and path.is_relative_to(Path.cwd()):
-        return str(path.relative_to(Path.cwd()))
+    cwd = Path.cwd()  # at a filesystem or drive root (the app's engine has no folder) all paths are "under" it
+    if path.is_absolute() and cwd != Path(cwd.anchor) and path.is_relative_to(cwd):
+        return str(path.relative_to(cwd))
     return str(path)
 
 
@@ -4851,7 +4956,7 @@ def check_servo_brownout(c: Contract) -> list[Finding]:
 
 def _loop_passive_pins(c: Contract, contract_path: Path | None) -> set[str]:
     """Joints a solved closed loop holds passive: the pins and the cut joints that close it."""
-    srcs = (c.model.provenance.source, c.model.source)
+    srcs = (c.model.provenance.source if c.model.provenance else "", c.model.source)
     named = next((n for n in srcs if n.lower().endswith(".sdf")), None)
     path = _model_on_disk(contract_path, named) if named else None
     try:
@@ -4886,12 +4991,17 @@ def check_unusable_effort(c: Contract, *, contract_path: Path | None = None) -> 
         and m.actuator.gear_ratio is not None
     }
     return [
-        unusable_effort_finding(f"model/joints/{j.name}/limits/effort", j.limits.effort)
+        unusable_effort_finding(
+            f"model/joints/{j.name}/limits/effort",
+            j.limits.effort,
+            **({"action": _PASSIVE_PIN_ACTION} if j.limits.effort == 0 else {}),
+        )
         for j in c.model.joints
         if j.limits is not None
         and j.limits.effort is not None
         and j.limits.effort_limit is None
         and not (j.type in ("revolute", "continuous") and j.name in budgeted)
+        and j.type != "fixed"  # a fixed joint carries no torque, so it needs no limit
         and j.name not in passive
         and not j.mimic  # a follower's effort is its leader's; vendors ship 0
     ]
@@ -5062,8 +5172,37 @@ def _model_on_disk(contract_path: Path | None, named: str) -> Path | None:
     return resolve_source(contract_path, named) if contract_path else None
 
 
+def lock_records_model(lock: Path, model: Path) -> bool:
+    """True when the lockfile at `lock` can be read and names `model` as its model file, read
+    the way a check reads it (provenance first, a relative name beside the lock). A lockfile
+    that cannot be read, has no model file, or names another file does not count."""
+    try:
+        from lockwire.schema import load_contract
+
+        contract = load_contract(lock)
+        named = contract.model and _urdf_path_candidate(contract.model)
+        path = named and _model_on_disk(lock, named)
+        return bool(path) and path.resolve() == model.resolve()
+    except Exception:  # noqa: BLE001  # ponytail: any unreadable lock simply does not count
+        return False
+
+
 def _meshes_said(n: int, at: str = " at lock") -> str:
     return f"{n} mesh file{'' if n == 1 else 's'} {'was' if n == 1 else 'were'} not inside the robot's package folder{at}"
+
+
+def _all_in_sibling_packages(model: Path, uris: list[str]) -> bool:
+    """True when every mesh is a package:// file that sits in a sibling package: what a re-lock
+    records (as `start` does) and an old lock did not."""
+    for uri in uris:
+        pkg, _, rel = uri.removeprefix("package://").partition("/")
+        home = sibling_package(model, pkg) if uri.startswith("package://") else None
+        try:
+            if home is None or not (home / rel).resolve().is_relative_to(home) or not (home / rel).is_file():
+                return False
+        except (OSError, ValueError):
+            return False
+    return bool(uris)
 
 
 def _meshes_outside(model: Path, uris: list[str]) -> str:
@@ -5085,11 +5224,18 @@ def not_a_regular_file(path: Path) -> bool:
     return not (stat.S_ISREG(mode) or stat.S_ISDIR(mode))
 
 
-def refuse_unreadable_model(c: Contract, contract_path: Path | None) -> None:
-    """Raise `ModelFileRefusal` when the model file the lock names is there but cannot be read: a
+def refuse_unreadable_model(
+    c: Contract, contract_path: Path | None, *, missing_ok: bool = False, name_lock: bool = True
+) -> str | None:
+    """Raise `ModelFileRefusal` when the model file the lock names is missing or cannot be read: a
     folder, a link to nothing, no permission, or a name no file can have (a NUL, too long, not
-    encodable). A plainly missing file is left as it is (still an open call), and so are
-    no model, a lockfile-only model, a URL and a relative name with no lock to anchor it."""
+    encodable). No verdict without the model. `missing_ok` lets a plainly missing file pass
+    (plan judges the recorded joints, never the model file). Left alone: no model, a lockfile-only
+    model, a URL, a name with no model suffix, and a relative name with no lock to anchor it.
+    Two doors do not refuse: `plan` and `preflight` judge what the lock records (joints, rails, a
+    recording) and never read the model file. `name_lock=False` keeps the lockfile's folders out of
+    the re-lock hint (a caller asked to hide paths): the hint then reads `--out <this lockfile>`.
+    With `missing_ok` and a plainly missing file it returns the file's shown name, else None."""
     named = c.model and _urdf_path_candidate(c.model)  # provenance first, as check_urdf_drift
     plain_only = False  # a name with no model suffix is never read, but a pipe or device is still refused
     if not named and c.model and c.model.source != "lockfile":
@@ -5097,7 +5243,10 @@ def refuse_unreadable_model(c: Contract, contract_path: Path | None) -> None:
         plain_only = True
     if not named or "://" in named:
         return
-    path = Path(named)
+    try:
+        path = Path(named).expanduser()  # as _model_on_disk reads it
+    except RuntimeError:  # "~someone/" with no such user: read beside the lock, so missing
+        path = Path(named)
     if not path.is_absolute():
         if contract_path is None:
             return
@@ -5111,9 +5260,12 @@ def refuse_unreadable_model(c: Contract, contract_path: Path | None) -> None:
             with path.open("rb"):
                 return
         except (FileNotFoundError, NotADirectoryError):
-            if not path.is_symlink():
-                return  # simply absent: still an open call
-            why, fix = "is a link to a file that is not there", "fix the link"
+            if path.is_symlink():
+                why, fix = "is a link to a file that is not there", "fix the link"
+            elif missing_ok:
+                why, fix = "", ""  # answers anyway: the caller may say the file is missing
+            else:
+                why, fix = "is missing", "put it back"
         except IsADirectoryError:
             why, fix = "is a folder, not a file", "point the lock at the model file inside it"
         except PermissionError:
@@ -5122,9 +5274,44 @@ def refuse_unreadable_model(c: Contract, contract_path: Path | None) -> None:
             why, fix = "has a name this computer cannot open", "correct the name in the lock"
     name = "".join(ch if ch.isprintable() else "?" for ch in Path(named).name)
     shown = name if len(name) <= 60 else f"{name[:50]}...{name[-8:]}"  # the name only, never a folder
-    raise ModelFileRefusal(
+    if not why:
+        return shown
+    where = shown_path(contract_path)  # the lockfile as the command can name it from here
+    out = "" if where == "lockwire.yaml" else f" {cli_line('--out', where)}"
+    if out and not name_lock:
+        out = " --out <this lockfile>"
+    refusal = ModelFileRefusal(
         f"the model file {shown} {why}, so there is no verdict; {fix}, "
-        f"or re-lock from the model you have with {cli_line('lockwire', 'start')}"
+        f"or re-lock from the model you have with {cli_line('lockwire', 'start')} <your model> --force{out}"
+    )
+    refusal.shown, refusal.why = shown, why
+    raise refusal
+
+
+_UNUSABLE_MODEL = {  # the refusal's reason, said short for the note
+    "is a folder, not a file": "it is a folder",
+    "cannot be opened (no permission)": "no permission",
+    "is a link to a file that is not there": "it is a link to a file that is not there",
+}
+
+
+def missing_model_note(contract: Contract, contract_path: Path | None) -> str | None:
+    """One plain note for `plan` and `preflight`, which answer without the model file: the lock
+    names it and it is missing or cannot be read. A note, never a finding: it moves no count,
+    verdict or exit code, and building it never refuses or raises."""
+    try:
+        shown = refuse_unreadable_model(contract, contract_path, missing_ok=True)
+        what = "is missing"
+    except ModelFileRefusal as refusal:
+        shown = refusal.shown
+        what = f"cannot be read ({_UNUSABLE_MODEL.get(refusal.why, 'it ' + refusal.why)})"
+    except (OSError, ValueError):
+        return None
+    if not shown:
+        return None
+    return (
+        f"Note: the model file {shown} named by the lockfile {what}, "
+        "so nothing in this answer was compared with the model file."
     )
 
 
@@ -5173,6 +5360,47 @@ def _check_self_structure(model: ModelRecord, scores: _ScoreBook | None) -> list
     ]
 
 
+def _read_locked_topology(path: Path, xacro_args: Any) -> Any:
+    """The model file's own topology, read by the reader its extension and content call for."""
+    from lockwire.mjcf import is_mjcf, read_mjcf_topology  # mjcf -> check_sim -> api -> checks
+
+    return (
+        _webots_topology(path)
+        if path.suffix.lower() in _WEBOTS
+        else read_sdf_topology(path)
+        if path.suffix.lower() == ".sdf"
+        else read_mjcf_topology(path)
+        if is_mjcf(path)
+        else read_urdf_topology(path, xacro_args)
+    )
+
+
+def legacy_move_blocker(c: Contract, contract_path: Path) -> str | None:
+    """Why saving a 0.2 to 0.4 lock in the current format would change how its model is read, or
+    None when it would not. The only reading that depends on the lock's version is the pre-0.5 one of
+    an ``<axis/>`` with no xyz (0 0 1, not 1 0 0): see ``check_urdf_drift`` and ``legacy_axis_joints``.
+    A model file that is missing or cannot be read is not: check gives no verdict for it either way."""
+    if c.schema_version not in {"0.2", "0.3", "0.4"} or c.model is None or not c.model.joints:
+        return None
+    if c.model.source == "lockfile":
+        return None
+    named = _urdf_path_candidate(c.model)
+    if named is None:
+        return None  # no model file named: nothing is read from disk, so nothing can read differently
+    path = Path(named)
+    path = resolve_source(contract_path, named) or path
+    try:
+        topology = _read_locked_topology(path, c.model.xacro_args)
+    except (OSError, ET.ParseError, ValueError, TypeError):
+        return None  # nothing was read from a file that is missing or unreadable: no verdict to change
+    if old := legacy_axis_joints(c.model, topology):
+        return (
+            f"its model has a joint with an empty axis ({', '.join(old)}), which newer Lockwire reads "
+            "differently, so saving it in the new format would change this robot's check"
+        )
+    return None
+
+
 def check_urdf_drift(
     c: Contract, *, scores: _ScoreBook | None = None, contract_path: Path | None = None
 ) -> list[Finding]:
@@ -5203,9 +5431,9 @@ def check_urdf_drift(
                 quantity="model/structure_hash",
                 observed="no model file in provenance; structure drift not scored",
                 expected="a model file path in model provenance so structure can be scored",
-                source=c.model.provenance.source,
-                witness=c.model.provenance.witness,
-                locked_at=c.model.provenance.locked_at,
+                source=c.model.provenance.source if c.model.provenance else None,
+                witness=c.model.provenance.witness if c.model.provenance else None,
+                locked_at=c.model.provenance.locked_at if c.model.provenance else None,
                 action=(
                     "lock model provenance to the on-disk model file, or accept that "
                     "model drift is unchecked"
@@ -5224,7 +5452,7 @@ def check_urdf_drift(
             observed = f"model file {path} absent; structure drift not scored"
         else:
             observed = (
-                f"model file {path}: relative path, no contract base dir: "
+                f"model file {path}: relative path, no lockfile base dir: "
                 "not resolvable; structure drift not scored"
             )
         return [
@@ -5244,18 +5472,9 @@ def check_urdf_drift(
             )
         ]
 
-    from lockwire.mjcf import is_mjcf, read_mjcf_topology  # mjcf -> check_sim -> api -> checks
 
     try:
-        topology = (
-            _webots_topology(path)
-            if path.suffix.lower() in _WEBOTS
-            else read_sdf_topology(path)
-            if path.suffix.lower() == ".sdf"
-            else read_mjcf_topology(path)
-            if is_mjcf(path)
-            else read_urdf_topology(path, c.model.xacro_args)
-        )
+        topology = _read_locked_topology(path, c.model.xacro_args)
     except (OSError, ET.ParseError, ValueError, TypeError) as error:
         try:
             needs_args = "Undefined substitution argument" in str(
@@ -5315,14 +5534,15 @@ def check_urdf_drift(
     legacy = c.schema_version in {"0.2", "0.3", "0.4"}
     locked = c.model.structure_hash
     matched = c.model.joints and locked_record_hash(c.model, topology, legacy) == locked
+    old_lock = bool(c.model.joints and unrecorded_followers(c.model, topology))
     if c.model.joints and not matched and legacy_follower_hash(c.model, topology, legacy) == locked:
         matched = True  # the lock is unchanged; it only predates followers keeping their limits
-        if scores is not None:
-            relock = _relock_command(path, contract_path, c.model.xacro_args)
-            scores.notes.append(
-                "this lock was written before follower joints kept their limits; re-lock to "
-                f"record them: {relock}"
-            )
+    if old_lock and scores is not None:  # also beside real changes: the followers are not listed
+        relock = _relock_command(path, contract_path, c.model.xacro_args)
+        scores.notes.append(
+            "this lock was written before follower joints kept their limits; re-lock to "
+            f"record them: {relock}"
+        )
     if matched:
         old = legacy_axis_joints(c.model, topology) if legacy else []
         if not old:
@@ -5344,6 +5564,8 @@ def check_urdf_drift(
 
     relock = _relock_command(path, contract_path, c.model.xacro_args)
     on_disk = {j.name: j for j in topology.joints}
+    if scores is not None:
+        scores.notes.append(_values_not_compared_note(c, path, topology))
     moved = {  # links either side of a joint whose origin changed
         n
         for j in c.model.joints
@@ -5357,7 +5579,10 @@ def check_urdf_drift(
             quantity="model/structure_hash",
             observed=describe_structure_drift(c.model, topology),
             expected="structure hash matching the on-disk model file",
-            delta=(f"contract {c.model.structure_hash[:12]}... != model file {disk_hash[:12]}..."),
+            delta=(
+                f"lockfile {c.model.structure_hash[:12]}... != model file {disk_hash[:12]}..."
+                + "".join(f"; {t}" for t in [describe_limit_changes(c.model, topology)] if t)
+            ),
             source=str(path),
             action=_posed_drift_action(path, moved, scores, relock) or _RELOCK_ACTION,
             next_command=relock,
@@ -5365,9 +5590,69 @@ def check_urdf_drift(
     ]
 
 
+def _values_not_compared_note(c: Contract, path: Path, topology: UrdfTopology) -> str:
+    """One uncounted line: a changed structure stops the link-value comparison, so say so.
+
+    When only joint limits changed (same links, same joints), also name each link whose
+    recorded mass differs from the model's. Masses only, only where the lock recorded one.
+    """
+    note = (
+        "Note: link values (mass, centre of mass, inertia) were not compared because the "
+        "model's structure changed. Look at the model's values before re-locking: re-locking "
+        "accepts them."
+    )
+    model = c.model
+    disk_joints = {j.name: j for j in topology.joints}
+    locked_joints = {j.name: j for j in model.joints}
+    only_limits = (
+        bool(describe_limit_changes(model, topology))
+        and {k.name for k in model.links} == set(topology.link_names)
+        and locked_joints.keys() == disk_joints.keys()
+        and all(  # everything but the limits (type, parent, child, origin, mimic) is equal
+            _same_axis(j, disk_joints[n])
+            and j.model_dump(exclude={"limits", "axis"})
+            == disk_joints[n].model_dump(exclude={"limits", "axis"})
+            for n, j in locked_joints.items()
+        )
+    )
+    if not only_limits:
+        return note
+    from lockwire.mjcf import is_mjcf, parse_mjcf  # mjcf -> check_sim -> checks
+
+    try:
+        suffix = path.suffix.lower()
+        parsed = (
+            parse_webots(path)
+            if suffix in _WEBOTS
+            else parse_sdf(path)
+            if suffix == ".sdf"
+            else parse_mjcf(path)
+            if is_mjcf(path)
+            else parse_urdf(path, model.xacro_args)
+        )
+        disk = {k.name: k for k in parsed.links}
+    except (OSError, ET.ParseError, ValueError, TypeError):
+        return note
+    said = []
+    for link in model.links:
+        now = disk.get(link.name)
+        if link.mass is None or now is None or now.mass is None:
+            continue
+        locked, current = link.mass.base(), now.mass.base()
+        if link.mass_tolerance:
+            low, high, _ = _mass_band(link.mass, link.mass_tolerance)
+            if low <= current <= high:
+                continue
+        if not math.isclose(locked, current, rel_tol=1e-6, abs_tol=1e-9):
+            said.append(
+                f"mass of link {link.name}: locked {locked:.9g} kg, now {current:.9g} kg"
+            )
+    return note + "".join(f" {t}." for t in said[:5])
+
+
 _RELOCK_ACTION = (
     "fix the model file; if the structural change is on purpose, a person reviews it and "
-    "re-locks (the command below discards locked entries)"
+    "re-locks (the command below updates the lock from the file and keeps what you declared)"
 )
 
 
@@ -5396,7 +5681,7 @@ def _posed_drift_action(
     note = f"{said}. To re-lock: {relock}. If you did edit it, review the change first."
     if scores is not None and note not in scores.notes:
         scores.notes.append(note)
-    return f"{said}: re-lock with the command below (it discards locked entries). If you did edit it, review the change first."
+    return f"{said}: re-lock (the command below updates the lock from the file and keeps what you declared). If you did edit it, review the change first."
 
 
 def _relock_command(
@@ -5550,7 +5835,7 @@ def check_model_values(
                         or (
                             f"the model file's {what} of {link.name} changed after the lock; fix the model "
                             "file; if the edit is on purpose, a person reviews it and re-locks "
-                            "(the command below discards locked entries)"
+                            "(the command below updates the lock from the file and keeps what you declared)"
                         ),
                         next_command=relock,
                     )
@@ -5590,7 +5875,7 @@ def check_mesh_drift(
         observed: str,
         expected: str,
         action: str = "a mesh changed after the lock; fix the mesh file; if the edit is on purpose, a person "
-        "reviews it and re-locks (the command below discards locked entries)",
+        "reviews it and re-locks (the command below updates the lock from the file and keeps what you declared)",
     ) -> Finding:
         if scores is not None and severity == "violation":
             scores.record(quantity)
@@ -5611,7 +5896,7 @@ def check_mesh_drift(
                 "model/meshes",
                 "this lock predates recorded mesh files and scales; a mesh edit is not compared",
                 "mesh files and scales recorded at lock",
-                "a person can re-lock to record them (the command below discards locked entries)",
+                "a person can re-lock to record them (the command below updates the lock from the file and keeps what you declared)",
             )
         ]
     if locked != now:
@@ -5632,6 +5917,20 @@ def check_mesh_drift(
                 )
         return found
     if not c.model.external_assets:
+        uris = sorted({m.uri for m in now})
+        if _all_in_sibling_packages(path, uris):  # a re-lock on this version records them
+            return [
+                finding(
+                    "not_scored",
+                    "model/meshes",
+                    f"{len(uris)} mesh file{'' if len(uris) == 1 else 's'} in a sibling package "
+                    f"{'was' if len(uris) == 1 else 'were'} not recorded at lock "
+                    "(this lock predates recording them); "
+                    f"{'its' if len(uris) == 1 else 'their'} bytes are not compared",
+                    "mesh files pinned at lock",
+                    "re-lock to record them (the command below updates the lock from the file and keeps what you declared)",
+                )
+            ]
         return [
             finding(
                 "not_scored",
@@ -5779,7 +6078,7 @@ def check_cross_file_agreement(c: Contract, *, contract_path: Path | None = None
     """
     if c.model is None or contract_path is None:
         return []
-    named = {c.model.provenance.source, c.model.source}
+    named = {c.model.provenance.source if c.model.provenance else "", c.model.source}
     sim = c.simulation
     refs = [i.artifact.ref.path for i in [*sim.worlds, *sim.plants]] if sim else []
     names = [n for n in (*named, *refs) if n.lower().endswith(_MODEL_SUFFIXES)]
@@ -5828,8 +6127,14 @@ def check_datasheet_agreement(
     """
     if c.model is None:
         return []
-    robot = recognise(c.robot.name, [link.name for link in c.model.links], model)
+    links = [link.name for link in c.model.links]
+    robot = recognise(c.robot.name, links, model)
     if robot is None:
+        if scores is not None and (tied := tied_rows(links)):
+            ids = ", ".join(r.id for r in tied)
+            scores.notes.append(
+                f"Note: these link names fit several catalog robots ({ids}). To compare with one datasheet, run {cli_line('lockwire', 'check')} <your model> --model <id> in a terminal."
+            )
         return []
     joints = c.model.joints
     # A mimic follower is not a driven joint: it counts for no DOF, speed, effort or reach.
@@ -6015,7 +6320,7 @@ def check_envelopes_vs_hard_limits(
                     severity="not_scored",
                     quantity=f"devices/{d.id}/hard_limits/{channel}/max_rate",
                     observed=f"declared max_rate {limit.max_rate:g} {limit.unit}/s",
-                    expected="two timed samples of this signal, which a contract check never has",
+                    expected="two timed samples of this signal, which a lockfile check never has",
                     owner=d.owner,
                     action=(
                         f"score this bound with {cli_line('lockwire', 'plan')}, which compares consecutive "
@@ -6556,8 +6861,8 @@ def check_scene_placement(
             Finding(
                 severity="not_scored",
                 quantity=f"scene/{lw_id}/unclaimed",
-                observed="the model has a part the contract doesn't name",
-                expected="a matching device, rail, bus or link in the contract",
+                observed="the model has a part the lockfile doesn't name",
+                expected="a matching device, rail, bus or link in the lockfile",
                 action="add it to the lockfile, or remove the id from the scene",
             )
         )
@@ -6572,7 +6877,9 @@ def check_scene_placement(
 
 def _urdf_root(c: Contract, contract_path: Path | None) -> tuple[Path, ET.Element] | None:
     """The on-disk URDF the lock names, re-read the way check_urdf_drift does."""
-    names = (c.model.provenance.source, c.model.source) if c.model else ()
+    names = (
+        (c.model.provenance.source if c.model.provenance else "", c.model.source) if c.model else ()
+    )
     named = next((n for n in names if n.lower().endswith(_MODEL_SUFFIXES)), None)
     if named is None:
         return None
@@ -6613,7 +6920,9 @@ def _floats(raw: str | None) -> list[float]:
 
 def check_model_checks_skipped(c: Contract, *, contract_path: Path | None = None) -> list[Finding]:
     """One line, not silence, when the URDF-reading checks cannot run on this lock."""
-    names = (c.model.provenance.source, c.model.source) if c.model else ()
+    names = (
+        (c.model.provenance.source if c.model.provenance else "", c.model.source) if c.model else ()
+    )
     if (
         c.model is None
         or c.model.source == "lockfile"
@@ -7105,6 +7414,28 @@ def check_mass_vs_size(c: Contract, *, contract_path: Path | None = None) -> lis
                 )
             )
     return out
+
+
+_HEAVY_LINK_KG = 5000.0
+
+
+def check_link_mass_bound(c: Contract, *, contract_path: Path | None = None) -> list[Finding]:
+    """One advice line per link above 5,000 kg: a whole inertial block in the wrong unit."""
+    return [
+        Finding(
+            severity="warning",
+            quantity=f"model/links/{link.name}/mass_bound",
+            observed=f"link '{link.name}' weighs {link.mass.base():g} kg, above {_HEAVY_LINK_KG:,.0f} kg",
+            expected=f"a robot link under {_HEAVY_LINK_KG:,.0f} kg",
+            action=(
+                f"check the unit of {link.name}'s mass and inertia: a whole inertial block "
+                "in the wrong unit is the usual cause"
+            ),
+            advice_unsourced=True,  # a heavy link can be real; never a verdict
+        )
+        for link in (c.model.links if c.model else [])
+        if link.mass is not None and link.mass.base() > _HEAVY_LINK_KG
+    ]
 
 
 def check_inertia_scale(c: Contract, *, contract_path: Path | None = None) -> list[Finding]:
@@ -9144,6 +9475,7 @@ CHECK_PACK_1 = (
     check_sibling_effort,
     check_inertia_scale,
     check_mass_vs_size,
+    check_link_mass_bound,
     check_no_material,
     check_inertia_sanity,
     check_limit_unit_traps,

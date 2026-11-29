@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync, symlinkSync, linkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -45,6 +45,17 @@ describe("Save a copy", () => {
     await saveCopy(own);
     await saveCopy(own);
     expect([readFileSync(own, "utf8"), existsSync(join(dir, "copy.yaml")), showItemInFolder.mock.calls.length]).toEqual(["keep", false, 0]);
+  });
+
+  it("writes nothing when the chosen target is a symlink or a hard link to the open lock: the same result as picking the lock itself", async () => {
+    const own = join(dir, "lockwire.yaml");
+    writeFileSync(own, "keep");
+    symlinkSync(own, join(dir, "sym.yaml"));
+    linkSync(own, join(dir, "hard.yaml"));
+    pick.mockResolvedValueOnce(join(dir, "sym.yaml")).mockResolvedValueOnce(join(dir, "hard.yaml"));
+    await saveCopy(own);
+    await saveCopy(own);
+    expect([readFileSync(own, "utf8"), showItemInFolder.mock.calls.length, existsSync(join(dir, "sym.yaml")), existsSync(join(dir, "hard.yaml"))]).toEqual(["keep", 0, true, true]);
   });
 });
 

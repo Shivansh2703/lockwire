@@ -6,7 +6,7 @@
  *
  * Decoding is never reimplemented here: `decodePartPositions`/`decodePackedVectors`/
  * `decodePackedIndices` (./decode.ts) do it. `translation` on a part is a label-placement
- * origin (docs/wire-format.md) and is never applied to the mesh's geometry or transform.
+ * origin (the packed scene format) and is never applied to the mesh's geometry or transform.
  */
 import { typing } from "../shortcuts";
 import { getViewState } from "./viewState";
@@ -28,6 +28,9 @@ export interface ScenePart {
    * `mesh.userData.partId` unchanged so a pick resolves to the payload's identity, never a mesh
    * index or a name composed here (adjacent: identity comes from the payload). */
   id?: string | null;
+  /** The model file's own name for the body (and the link a device is mounted on): what the pose ties a mesh to its link by. */
+  node?: string;
+  mount_frame?: string | null;
   positions: PackedVectors;
   normals?: PackedVectors;
   indices: PackedIndices;
@@ -322,6 +325,7 @@ export function partMesh(part: ScenePart): THREE.Mesh {
   const mesh = new THREE.Mesh(geometry, partMaterial());
   mesh.castShadow = mesh.receiveShadow = true;
   mesh.userData.partId = part.id ?? null;
+  mesh.userData.body = part.mount_frame ?? part.node; // not the id: a body of the model file has none
   return mesh;
 }
 

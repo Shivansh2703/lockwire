@@ -13,7 +13,7 @@ from __future__ import annotations
 import re
 
 from lockwire.checks import compute_system_cg, unknown_draw_message
-from lockwire.copy import human_name, label_name, robot_title
+from lockwire.copy import human_name, label_name, robot_title, with_names
 from lockwire.edit import witness_words
 from lockwire.forces import force_document, render_markdown
 from lockwire.report import format_display, format_magnitude
@@ -343,6 +343,7 @@ def _limits_section(
     return lines
 
 
+@with_names
 def describe_device(contract: Contract, device: DeviceInstance, human: bool = False) -> str:
     """Render one device's Markdown reference section."""
     model = contract.device_model(device.model)
@@ -550,6 +551,7 @@ def _rail_subtree(
     return lines
 
 
+@with_names
 def render_power_tree(contract: Contract, human: bool = False) -> list[str]:
     """The rail roll-up (``Rail.upstream``/``efficiency``, ``checks.power_rollup``)
     rendered as a power tree: source -> converter -> rail -> loads. ZERO NEW
@@ -572,12 +574,13 @@ def render_power_tree(contract: Contract, human: bool = False) -> list[str]:
             lines.extend(_rail_subtree(contract, rail, 1, {rail.id}, human))
     if not human and any(rail.upstream is not None for rail in topology.rails):
         lines.append(
-            "(converters are drawn where the contract declares an upstream and an efficiency below 1; "
+            "(converters are drawn where the lockfile declares an upstream and an efficiency below 1; "
             "a converter declared any other way is not shown)"
         )
     return lines
 
 
+@with_names
 def describe_system(contract: Contract, human: bool = False) -> str:
     """Render the system-level Markdown reference: topology, budgets, joints."""
     robot = contract.robot

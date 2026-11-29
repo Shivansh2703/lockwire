@@ -19,32 +19,42 @@ robot:
   name: Rover
   id: turtlebot3-burger
 model:
-  source: https://raw.githubusercontent.com/ROBOTIS-GIT/turtlebot3/90a68bd2e3c61c12966779da89d8eeaec82730e9/turtlebot3_description/urdf/turtlebot3_burger.urdf
+  source: turtlebot3_burger.urdf
   source_sha256: bc453d08d6a3f2da1530201a15807edafffa5158c291dc40f5edb19ae35ca603
   structure_hash: c5eb6fa080cbe3eb16de520883634fded67a1c8738eab82530010832c65c397f
+  mesh_refs:
+  - {link: base_link, uri: package://turtlebot3_description/meshes/bases/burger_base.stl, scale: '0.001 0.001 0.001'}
+  - {link: base_scan, uri: package://turtlebot3_description/meshes/sensors/lds.stl, scale: '0.001 0.001 0.001'}
+  - {link: wheel_left_link, uri: package://turtlebot3_description/meshes/wheels/left_tire.stl, scale: '0.001 0.001 0.001'}
+  - {link: wheel_right_link, uri: package://turtlebot3_description/meshes/wheels/right_tire.stl, scale: '0.001 0.001 0.001'}
   links:
   - {name: base_footprint}
   - name: base_link
     mass: {value: 0.82573504, unit: kg}
     com: [0.0, 0.0, 0.0]
     frame: base_link
+    inertia: {moments_kgm2: [0.002000589528190399, 0.0021177754042177982, 0.0022198739675918042], axes: [[0.16126284832324647, -0.024939480459667922, -0.98659632883215], [0.13016019717961463, 0.991485741113201, -0.00378790699075093], [-0.9782906607040862, 0.12780472402696466, -0.1631359423779875]]}
   - name: wheel_left_link
     mass: {value: 0.02849894, unit: kg}
     com: [0.0, 0.0, 0.0]
     frame: wheel_left_link
+    inertia: {moments_kgm2: [1.117557619594723e-05, 1.1192413106646866e-05, 2.071256169740591e-05], axes: [[0.9999966384487633, 0.002517022033703922, 0.0006226485806436212], [-0.0025170224858782125, 0.9999968322938836, -5.7399422399917215e-08], [-0.0006226467527515151, -1.509821248976946e-06, 0.9999998061543519]]}
   - name: wheel_right_link
     mass: {value: 0.02849894, unit: kg}
     com: [0.0, 0.0, 0.0]
     frame: wheel_right_link
+    inertia: {moments_kgm2: [1.117557619594723e-05, 1.1192413106646866e-05, 2.071256169740591e-05], axes: [[0.9999966384487633, 0.002517022033703922, 0.0006226485806436212], [-0.0025170224858782125, 0.9999968322938836, -5.7399422399917215e-08], [-0.0006226467527515151, -1.509821248976946e-06, 0.9999998061543519]]}
   - name: caster_back_link
     mass: {value: 0.005, unit: kg}
     com: [0.0, 0.0, 0.0]
     frame: caster_back_link
+    inertia: {moments_kgm2: [0.001, 0.001, 0.001], axes: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]}
   - {name: imu_link}
   - name: base_scan
     mass: {value: 0.114, unit: kg}
     com: [0.0, 0.0, 0.0]
     frame: base_scan
+    inertia: {moments_kgm2: [0.001, 0.001, 0.001], axes: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]}
   joints:
   - name: base_joint
     type: fixed
@@ -93,9 +103,9 @@ model:
   zero_mass_links: [base_footprint, imu_link]
   provenance:
     witness: w0
-    source: https://raw.githubusercontent.com/ROBOTIS-GIT/turtlebot3/90a68bd2e3c61c12966779da89d8eeaec82730e9/turtlebot3_description/urdf/turtlebot3_burger.urdf
+    source: turtlebot3_burger.urdf
     locked_at: 2026-10-15
-    note: "Link masses are the <mass> values of turtlebot3_burger.urdf at ROBOTIS-GIT/turtlebot3@90a68bd (humble), read 2026-10-15, namespace argument empty. Links and joints are lockwire's own URDF import of the file after xacro expansion with the namespace empty (lockwire start), with inertia and centre-of-mass columns dropped; structure_hash is of that expanded file, source_sha256 of the raw file. The URDF has no link for the OpenCR or Jetson, so those devices mount on base_link; the motors mount on the wheel link whose geometry their scene node draws."
+    note: "The model file is shipped beside this lock, byte for byte as fetched from https://raw.githubusercontent.com/ROBOTIS-GIT/turtlebot3/90a68bd2e3c61c12966779da89d8eeaec82730e9/turtlebot3_description/urdf/turtlebot3_burger.urdf (licence notice in turtlebot3_burger.urdf.NOTICE). Link masses are the <mass> values of turtlebot3_burger.urdf at ROBOTIS-GIT/turtlebot3@90a68bd (humble), read 2026-10-15, namespace argument empty. Links and joints are lockwire's own URDF import of the file after xacro expansion with the namespace empty (lockwire start), with inertia and centre-of-mass columns dropped; structure_hash is of that expanded file, source_sha256 of the raw file. The URDF has no link for the OpenCR or Jetson, so those devices mount on base_link; the motors mount on the wheel link whose geometry their scene node draws."
 
 families:
 - id: fam.controller

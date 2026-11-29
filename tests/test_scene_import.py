@@ -423,3 +423,26 @@ def test_scene_import_write_rollback_failure_retains_prior_draft_bytes(
     assert retained[0].read_bytes() == original_draft
     assert backup.read_bytes() == original_undo
     assert contract.read_bytes() == original_contract
+
+
+def _import_to(tmp_path, out):
+    contract = tmp_path / "contract.yaml"
+    contract.write_bytes(X500_CONTRACT.read_bytes())
+    argv = ["scene", "import", str(X500_GLB), "--contract", str(contract), "--witness", "human"]
+    return CliRunner().invoke(app, [*argv, "--source-person", "Alex Rivera", "--out", str(out)])
+
+
+def test_scene_import_will_not_overwrite_a_second_lockfile(tmp_path):
+    other = tmp_path / "other.yaml"
+    other.write_bytes(X500_CONTRACT.read_bytes())
+    result = _import_to(tmp_path, other)
+    assert result.exit_code == 2 and "will not write over" in plain(result.output)
+    assert other.read_bytes() == X500_CONTRACT.read_bytes()
+
+
+def test_scene_import_still_overwrites_its_own_changes_file(tmp_path):
+    out = tmp_path / "changes.yaml"
+    assert _import_to(tmp_path, out).exit_code == 0
+    first = out.read_bytes()
+    out.write_bytes(first + b"# edited\n")
+    assert _import_to(tmp_path, out).exit_code == 0 and out.read_bytes() == first

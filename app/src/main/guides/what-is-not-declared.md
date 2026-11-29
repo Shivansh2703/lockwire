@@ -2,7 +2,7 @@
 Finding the values the robot file is missing, and what each would let Lockwire check.
 
 ## The idea
-- A check with nothing to compare says so under "not compared yet" instead of passing. A missing input is silence or "not scored": never a pass and never a guess.
+- A check with nothing to compare says so under "Not scored" instead of passing. A missing input is silence or "not scored": never a pass and never a guess.
 - The check result carries a short list of what is missing: its name, what it covers, what declaring it would let Lockwire check, and how to add it. The brief's "Not declared" lines are that list.
 - A value you do not have is not declared. Say "not declared"; never fill it with a typical number.
 

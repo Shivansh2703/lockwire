@@ -1,7 +1,7 @@
 """Baked into the sim-jazzy image at /opt/lockwire.
 
 Flies the X500 through real PX4 SITL over MAVLink (arm / NAV_TAKEOFF / hover /
-NAV_LAND), the same sequence the retired run_e5_10.py's fly_x500_with_px4 used
+NAV_LAND), the same sequence the retired run_sim_traces.py's fly_x500_with_px4 used
 -- reused here, trimmed of the trace/commands.json bookkeeping that script
 wrote for itself. This script only flies the mission, trims PX4's own .ulg to
 the topics the judge needs, and copies it to /output flat; it does not decide

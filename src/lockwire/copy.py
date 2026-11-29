@@ -6,8 +6,14 @@ title or chip comes from here (via gui.py), so the app never parses a contract p
 
 from __future__ import annotations
 
+import functools
 import math
 import re
+from collections import Counter
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from typing import Any
 
 # Path segments that only say where a thing lives, never what was checked.
 STRUCTURE = frozenset(
@@ -159,7 +165,9 @@ def check_label(quantity: str) -> str:
     return text[:1].upper() + text[1:] or "Check"
 
 
-ACRONYMS = {"imu", "esc", "gnss", "gps", "cpu", "can", "uart", "usb", "spi", "i2c", "hbc", "nx"}
+ACRONYMS = {
+    "imu", "esc", "gnss", "gps", "cpu", "can", "uart", "usb", "spi", "i2c", "hbc", "nx", "bec", "cc", "pm",
+}  # fmt: skip
 _MIXED_CASE = {
     "dronecan": "DroneCAN",
     "opencr": "OpenCR",
@@ -169,7 +177,7 @@ _MIXED_CASE = {
     # maker and model spellings the shipped examples use
     "pm02": "PM02",
     "esp32": "ESP32",
-    "pi5": "Pi 5",  # the lockfile family name: "Raspberry Pi 5"
+    "pi5": "Pi 5",  # the id's own spelling; a lock that records the model's name shows "Raspberry Pi 5" (names_of)
     "pixhawk": "Pixhawk",
     "6c": "6C",
     "rfd900x": "RFD900x",
@@ -206,6 +214,80 @@ LEG_CODES = {
 }
 
 
+#: id -> the name a lock records for it, for the one lock being rendered (see ``names_of``).
+_RECORDED: ContextVar[dict[str, str]] = ContextVar("lockwire_recorded_names", default={})
+
+
+def _labels_of(contract: Any) -> tuple[dict[str, str], set[str]]:
+    """(each device's id-based label, every label and raw id of the lock's other things), folded."""
+    fold = lambda text: " ".join(text.casefold().split())  # noqa: E731
+    topology = contract.topology
+    others = [
+        "battery",
+        *(r.id for r in (topology.rails if topology else [])),
+        *(w.id for w in (topology.wires if topology else [])),
+        *(b.id for b in (topology.buses if topology else [])),
+        *(h.id for h in (topology.hosts if topology else [])),
+        *(f.id for f in contract.families),
+        *(b.id for b in contract.budgets),
+        *(link.name for link in (contract.model.links if contract.model else [])),
+        *(joint.name for joint in (contract.model.joints if contract.model else [])),
+    ]
+    taken = {fold(x) for ident in others for x in (ident, _id_name(ident))}
+    return {d.id: fold(_id_name(d.id)) for d in contract.devices}, taken
+
+
+def display_names(contract: Any) -> dict[str, str]:
+    """The recorded names of one lock, by id. A model's own name sits under its id (describe's
+    model line). A device takes its model's name only when it is the sole device of that model and
+    the name is unique: it equals no other device's label (recorded or id-based) and no label or raw
+    id of a rail, wire, link, joint, family or budget. Every device in a collision keeps its
+    id-based name, so two things never share a label and nothing loses its own.
+    Empty for a lock that records none: every name is then today's id-based name."""
+    named = {m.id: m.name for m in contract.device_models if m.name}
+    if not named:
+        return {}
+    fold = lambda text: " ".join(text.casefold().split())  # noqa: E731
+    uses = Counter(d.model for d in contract.devices)
+    candidates = {d.id: named[d.model] for d in contract.devices if d.model in named and uses[d.model] == 1}
+    id_labels, taken = _labels_of(contract)
+    kept = {}
+    for device, name in candidates.items():
+        label = fold(name)
+        clash = (
+            label in taken
+            or any(label == fold(n) for other, n in candidates.items() if other != device)
+            or any(label in (shown, fold(other)) for other, shown in id_labels.items() if other != device)
+        )
+        if not clash:
+            kept[device] = name
+    return named | kept
+
+
+@contextmanager
+def names_of(contract: Any) -> Iterator[None]:
+    """Render with ``contract``'s recorded names. Scoped, so one lock's names never reach another."""
+    token = _RECORDED.set(display_names(contract))
+    try:
+        yield
+    finally:
+        _RECORDED.reset(token)
+
+
+def with_names(function: Callable[..., Any]) -> Callable[..., Any]:
+    """``names_of`` the first ``Contract`` argument, for a function that renders that lock's text."""
+
+    @functools.wraps(function)
+    def inner(*args: Any, **kwargs: Any) -> Any:
+        contract = next((a for a in (*args, *kwargs.values()) if hasattr(a, "device_models")), None)
+        if contract is None:
+            return function(*args, **kwargs)
+        with names_of(contract):
+            return function(*args, **kwargs)
+
+    return inner
+
+
 def human_name(identifier: str) -> str:
     """A person-readable part name from a contract id: "dev.adis_imu" -> "adis IMU".
 
@@ -214,10 +296,20 @@ def human_name(identifier: str) -> str:
     keep the id's own spelling ("dev.pi5" -> "pi5", never "PI5"): only a known acronym
     ("imu" -> "IMU") or a maker's own spelling ("opencr" -> "OpenCR") is re-cased.
     """
+    recorded = _RECORDED.get()
+    if identifier in recorded:  # the lock's own name for the part, looked up by its id
+        return recorded[identifier]
+    return _id_name(identifier)
+
+
+def _id_name(identifier: str) -> str:
+    """``human_name`` from the id alone, whatever the lock records."""
     for prefix in ("dev.", "rail.", "bus.", "bud.", "host.", "fam.", "mdl.", "w."):
         if identifier.startswith(prefix):
             identifier = identifier[len(prefix) :]
     identifier = re.sub(r"(\d)([vV])\b", r"\1 V", identifier)
+    # "rail5v" is a rail and its voltage, like "payload-12v"
+    identifier = re.sub(r"\b([A-Za-z]{3,})(\d{1,2}) V\b", r"\1 \2 V", identifier)
     # "opencr-1-0" is version 1.0: a lone digit pair after a word; "~" keeps the dot through the split.
     identifier = re.sub(r"(?<=[A-Za-z])[-_ ](\d)[-_ ](\d)$", r" \1~\2", identifier)
     words: list[str] = []

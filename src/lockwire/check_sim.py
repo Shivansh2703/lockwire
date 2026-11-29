@@ -6,7 +6,8 @@ reviewer would and says where it agrees with the lock and where it does not
 sim matches the real robot. The failure it exists for: a vendor's sim
 file kept old masses after their URDF changed.
 
-Formats: MuJoCo MJCF (`<mujoco>` root) and SDF, stdlib XML only. MJCF semantics
+Formats: MuJoCo MJCF (`<mujoco>` root) and SDF, stdlib XML only. An MJCF `<include>` is read as
+`lockwire start` reads it (top level only, inside the sim file's own folder), else refused. MJCF semantics
 from the MuJoCo XML reference (https://mujoco.readthedocs.io/en/stable/XMLreference.html,
 read 2026-11-05): `body/inertial` has `mass`, `pos` (COM in the body frame),
 `diaginertia` or `fullinertia` (order M11 M22 M33 M12 M13 M23); without an
@@ -19,7 +20,8 @@ force; joint torque = force x gear, so effort = forcerange x gear[0]; `motor`, `
 `position` all take both). `<default>` classes (read 2026-11-05, same page, "default"): a child
 element named for a tag sets that tag's attributes for elements with `class="..."`, else those
 under a body's `childclass`, else the top-level (`main`) class; nested classes inherit their
-parent's; explicit attributes win. `limited="false"` ignores `range`.
+parent's; explicit attributes win. `limited="false"` ignores `range`; with
+`compiler/autolimits="false"` (default true) a range counts only when `limited="true"`.
 """
 
 import math
@@ -102,6 +104,7 @@ def _read_mjcf(root: ET.Element) -> tuple[dict[str, _Body], dict[str, _Joint], s
     compiler = root.find("compiler")
     degrees = compiler is None or compiler.get("angle", "degree") == "degree"
     from_geoms = compiler is not None and compiler.get("inertiafromgeom") == "true"
+    autolimits = compiler is None or compiler.get("autolimits", "true") != "false"
     classes = _classes(root)
     bodies: dict[str, _Body] = {}
     joints: dict[str, _Joint] = {}
@@ -127,7 +130,10 @@ def _read_mjcf(root: ET.Element) -> tuple[dict[str, _Body], dict[str, _Joint], s
             continue
         joint = joints.setdefault(joint_el["name"], _Joint())
         lo_hi = _floats(joint_el.get("range"))
-        if lo_hi and lo_hi != [0.0, 0.0] and joint_el.get("limited") != "false":
+        limited = joint_el.get("limited") == "true" or (
+            autolimits and joint_el.get("limited") != "false"
+        )
+        if lo_hi and lo_hi != [0.0, 0.0] and limited:
             scale = math.pi / 180 if degrees and joint_el.get("type", "hinge") == "hinge" else 1.0
             joint.lower, joint.upper = lo_hi[0] * scale, lo_hi[1] * scale
         for attr, key in (
@@ -183,11 +189,36 @@ def _read_sdf(path: Path, root: ET.Element) -> tuple[dict[str, _Body], dict[str,
     return bodies, joints, "SDF"
 
 
+def _merge_compilers(root: ET.Element) -> None:
+    """One <compiler> holding every attribute, so an included file's setting (angle, autolimits,
+    inertiafromgeom) is read as well as the top level's. Two different values for one attribute
+    are refused: which one MuJoCo takes is not settled here."""
+    compilers = root.findall("compiler")
+    merged: dict[str, str] = {}
+    for el in compilers:
+        for key, value in el.attrib.items():
+            if merged.setdefault(key, value) != value:
+                raise ValueError(
+                    f"<compiler {key}> is {merged[key]!r} in one file and {value!r} in another; "
+                    "check-sim does not guess which one MuJoCo uses"
+                )
+    for extra in compilers[1:]:
+        root.remove(extra)
+    if compilers:
+        compilers[0].attrib.update(merged)
+
+
 def read_sim(path: Path) -> tuple[dict[str, _Body], dict[str, _Joint], str]:
     raw = path.read_bytes()
     _refuse_doctype_entity(raw, path)
     root = ET.fromstring(raw)
     if root.tag == "mujoco":
+        from lockwire.mjcf import _splice_includes  # noqa: PLC0415  (mjcf imports this module)
+
+        included = root.find(".//include") is not None
+        _splice_includes(root, path.resolve().parent)  # as `start` and `check` read the same file
+        if included:
+            _merge_compilers(root)
         return _read_mjcf(root)
     if root.tag == "sdf":
         return _read_sdf(path, root)
@@ -353,11 +384,18 @@ def check_sim(sim: Path, c: Contract, lock: Path) -> tuple[RecordReport, list[di
     for sim_name, name in jpairs.items():
         joint, lim, base = joints[sim_name], locked_joints[name].limits, f"model/joints/{name}"
         el = f"<joint name={sim_name!r}>"
+        free: list[str] = []  # position limits the lock records and the sim file leaves free
         for what in ("lower", "upper", "effort", "velocity"):
             lock_v, sim_v = getattr(lim, what) if lim else None, getattr(joint, what)
             if lock_v is None or (what == "velocity" and fmt == "MJCF"):
                 continue
-            if sim_v is None:
+            if (
+                sim_v is None
+                and what in ("lower", "upper")
+                and locked_joints[name].type in ("revolute", "prismatic")
+            ):  # a fixed or continuous joint may carry limits that do not bind it
+                free.append(what)
+            elif sim_v is None:
                 reason = (
                     joint.no_effort if what == "effort" else f"the sim file sets no {what} limit"
                 )
@@ -370,6 +408,23 @@ def check_sim(sim: Path, c: Contract, lock: Path) -> tuple[RecordReport, list[di
                 )
             else:
                 compare(f"{base}/{what}", el, sim_v, lock_v, "", _DEFAULT_PCT)
+        if free:  # one warning per joint, not two not-scored rows (054-157)
+            unit = "m" if locked_joints[name].type == "prismatic" else "rad"
+            both = len(free) == 2
+            has = (
+                f"{lim.lower:g}..{lim.upper:g} {unit}"
+                if both
+                else f"{free[0]} {getattr(lim, free[0]):g} {unit}"
+            )
+            row(
+                "warning",
+                f"{base}/limits",
+                f"the sim file leaves joint {sim_name!r} free"
+                + ("" if both else f" (no {free[0]} limit)"),
+                f"the lockfile limits it to {has}" if both else f"the lockfile sets {has}",
+                "declare the limit in the sim file; as it is, the simulator lets the joint "
+                "swing past the real robot's stop",
+            )
         for key, sim_v in joint.extras.items():
             locked = damping.get(name) if key == "damping" else None
             quantity = locked and (locked.rotational or locked.translational)

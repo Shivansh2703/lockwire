@@ -56,11 +56,12 @@ def test_a_bug_building_the_checks_report_is_exit_2_not_a_load_refusal(error, tm
     assert reply.refusal == f"lockwire stopped: {type(error).__name__}; this is a bug in lockwire, not a verdict"  # fmt: skip
 
 
-def test_a_real_load_problem_keeps_its_plain_reason_and_exit_1(tmp_path):
+def test_a_real_load_problem_keeps_its_plain_reason_and_is_a_refusal_not_a_bug(tmp_path):
     bad = tmp_path / "bad.yaml"
     bad.write_text("robot: [unclosed\n")
     for lock in (bad, tmp_path / "missing.yaml"):
         body = {"command": "check", "args": {"contract": str(lock)}}
         reply = serve.dispatch(serve.commands()["check"].command.model_validate(body))
-        assert reply.exit_code == 1 and reply.verdict is None and reply.refusal
+        # a lock that cannot be loaded is a refusal (2, as the command line answers), never NO-GO (1)
+        assert reply.exit_code == 2 and reply.verdict is None and reply.refusal
         assert "a bug in lockwire" not in reply.refusal

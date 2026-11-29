@@ -33,8 +33,8 @@ const LINES: Record<keyof typeof FIXTURES, string> = {
   rover: "1 warning · 1 advice · 3 not scored", // 0/1/3
   quadruped: "1 warning · 2 advice · 13 not scored", // 0/1/13
   "hexapod-param": "1 advice · 1 not scored", // 0/0/1
-  arm: "no findings · 1 not scored · 3 accepted", // 0/0/1
-  humanoid: "no findings · 3 not scored · 8 accepted", // 0/0/3
+  arm: "no findings · 1 not scored · 2 accepted · 1 other accepted", // 0/0/1
+  humanoid: "no findings · 3 not scored · 2 accepted · 6 other accepted", // 0/0/3
   "arm-power": "2 violations · 2 warnings · 1 not scored", // 2/2/1
   drone: "no findings · 8 not scored", // 0/0/8
   "rover-param": "1 advice", // 0/0/0
@@ -79,6 +79,25 @@ it("rover filtered to the battery: the title counts only the rows the filter kee
   expect(container.querySelectorAll(".check-list > .kit-disclosure .kit-finding")).toHaveLength(2);
 });
 
+it("the part filter lists a display name once, and choosing it keeps every part that shares it", () => {
+  const p = JSON.parse(JSON.stringify(FIXTURES.rover));
+  const lone = (id: string, label: string, title: string) => ({ ...p.cards[4], title, involves: [`device:${id}`], targets: [{ kind: "device", id, label }] });
+  p.cards = [lone("dev.pack-a", "Battery", "Pack A finding"), lone("dev.pack-b", "Battery", "Pack B finding"), lone("dev.fan", "Fan", "Fan finding")];
+  container = document.createElement("div");
+  document.body.appendChild(container);
+  root = createRoot(container);
+  act(() => root.render(<CheckPanel payload={p} selected={null} onSelect={() => {}} />));
+  const select = container.querySelectorAll<HTMLSelectElement>(".check-filter select")[1]!;
+  expect([...select.options].map((o) => o.textContent)).toEqual(["Any part", "Battery", "Fan"]);
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!.call(select, select.options[1]!.value);
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  const titles = [...container.querySelectorAll(".check-list .kit-finding")].map((n) => n.textContent ?? "");
+  expect(titles.filter((t) => /Pack [AB] finding/.test(t))).toHaveLength(2);
+  expect(titles.some((t) => /Fan finding/.test(t))).toBe(false);
+});
+
 // The rows' own counts ("12 checks couldn't run" is 12), read off the screen.
 const rowCount = (r: Element) => Number(/^(\d+)/.exec(r.querySelector(".kit-finding-title, .kit-finding")?.textContent ?? "")?.[1] ?? 1);
 const notScoredRows = () => {
@@ -113,14 +132,22 @@ it("quadruped with the Not scored severity filter: still adds up, placement row 
 });
 
 // `lockwire check` prints "N accepted · M other accepted" (the scored comparisons it matched, then the rest);
-// the screen's one number is the two added, and its Accepted list holds that many rows, each with a spoken witness.
-it.each([["arm", 2, 1], ["humanoid", 2, 6]] as const)("%s: the accepted count is the command line's two numbers added", (name, accepted, other) => {
+// the count line says the same two numbers, and its Accepted list holds that many rows, each with a spoken witness.
+it.each([["arm", 2, 1], ["humanoid", 2, 6]] as const)("%s: the accepted count reads as the command line's two numbers", (name, accepted, other) => {
   const { count } = screen(name);
-  expect(count).toContain(`${accepted + other} accepted`);
+  expect(count).toContain(`${accepted} accepted · ${other} other accepted`);
   expect(container.querySelectorAll(".check-list > .kit-disclosure").length).toBeGreaterThan(0);
   const notes = [...container.querySelectorAll(".check-note")].filter((n) => /Witness:/.test(n.textContent!));
   expect(notes).toHaveLength(accepted + other);
   expect(notes[0]!.textContent).toMatch(/\. Witness: none named \(declared, not measured\), 2026-11-06$/);
+});
+
+it.each([[undefined, "3 accepted"], [3, "3 accepted"], [0, "3 other accepted"]] as const)("arm with accepted_scored %s: a lock with one accepted group reads as %s", (scored, line) => {
+  container = document.createElement("div");
+  document.body.appendChild(container);
+  root = createRoot(container);
+  act(() => root.render(<CheckPanel payload={{ ...FIXTURES.arm, accepted_scored: scored } as never} selected={null} onSelect={() => {}} />));
+  expect(container.querySelector(".check-count")!.textContent).toBe(`no findings · 1 not scored · ${line}`);
 });
 
 it("rover: the model-file row offers the step its finding names (lockwire start <urdf>), not Declare it; a declarable row keeps Declare it", () => {

@@ -77,7 +77,7 @@ def build_import(
     root, _transforms, _limitations = _fixed_frame_transforms(contract)
     if root is None:
         raise SceneImportRefusal(
-            "the contract's model has no single root link; mount_frame cannot be "
+            "the lockfile's model has no single root link; mount_frame cannot be "
             "assigned automatically."
         )
 
@@ -103,7 +103,7 @@ def build_import(
             link_ids = ", ".join(sorted(parts_by_id)) or "no links at all"
             device_ids_str = ", ".join(sorted(d.id for d in devices)) or "no devices"
             explanation = (
-                f"the model names {link_ids}; the contract's devices are {device_ids_str}; "
+                f"the model names {link_ids}; the lockfile's devices are {device_ids_str}; "
                 "no device is called that: name a device after its link, or give the "
                 "model extras.lockwire.id"
             )
@@ -263,7 +263,7 @@ def write_and_apply_import(
         contract_path.resolve(),
         contract_path.with_name(contract_path.name + ".bak").resolve(),
     }:
-        raise SceneImportRefusal("change file must differ from the contract and its backup")
+        raise SceneImportRefusal("change file must differ from the lockfile and its backup")
 
     changes = [Change(**entry) for entry in entries]
     propose_changes(contract_path, changes)
@@ -296,7 +296,7 @@ def write_and_apply_import(
                     ", ".join(str(path) for path in sorted(retain)) or "none (prior file absent)"
                 )
                 raise OSError(
-                    "scene import could not restore draft after contract failure; "
+                    "scene import could not restore draft after lockfile failure; "
                     f"recovery bytes at {artifacts}; {'; '.join(failures)}"
                 ) from apply_error
             raise

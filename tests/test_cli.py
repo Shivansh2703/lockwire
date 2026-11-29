@@ -1,4 +1,5 @@
 import hashlib
+import io
 import itertools
 import json
 import math
@@ -13,7 +14,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 import typer
-from conftest import plain, strip_ansi
+from conftest import lock_appender, plain, strip_ansi
 from ruamel.yaml import YAML
 from typer.testing import CliRunner
 
@@ -32,7 +33,7 @@ def test_init_then_check(testbot_urdf, tmp_path):
 
     result = runner.invoke(app, ["init", str(testbot_urdf), "--out", str(contract_path)])
     assert result.exit_code == 0, result.output
-    assert 'schema_version: "0.7"' in contract_path.read_text().replace("'", '"')
+    assert 'schema_version: "0.8"' in contract_path.read_text().replace("'", '"')
     assert contract_path.exists()
     assert "zero-mass link(s)" in plain(result.output)
 
@@ -46,7 +47,7 @@ def test_init_then_check(testbot_urdf, tmp_path):
 def test_explicit_upgrade_writes_new_v04_without_changing_legacy_bytes(tmp_path):
     from lockwire.schema import load_contract
 
-    for version in ("0.2", "0.3", "0.4", "0.5"):
+    for version in ("0.2", "0.3", "0.4", "0.5", "0.6", "0.7"):
         source = tmp_path / f"legacy-{version}.yaml"
         original = (
             f'# retained legacy comment\nschema_version: "{version}"\nrobot:\n  name: legacy\n'
@@ -68,12 +69,37 @@ def test_explicit_upgrade_writes_new_v04_without_changing_legacy_bytes(tmp_path)
         )
 
         assert result.exit_code == 0, result.output
-        assert f"in schema 0.7; {source} was not changed" in plain(result.output).replace("\n", "")
+        assert f"in schema 0.8; {source} was not changed" in plain(result.output).replace("\n", "")
         assert source.read_bytes() == original
         assert hashlib.sha256(source.read_bytes()).hexdigest() == digest
         assert load_contract(source).schema_version == version
-        assert load_contract(output).schema_version == "0.7"
+        assert load_contract(output).schema_version == "0.8"
+        assert output.read_bytes().endswith(b"lockfile_end: complete\n")
         assert output.read_bytes() != original
+
+
+def test_lockfile_end_upgrade_takes_a_0_7_lock_to_0_8_changing_only_the_version_and_end_lines(tmp_path):
+    from lockwire.schema import load_contract
+
+    source, output = tmp_path / "lock.yaml", tmp_path / "new.yaml"
+    original = b'# kept comment\nschema_version: "0.7"\nrobot:\n  name: legacy # and this\n'
+    source.write_bytes(original)
+    result = runner.invoke(
+        app,
+        ["upgrade", str(source), "--out", str(output), "--expected-revision", hashlib.sha256(original).hexdigest()],
+    )
+    assert result.exit_code == 0, result.output
+    assert output.read_bytes() == (
+        b'# kept comment\nschema_version: "0.8"\nrobot:\n  name: legacy # and this\nlockfile_end: complete\n'
+    )
+    assert source.read_bytes() == original and load_contract(output).schema_version == "0.8"
+
+
+def test_lockfile_end_upgrade_of_a_0_8_lock_says_it_is_already_current(tmp_path):
+    source, output = tmp_path / "lock.yaml", tmp_path / "new.yaml"
+    source.write_bytes(b'schema_version: "0.8"\nrobot: {name: x}\nlockfile_end: complete\n')
+    result = runner.invoke(app, ["upgrade", str(source), "--out", str(output), "--expected-revision", "0" * 64])
+    assert result.exit_code == 0 and "already current" in plain(result.output) and not output.exists()
 
 
 def test_explicit_upgrade_refuses_changed_source_and_occupied_targets(tmp_path):
@@ -85,7 +111,7 @@ def test_explicit_upgrade_refuses_changed_source_and_occupied_targets(tmp_path):
     output.write_bytes(b"existing history must remain\n")
 
     attempts = (
-        (source, output, "deadbeef", "full lowercase raw contract sha256"),
+        (source, output, "deadbeef", "full lowercase raw lockfile sha256"),
         (source, output, "0" * 64, "changed since its revision"),
         (source, source, digest, "must differ"),
         (source, output, digest, "exists"),
@@ -110,7 +136,7 @@ def test_explicit_upgrade_refuses_changed_source_and_occupied_targets(tmp_path):
 
 def test_explicit_upgrade_refuses_nonlegacy_and_unsupported_content(tmp_path):
     for version, extra, refusal in (
-        ("0.8", "", "REFUSED"),
+        ("0.9", "", "REFUSED"),
         ("0.3", "structural: {}\n", "must not contain structural"),
         ("0.3", "actuator_cases: [{id: hidden}]\n", "actuator_cases"),
     ):
@@ -832,7 +858,7 @@ def test_scene_import_sdf_with_no_matching_links_explains_and_exits_0(tmp_path):
     text = plain(result.output)
     assert (
         "the model names base_link, rotor_0, rotor_1, rotor_2, rotor_3; "
-        "the contract's devices are dev.barometer, dev.esc.busless, dev.gnss, "
+        "the lockfile's devices are dev.barometer, dev.esc.busless, dev.gnss, "
         "dev.imu, dev.radio.rfd900; no device is called that: name a device "
         "after its link, or give the model extras.lockwire.id"
     ) in text
@@ -1437,14 +1463,13 @@ def test_add_device_unknown_bus_refused_exit_2(tmp_path):
     assert contract_path.read_bytes() == before
 
 
-def test_check_nothing_comparable_is_not_scored_exit_3():
-    """`check` on a contract with nothing comparable must read NOT SCORED,
-    never GO, and exit 3 — distinct from a clean pass."""
+def test_owner_call_a_lock_whose_only_check_was_its_missing_model_is_refused():
+    """Before: NOT SCORED, exit 3 (the missing model file was its one not-scored row)."""
     result = runner.invoke(app, ["check", str(FIXTURES / "contract_empty.yaml")])
     flat = plain(result.output)
-    assert "NOT SCORED" in flat
+    assert "the model file empty.urdf is missing, so there is no verdict" in flat
     assert "GO" not in flat
-    assert result.exit_code == 3, result.output
+    assert result.exit_code == 2, result.output
 
 
 # --- the frozen binary --------------------------------------------------
@@ -1564,8 +1589,9 @@ def test_the_edit_lane_still_blames_the_change_that_broke_the_contract(tmp_path)
     root-level model-validator error (no single changed field to blame),
     which is exactly the "lockfile invalid after N change(s)" fallback path.
     """
-    contract = tmp_path / "lockwire.yaml"
-    shutil.copy(FIXTURES / "contract_clean.yaml", contract)
+    from conftest import lockfile_only
+
+    contract = lockfile_only(FIXTURES / "contract_clean.yaml", tmp_path)
 
     before = runner.invoke(app, ["check", str(contract)])
     assert before.exit_code == 0, plain(before.output)
@@ -2343,6 +2369,37 @@ def test_check_model_file_compares_a_recognised_robot_with_its_datasheet(tmp_pat
     assert "franka-fr3" in runner.invoke(app, ["catalog", "robots"]).output
 
 
+
+
+def _ur_family_urdf(folder: Path) -> Path:
+    """Synthetic: the twelve link names Universal Robots' ur_description generates for every arm."""
+    names = (
+        "base base_link base_link_inertia shoulder_link upper_arm_link forearm_link wrist_1_link "
+        "wrist_2_link wrist_3_link flange tool0 ft_frame"
+    ).split()
+    body = "".join(
+        f'<link name="{n}"><inertial><mass value="1"/><inertia ixx="0.01" iyy="0.02" izz="0.03" '
+        'ixy="0" ixz="0" iyz="0"/></inertial></link>' for n in names
+    ) + "".join(
+        f'<joint name="j{i}" type="revolute"><parent link="{names[i - 1]}"/><child link="{n}"/>'
+        '<origin xyz="0 0 0.2"/><axis xyz="0 0 1"/><limit lower="-3" upper="3" effort="100" velocity="3"/></joint>'
+        for i, n in enumerate(names) if i
+    )
+    path = folder / "ur.urdf"
+    path.write_text(f'<?xml version="1.0"?><robot name="arm">{body}</robot>')
+    return path
+
+
+def test_check_model_names_the_ur_rows_when_link_names_fit_several(tmp_path):
+    ur = _ur_family_urdf(tmp_path)
+    said = plain(runner.invoke(app, ["check", str(ur)]).output)
+    assert "link names fit several catalog robots (ur3e, ur5e, ur10e, ur16e, ur20)" in said
+    assert "not a recognised robot" not in said
+    forced = plain(runner.invoke(app, ["check", str(ur), "--model", "ur5e"]).output)
+    assert "datasheet/ur5e/mass_total" in forced and "fit several" not in forced
+    assert "fit several" not in plain(runner.invoke(app, ["check", str(SO101)]).output)
+
+
 def test_check_model_file_hints_name_the_typed_path_not_the_temp_lock(tmp_path, monkeypatch):
     shutil.copy(FIXTURES / "turtlebot3" / "turtlebot3_waffle_pi.urdf", tmp_path)
     monkeypatch.chdir(tmp_path)
@@ -2500,6 +2557,40 @@ def test_agent_setup_names_an_old_hook_pin_and_leaves_the_file(tmp_path, monkeyp
     assert "rev: v0.2.7" in config.read_text()  # told, never rewritten
 
 
+def test_agent_setup_next_line_says_pre_commit_install(tmp_path):  # inside a git repository
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    out = plain(runner.invoke(app, ["agent-setup", str(tmp_path)]).output)
+    assert "next: lockwire check <your robot.urdf>; then run pre-commit install once so" in out
+    (tmp_path / "lockwire.yaml").write_text("")  # config kept on the second run: still said
+    again = plain(runner.invoke(app, ["agent-setup", str(tmp_path)]).output)
+    assert "files above; then run pre-commit install once so the hook runs on every commit" in again
+    (tmp_path / "x").mkdir()
+    ci = plain(runner.invoke(app, ["agent-setup", str(tmp_path / "x"), "--ci"]).output)
+    assert "next:" in ci and "pre-commit" not in ci
+
+
+def test_agent_setup_outside_a_git_repository_says_when_to_run_pre_commit_install(tmp_path):
+    out = plain(runner.invoke(app, ["agent-setup", str(tmp_path)]).output)  # not a git repository
+    assert "; once this folder is a git repository, run pre-commit install once so" in out, out
+    assert "; then run pre-commit" not in out
+
+
+def test_agent_setup_in_a_subfolder_says_where_to_run_pre_commit_install(tmp_path):
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    (tmp_path / "arm").mkdir()
+    out = plain(runner.invoke(app, ["agent-setup", str(tmp_path / "arm")]).output)
+    assert "then run pre-commit install once in the repository root so the hook runs" in out, out
+
+
+def test_agent_setup_subfolder_with_a_config_it_cannot_edit_still_says_pre_commit_install(tmp_path):
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    (tmp_path / "arm").mkdir()
+    (tmp_path / ".pre-commit-config.yaml").write_text("repos: []\nfail_fast: true\n")
+    out = plain(runner.invoke(app, ["agent-setup", str(tmp_path / "arm")]).output)
+    assert "this tool cannot add to" in out  # the lines to add by hand are printed
+    assert "then run pre-commit install once in the repository root so the hook runs" in out, out
+
+
 def test_agent_setup_ci_writes_only_the_workflow(tmp_path, monkeypatch):
     for _ in range(2):
         result = runner.invoke(app, ["agent-setup", str(tmp_path), "--ci"])
@@ -2535,6 +2626,151 @@ def test_accept_records_a_known_gap_so_check_passes_and_still_shows_it(tmp_path,
     assert "observed: 'URDF sum of link masses: 1.554'" in (tmp_path / "lockwire.yaml").read_text() or (
         "observed: URDF sum of link masses: 1.554\n" in (tmp_path / "lockwire.yaml").read_text()
     )
+
+
+GAP = "datasheet/turtlebot3-waffle-pi/mass_total"
+
+
+def _accepted_turtlebot(tmp_path, monkeypatch):
+    shutil.copy(FIXTURES / "turtlebot3" / "turtlebot3_waffle_pi.urdf", tmp_path)
+    monkeypatch.chdir(tmp_path)
+    assert runner.invoke(app, ["start", "turtlebot3_waffle_pi.urdf"]).exit_code == 0
+    args = ["accept", GAP, "--reason", "sheet counts the battery", "--witness", "sam"]
+    assert runner.invoke(app, args).exit_code == 0
+    return args
+
+
+def test_accept_again_replaces_a_stale_row_and_refuses_a_matching_one(tmp_path, monkeypatch):
+    args = _accepted_turtlebot(tmp_path, monkeypatch)
+    again = runner.invoke(app, args)  # still matches: refused, in plain words
+    assert again.exit_code == 2 and "already accepted" in plain(again.output)
+    lock = tmp_path / "lockwire.yaml"
+    lock.write_text(lock.read_text().replace("link masses: 1.554", "link masses: 1.553"))  # a reworded finding
+    assert runner.invoke(app, ["check"]).exit_code == 1  # showing again
+    result = runner.invoke(app, args)
+    assert result.exit_code == 0, result.output
+    assert f"replaced the accepted entry for {GAP}: its recorded words no longer matched the finding" in plain(
+        result.output
+    )
+    assert lock.read_text().count(f"id: {GAP}") == 1
+    check = runner.invoke(app, ["check"])
+    assert check.exit_code == 0 and f"accepted: {GAP}" in plain(check.output)
+
+
+STALE_LINE = "accepted but not reported in this run: "
+
+
+def _stale_turtlebot(tmp_path, monkeypatch):
+    _accepted_turtlebot(tmp_path, monkeypatch)
+    lock = tmp_path / "lockwire.yaml"
+    kept = lock.read_text()
+    lock.write_text(kept.replace("link masses: 1.554", "link masses: 1.553"))  # finding words move on
+    return lock, kept
+
+
+def test_accepted_count_with_nothing_scored_matches_the_apps_total(tmp_path, monkeypatch):
+    from lockwire.page import build_payload
+
+    lock = tmp_path / "lockwire.yaml"
+    lock.write_text('schema_version: "0.2"\nrobot:\n  name: emptybot\n')  # nothing to compare
+    monkeypatch.chdir(tmp_path)
+    args = ["accept", "check/scored", "--reason", "known", "--witness", "sam"]
+    assert runner.invoke(app, args).exit_code == 0
+    for extra in ([], ["--all"]):
+        out = plain(runner.invoke(app, ["check", *extra]).output)
+        assert "scored 0: nothing compared · 0 warnings · 0 not scored · 1 accepted" in out, out
+    payload = build_payload(load_contract(lock), contract_path=lock)
+    assert len(payload["accepted"]) == 1 and payload["accepted_scored"] is None  # the app: "1 accepted"
+
+
+def test_check_all_names_only_a_row_nothing_in_this_run_reports(tmp_path, monkeypatch):
+    lock, kept = _stale_turtlebot(tmp_path, monkeypatch)
+    out = plain(runner.invoke(app, ["check", "--all"]).output)
+    assert STALE_LINE not in out  # the id fires again at a new value: it is already a finding above
+    assert "VIOLATION datasheet/turtlebot3-waffle-pi/mass_total" in out
+    assert f"run: lockwire accept {GAP} lockwire.yaml --reason" in out  # the way to replace the row
+    lock.write_text(_with_accepted_row(lock.read_text(), {"id": "x/gone", "observed": "1 kg", "reason": "r"}))
+    out = plain(runner.invoke(app, ["check", "--all"]).output)  # an id this run does not report at all
+    assert f"{STALE_LINE}x/gone (accepted at 1 kg): no check in this run reports it." in out
+    assert "remove the row from the lockfile's accepted list; if it comes from a check that did not run this time" in out
+    assert STALE_LINE not in plain(runner.invoke(app, ["check"]).output)  # only under --all
+    lock.write_text(kept)  # the row matches again: never listed
+    assert STALE_LINE not in plain(runner.invoke(app, ["check", "--all"]).output)
+    doc = json.loads(runner.invoke(app, ["check", "--json", "-"]).stdout)
+    assert "accepted_unmatched" not in doc and len(doc["accepted"]) == 1
+
+
+def test_a_dead_second_row_for_an_id_that_is_still_accepted_is_named(tmp_path, monkeypatch):
+    _accepted_turtlebot(tmp_path, monkeypatch)  # the row matches: the id shows only as accepted
+    lock = tmp_path / "lockwire.yaml"
+    old = {"id": GAP, "observed": "URDF sum of link masses: 1.553", "reason": "older"}
+    lock.write_text(_with_accepted_row(lock.read_text(), old))  # a second row, another value, matches nothing
+    out = plain(runner.invoke(app, ["check", "--all"]).output)
+    assert f"accepted: {GAP}:" in out
+    assert f"{STALE_LINE}{GAP} (accepted at URDF sum of link masses: 1.553): no check in this run reports it." in out
+    rows = json.loads(runner.invoke(app, ["check", "--json", "-"]).stdout)["accepted_unmatched"]
+    assert [r["kind"] for r in rows] == ["not_in_this_run"]
+
+
+def test_stale_accepted_rows_are_in_the_json_and_change_no_verdict(tmp_path, monkeypatch):
+    lock, kept = _stale_turtlebot(tmp_path, monkeypatch)
+    stale = _with_accepted_row(lock.read_text(), {"id": "x/gone", "observed": "1 kg", "reason": "r"})
+    lock.write_text(stale)
+    base = tmp_path / "base.json"
+    base.write_text(json.dumps({"findings": []}))
+    gated = [[], ["--strict"], ["--baseline", str(base)], ["--max-not-scored", "0"]]
+    stale_doc = json.loads(runner.invoke(app, ["check", "--json", "-"]).stdout)
+    assert stale_doc["accepted_unmatched"] == [  # the two kinds stay apart
+        {"id": GAP, "observed": "URDF sum of link masses: 1.553", "kind": "fires_again"},
+        {"id": "x/gone", "observed": "1 kg", "kind": "not_in_this_run"},
+    ]
+    from lockwire.api_payload import CheckPayload
+
+    CheckPayload.model_validate(stale_doc)  # the app's strict reader takes the new key
+    for extra in gated:
+        with_rows = runner.invoke(app, ["check", "--all", *extra])
+        assert STALE_LINE in with_rows.output
+        lines = [x for x in strip_ansi(with_rows.output).splitlines() if not x.startswith(STALE_LINE)]
+        lock.write_text(_without_accepted_rows(stale))
+        without = runner.invoke(app, ["check", "--all", *extra])
+        assert with_rows.exit_code == without.exit_code, extra
+        assert lines == strip_ansi(without.output).splitlines(), extra
+        lock.write_text(stale)
+
+
+def _with_accepted_row(text: str, row: dict) -> str:
+    from ruamel.yaml import YAML
+
+    yaml = YAML()
+    doc = yaml.load(text)
+    doc["accepted"].append({**row, "provenance": {"witness": "sam", "source": "s", "locked_at": "2026-11-22"}})
+    out = io.StringIO()
+    yaml.dump(doc, out)
+    return out.getvalue()
+
+
+def _without_accepted_rows(text: str) -> str:
+    from ruamel.yaml import YAML
+
+    yaml = YAML()
+    doc = yaml.load(text)
+    del doc["accepted"]
+    out = io.StringIO()
+    yaml.dump(doc, out)
+    return out.getvalue()
+
+
+def test_apply_accepted_replaces_only_stale_rows_for_the_id(tmp_path, monkeypatch):
+    from lockwire.edit import Change, apply_changes
+
+    _accepted_turtlebot(tmp_path, monkeypatch)
+    lock = tmp_path / "lockwire.yaml"
+    lock.write_text(lock.read_text().replace("link masses: 1.554", "link masses: 1.553"))
+    row = {"id": GAP, "observed": "URDF sum of link masses: 1.554", "reason": "ok"}
+    change = Change(path="accepted", value=[row], source="lockwire check", witness="sam")
+    result = apply_changes(lock, [change])  # the door `apply` and the served edit lane share
+    assert any("replaced the accepted entry" in line for line in result.lines)
+    assert lock.read_text().count(f"id: {GAP}") == 1
 
 
 def _fake_robot_descriptions(monkeypatch, urdf: Path) -> None:
@@ -2911,22 +3147,29 @@ def test_export_then_check_gives_the_lockfile_verdict(testbot_urdf, tmp_path, fm
     assert verdict(exported).startswith(verdict(locked).split(": ")[0])
 
 
-BASELINE_PAIR = FIXTURES / "baseline_pair"
+@pytest.fixture(scope="module")
+def pair(tmp_path_factory) -> Path:
+    """baseline_pair with its model in the lock only: testbot.urdf is not beside it."""
+    from conftest import lockfile_only
+
+    tmp = tmp_path_factory.mktemp("pair")
+    lockfile_only(FIXTURES / "baseline_pair" / "base.yaml", tmp)
+    return lockfile_only(FIXTURES / "baseline_pair" / "head.yaml", tmp).parent
 
 
-def _baseline_compare(base, head):
-    argv = ["check", str(BASELINE_PAIR / head), "--compare-to", str(BASELINE_PAIR / base)]
+def _baseline_compare(pair, base, head):
+    argv = ["check", str(pair / head), "--compare-to", str(pair / base)]
     return plain(runner.invoke(app, argv).output)
 
 
-def test_baseline_compare_prints_only_the_changed_check():
-    out = _baseline_compare("base.yaml", "head.yaml")
+def test_baseline_compare_prints_only_the_changed_check(pair):
+    out = _baseline_compare(pair, "base.yaml", "head.yaml")
     assert "devices/dev.imu/drives_joint: GO -> NO-GO" in out
     assert out.count(" -> ") == 1
 
 
-def test_baseline_compare_direction_is_base_then_head():
-    out = _baseline_compare("head.yaml", "base.yaml")
+def test_baseline_compare_direction_is_base_then_head(pair):
+    out = _baseline_compare(pair, "head.yaml", "base.yaml")
     assert "devices/dev.imu/drives_joint: NO-GO -> GO" in out
 
 
@@ -2941,19 +3184,21 @@ def test_compare_to_says_go_with_notes_and_names_checks_the_base_lacks(tmp_path,
     assert "GO-WITH-NOTES" not in out
 
 
-def test_baseline_compare_identical_lockfiles_print_no_change_lines():
-    assert " -> " not in _baseline_compare("base.yaml", "base.yaml")
+def test_baseline_compare_identical_lockfiles_print_no_change_lines(pair):
+    out = _baseline_compare(pair, "base.yaml", "base.yaml")
+    assert " -> " not in out and "no verdict" not in out
 
 
-def test_baseline_compare_same_inputs_for_base_and_head_print_no_change_lines():
-    head = str(BASELINE_PAIR / "base.yaml")
+def test_baseline_compare_same_inputs_for_base_and_head_print_no_change_lines(pair):
+    head = str(pair / "base.yaml")
     argv = ["check", head, "--compare-to", head, "--servo", "feetech.sts3215"]
-    assert " -> " not in plain(runner.invoke(app, argv).output)
+    out = plain(runner.invoke(app, argv).output)
+    assert " -> " not in out and "no verdict" not in out
 
 
-def test_baseline_compare_github_format_annotates_each_changed_check():
-    argv = ["check", str(BASELINE_PAIR / "head.yaml"), "--compare-to"]
-    argv += [str(BASELINE_PAIR / "base.yaml"), "--format", "github"]
+def test_baseline_compare_github_format_annotates_each_changed_check(pair):
+    argv = ["check", str(pair / "head.yaml"), "--compare-to"]
+    argv += [str(pair / "base.yaml"), "--format", "github"]
     got = plain(runner.invoke(app, argv).output)
     assert "::error::devices/dev.imu/drives_joint: GO -> NO-GO" in got
 
@@ -3008,7 +3253,9 @@ def _plan_flag_case(tmp_path, effort):
     from test_checks import _arm_contract
 
     lock, plan = tmp_path / "arm.yaml", tmp_path / "plan.yaml"
-    save_contract(_arm_contract(effort), lock)
+    arm = _arm_contract(effort)  # its model in the lock only: a.urdf is never written
+    model = arm.model.model_copy(update={"source": "lockfile"})
+    save_contract(arm.model_copy(update={"model": model}), lock)
     plan.write_text("segments:\n  - name: reach\n    pose: {shoulder: 0.0}\n")
     return lock, plan
 
@@ -3021,17 +3268,34 @@ def test_plan_flag_shows_the_hold_torque_warning_only_with_the_plan(tmp_path):
     assert "hold_torque" not in without
 
 
+def test_accepted_row_from_the_plan_flag_is_named_only_in_a_run_without_the_plan(tmp_path):
+    lock, plan = _plan_flag_case(tmp_path, 5.0)
+    gap = "plan/segments/reach/hold_torque/shoulder"
+    found = json.loads(runner.invoke(app, ["check", str(lock), "--plan", str(plan), "--json", "-"]).stdout)
+    observed = next(f["observed"] for f in found["findings"] if f["quantity"] == gap)
+    change = [{"path": "accepted", "value": [{"id": gap, "observed": observed, "reason": "known"}], "source": "s", "witness": "sam"}]  # fmt: skip
+    changes = tmp_path / "changes.yaml"
+    changes.write_text(json.dumps(change))
+    assert runner.invoke(app, ["apply", str(lock), str(changes)]).exit_code == 0
+    args = ["check", str(lock), "--all"]
+    assert STALE_LINE not in plain(runner.invoke(app, [*args, "--plan", str(plan)]).output)
+    out = plain(runner.invoke(app, args).output)
+    assert f"{STALE_LINE}{gap} (accepted at {observed}): no check in this run reports it." in out
+    assert "if it comes from a check that did not run this time" in out
+
+
 def test_plan_flag_unreadable_plan_exits_2_in_one_line(tmp_path):
     lock, _ = _plan_flag_case(tmp_path, 5.0)
     result = runner.invoke(app, ["check", str(lock), "--plan", str(tmp_path / "gone.yaml")])
-    assert result.exit_code == 2
+    assert result.exit_code == 2 and "no verdict" not in plain(result.output)
     assert len(plain(result.output).strip().splitlines()) == 1
 
 
 def test_plan_flag_gives_the_compare_to_base_run_the_same_plan(tmp_path):
     lock, plan = _plan_flag_case(tmp_path, 5.0)
     argv = ["check", str(lock), "--compare-to", str(lock), "--plan", str(plan)]
-    assert " -> " not in plain(runner.invoke(app, argv).output)
+    out = plain(runner.invoke(app, argv).output)
+    assert " -> " not in out and "no verdict" not in out
 
 
 @pytest.mark.parametrize("name", ["a:b:c:d.yaml", "[red]x.yaml"])
@@ -4093,6 +4357,72 @@ def test_a_mesh_outside_the_package_folder_is_not_called_missing(tmp_path, monke
     assert "1 mesh file was missing or not inside the robot's package folder; its bytes" in out and "../m.stl exists, but outside the robot's package folder" in out, out
 
 
+def test_sibling_package_meshes_missing_from_an_old_lock_say_re_lock_not_move(tmp_path, monkeypatch):
+    for name in ("a", "b"):
+        (tmp_path / name / "meshes").mkdir(parents=True)
+        (tmp_path / name / "package.xml").write_text(f"<package><name>{name}</name></package>")
+    (tmp_path / "b" / "meshes" / "m.stl").write_text("solid x\nendsolid x\n")
+    urdf = (FIXTURES / "testbot.urdf").read_text().replace(
+        '<link name="sensor_mount"/>',
+        '<link name="sensor_mount"><visual><geometry><mesh filename="package://b/meshes/m.stl"/>'
+        "</geometry></visual></link>",
+    )
+    (tmp_path / "a" / "robot.urdf").write_text(urdf)
+    monkeypatch.chdir(tmp_path)
+    lock = tmp_path / "a" / "lockwire.yaml"
+    runner.invoke(app, ["start", "a/robot.urdf", "--out", str(lock), "--no-check"])
+    text = lock.read_text()
+    assert "external_assets" in text  # this version records the sibling mesh
+    lock.write_text(re.sub(r"\n  external_assets:\n(?:  .*\n)+?(?=  \S|\S|$)", "\n", text))
+    assert "external_assets" not in lock.read_text()
+    out = plain(runner.invoke(app, ["check", str(lock), "--all"]).output)
+    assert "in a sibling package was not recorded at lock" in out, out
+    assert "start a/robot.urdf" in out and "move the meshes" not in out
+    assert "exists, but outside" not in out
+    runner.invoke(app, ["start", "a/robot.urdf", "--out", str(lock), "--force", "--no-check"])
+    again = plain(runner.invoke(app, ["check", str(lock), "--all"]).output)
+    assert "model/meshes" not in again and "not found" not in again, again
+
+
+@pytest.mark.parametrize("n", [1, 2])
+def test_old_lock_sibling_mesh_line_agrees_in_number_and_old_accepts_still_count(tmp_path, monkeypatch, n):
+    for name in ("a", "b"):
+        (tmp_path / name / "meshes").mkdir(parents=True)
+        (tmp_path / name / "package.xml").write_text(f"<package><name>{name}</name></package>")
+    visuals = ""
+    for i in range(n):
+        (tmp_path / "b" / "meshes" / f"m{i}.stl").write_text("solid x\nendsolid x\n")
+        visuals += (
+            f'<visual><geometry><mesh filename="package://b/meshes/m{i}.stl"/></geometry></visual>'
+        )
+    urdf = (FIXTURES / "testbot.urdf").read_text().replace(
+        '<link name="sensor_mount"/>', f'<link name="sensor_mount">{visuals}</link>'
+    )
+    (tmp_path / "a" / "robot.urdf").write_text(urdf)
+    monkeypatch.chdir(tmp_path)
+    lock = tmp_path / "a" / "lockwire.yaml"
+    runner.invoke(app, ["start", "a/robot.urdf", "--out", str(lock), "--no-check"])
+    text = lock.read_text()
+    lock.write_text(re.sub(r"\n  external_assets:\n(?:  .*\n)+?(?=  \S|\S|$)", "\n", text))
+    found = {
+        f["quantity"]: f["observed"]
+        for f in json.loads(runner.invoke(app, ["check", str(lock), "--json", "-"]).stdout)["findings"]
+    }
+    one = "1 mesh file in a sibling package was not recorded at lock (this lock predates recording them); its bytes are not compared"
+    many = f"{n} mesh files in a sibling package were not recorded at lock (this lock predates recording them); their bytes are not compared"
+    assert found["model/meshes"] == (one if n == 1 else many)
+    # a row accepted under the old one-file wording still covers the finding
+    old = one.replace("was not", "were not").replace("; its", "; their")
+    with lock_appender(lock) as f:
+        f.write(
+            "accepted:\n- id: model/meshes\n"
+            f"  observed: {json.dumps(old if n == 1 else many)}\n  reason: known\n"
+            "  provenance:\n    witness: Maya Chen\n    source: review\n    locked_at: 2026-11-01\n"
+        )
+    after = json.loads(runner.invoke(app, ["check", str(lock), "--json", "-"]).stdout)["findings"]
+    assert "model/meshes" not in {f["quantity"] for f in after}
+
+
 def test_a_plan_step_missing_a_key_names_it_as_missing(tmp_path):
     from lockwire.start_operation import EXAMPLES
 
@@ -4186,3 +4516,785 @@ def test_missing_inputs_wrap_on_a_terminal_like_the_other_lines(tmp_path, monkey
     lines = strip_ansi(runner.invoke(app, ["check"]).output).splitlines()
     start = lines.index("Missing inputs (what to add to get more from this check):")
     assert all(len(line) <= 60 for line in lines[start:]), lines[start:]
+
+
+def test_relock_keeps_what_was_declared(tmp_path):
+    from test_start_operation import assert_declared_kept, declared_turtlebot
+
+    model, lock = declared_turtlebot(tmp_path)
+    result = runner.invoke(app, ["start", str(model), "--out", str(lock), "--force", "--no-check"])
+    assert result.exit_code == 0, result.output
+    assert_declared_kept(lock)
+
+
+def test_relock_mass_sets_the_existing_budget_and_a_failed_mass_takes_the_update_back(tmp_path):
+    from test_start_operation import _arm_urdf
+
+    model, lock = _arm_urdf(tmp_path / "robot.urdf"), tmp_path / "lockwire.yaml"
+    start = ["start", str(model), "--out", str(lock), "--no-check", "--witness", "sam"]
+    assert runner.invoke(app, [*start, "--mass", "3 kg"]).exit_code == 0
+    _arm_urdf(model, mass=1.5)
+    result = runner.invoke(app, [*start, "--force", "--mass", "4 kg"])
+    assert result.exit_code == 0, result.output
+    assert "set the mass budget to 4 kg" in plain(result.output)
+    (budget,) = load_contract(lock).budgets
+    assert budget.nominal.value == 4 and budget.limit.value == pytest.approx(4.2)
+    before = lock.read_bytes()
+    _arm_urdf(model, mass=1.75)
+    failed = runner.invoke(app, [*start, "--force", "--mass", "4 kg", "--tolerance-pct", "-1"])
+    assert failed.exit_code == 1 and lock.read_bytes() == before  # not half done
+
+
+@pytest.mark.parametrize("flags", [["--force"], ["--force", "--fresh"], []], ids=["update", "fresh", "first"])
+def test_relock_mass_that_is_bad_is_refused_before_anything_is_written(tmp_path, flags):
+    from test_start_operation import _arm_urdf
+
+    model, lock = _arm_urdf(tmp_path / "robot.urdf"), tmp_path / "lockwire.yaml"
+    start = ["start", str(model), "--out", str(lock), "--no-check", "--witness", "sam"]
+    if flags:
+        assert runner.invoke(app, start).exit_code == 0
+        _arm_urdf(model, mass=1.5)
+    before = lock.read_bytes() if flags else None
+    result = runner.invoke(app, [*start, *flags, "--mass", "-1 kg"])
+    assert result.exit_code != 0 and "--mass must be a positive mass" in plain(result.output)
+    assert (lock.read_bytes() if lock.exists() else None) == before
+
+
+def test_relock_mass_failing_after_the_update_leaves_nothing_to_redo(tmp_path, monkeypatch):
+    from lockwire import edit, start_operation
+    from test_start_operation import _arm_urdf
+
+    model, lock = _arm_urdf(tmp_path / "robot.urdf"), tmp_path / "lockwire.yaml"
+    start = ["start", str(model), "--out", str(lock), "--no-check", "--witness", "sam"]
+    assert runner.invoke(app, start).exit_code == 0
+    edit.add_entry(lock, "battery", {"capacity": "74 Wh"}, source="s", witness="sam")
+    before, journal = lock.read_bytes(), edit._journal_load(lock)
+    _arm_urdf(model, mass=1.5)
+
+    def broken(*args, **kwargs):
+        raise ValueError("the mass step broke")
+
+    monkeypatch.setattr(start_operation, "add_mass_check", broken)
+    assert runner.invoke(app, [*start, "--force", "--mass", "4 kg"]).exit_code == 1
+    assert lock.read_bytes() == before and edit._journal_load(lock)["undo"] == journal["undo"]
+    with pytest.raises(edit.EditRefusal, match="nothing to redo"):
+        edit.redo_edit(lock)
+
+
+_REFUSED_MASS_STARTS = {
+    "witness": ["--force", "--witness", "Claude", "--source", "datasheet"],
+    "absolute-source": ["--force", "--witness", "sam", "--source", "/etc/hosts"],
+    "fresh": ["--force", "--fresh", "--witness", "Claude"],
+}
+
+
+@pytest.mark.parametrize("case", list(_REFUSED_MASS_STARTS))
+def test_a_refused_start_force_mass_leaves_the_lock_and_its_undo_steps_as_they_were(tmp_path, case):
+    from lockwire import edit
+    from test_start_operation import _arm_urdf
+
+    model, lock = _arm_urdf(tmp_path / "robot.urdf"), tmp_path / "lockwire.yaml"
+    start = ["start", str(model), "--out", str(lock), "--no-check"]
+    first = [*start, "--witness", "Maria Lopez", "--source", "datasheet", "--mass", "3 kg"]
+    assert runner.invoke(app, first).exit_code == 0
+    edit.add_entry(lock, "battery", {"capacity": "74 Wh"}, source="s", witness="Maria Lopez")
+    before, journal = lock.read_bytes(), edit._journal_path(lock).read_bytes()
+    out = runner.invoke(app, [*start, "--mass", "4 kg", *_REFUSED_MASS_STARTS[case]])
+    text = " ".join(plain(out.output).split())
+    assert out.exit_code == 1 and text.startswith("start failed:") and "bug in lockwire" not in text, text
+    assert lock.read_bytes() == before and edit._journal_path(lock).read_bytes() == journal
+    assert runner.invoke(app, ["undo", str(lock)]).exit_code == 0 and lock.read_bytes() != before
+    assert runner.invoke(app, ["redo", str(lock)]).exit_code == 0 and lock.read_bytes() == before
+    assert runner.invoke(app, ["undo", str(lock)]).exit_code == 0
+    assert runner.invoke(app, ["undo", str(lock)]).exit_code == 0  # the mass step is still there to undo
+
+
+@pytest.mark.parametrize("case", ["witness", "absolute-source"])
+def test_a_refused_mass_step_after_a_real_model_update_puts_the_lock_and_its_undo_steps_back(tmp_path, case):
+    from lockwire import edit
+    from test_start_operation import _arm_urdf
+
+    model, lock = _arm_urdf(tmp_path / "robot.urdf"), tmp_path / "lockwire.yaml"
+    start = ["start", str(model), "--out", str(lock), "--no-check"]
+    first = [*start, "--witness", "Maria Lopez", "--source", "datasheet", "--mass", "3 kg"]
+    assert runner.invoke(app, first).exit_code == 0
+    edit.add_entry(lock, "battery", {"capacity": "74 Wh"}, source="s", witness="Maria Lopez")
+    before, journal = lock.read_bytes(), edit._journal_path(lock).read_bytes()
+    _arm_urdf(model, mass=1.5)  # the model changed, so the update step really writes
+    out = runner.invoke(app, [*start, "--mass", "4 kg", *_REFUSED_MASS_STARTS[case]])
+    assert out.exit_code == 1 and "bug in lockwire" not in plain(out.output), out.output
+    assert lock.read_bytes() == before and edit._journal_path(lock).read_bytes() == journal
+    assert runner.invoke(app, ["undo", str(lock)]).exit_code == 0 and lock.read_bytes() != before
+    assert runner.invoke(app, ["redo", str(lock)]).exit_code == 0 and lock.read_bytes() == before
+
+
+def test_a_refused_mass_step_leaves_a_lock_someone_else_wrote_in_between_as_it_is(tmp_path, monkeypatch):
+    from lockwire import edit, start_operation
+    from test_start_operation import _arm_urdf
+
+    model, lock = _arm_urdf(tmp_path / "robot.urdf"), tmp_path / "lockwire.yaml"
+    start = ["start", str(model), "--out", str(lock), "--no-check", "--witness", "sam"]
+    assert runner.invoke(app, [*start, "--mass", "3 kg"]).exit_code == 0
+    _arm_urdf(model, mass=1.5)
+    outside = {}
+
+    def other_process_writes_then_refuses(path, *args, **kwargs):
+        edit.add_entry(path, "battery", {"capacity": "74 Wh"}, source="s", witness="Pat Lee")
+        outside["bytes"], outside["journal"] = path.read_bytes(), edit._journal_path(path).read_bytes()
+        raise ValueError("the mass step was refused")
+
+    monkeypatch.setattr(start_operation, "add_mass_check", other_process_writes_then_refuses)
+    out = runner.invoke(app, [*start, "--force", "--mass", "4 kg"])
+    text = " ".join(plain(out.output).split())
+    assert out.exit_code == 1 and "the mass step was refused" in text, text
+    assert "the lockfile changed while this command ran, so it was left as it is." in text
+    assert lock.read_bytes() == outside["bytes"] and edit._journal_path(lock).read_bytes() == outside["journal"]
+
+
+def test_a_refused_start_force_mass_on_a_lock_with_no_steps_says_why_and_changes_nothing(tmp_path):
+    from test_start_operation import _arm_urdf
+
+    model, lock = _arm_urdf(tmp_path / "robot.urdf"), tmp_path / "lockwire.yaml"
+    start = ["start", str(model), "--out", str(lock), "--no-check"]
+    assert runner.invoke(app, start).exit_code == 0
+    before = lock.read_bytes()
+    out = runner.invoke(app, [*start, "--force", "--mass", "4 kg", "--witness", "Claude"])
+    text = " ".join(plain(out.output).split())
+    assert out.exit_code == 1 and "--witness must name a real person" in text, text
+    assert "bug in lockwire" not in text and lock.read_bytes() == before
+
+
+def test_one_undo_after_start_force_mass_restores_the_old_lock_byte_for_byte(tmp_path):
+    from test_start_operation import _arm_urdf
+
+    model, lock = _arm_urdf(tmp_path / "robot.urdf"), tmp_path / "lockwire.yaml"
+    start = ["start", str(model), "--out", str(lock), "--no-check", "--witness", "sam"]
+    assert runner.invoke(app, [*start, "--mass", "3 kg"]).exit_code == 0
+    old = lock.read_bytes()
+    _arm_urdf(model, mass=1.5)
+    assert runner.invoke(app, [*start, "--force", "--mass", "4 kg"]).exit_code == 0
+    assert lock.read_bytes() != old
+    assert runner.invoke(app, ["undo", str(lock)]).exit_code == 0
+    assert lock.read_bytes() == old
+    assert runner.invoke(app, ["redo", str(lock)]).exit_code == 0
+    assert runner.invoke(app, ["undo", str(lock)]).exit_code == 0 and lock.read_bytes() == old
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows chmod sets only the read-only bit")
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root can write a read-only file")
+@pytest.mark.parametrize("door", ["declare", "start-force", "start-fresh", "init-force", "undo", "start-blank"])
+def test_a_read_only_lock_is_not_replaced_by_the_command_line(tmp_path, door):
+    from test_start_operation import _arm_urdf
+
+    model, lock = _arm_urdf(tmp_path / "robot.urdf"), tmp_path / "lockwire.yaml"
+    start = ["start", str(model), "--out", str(lock), "--no-check", "--witness", "sam"]
+    assert runner.invoke(app, [*start, "--mass", "3 kg"]).exit_code == 0
+    declare = ["declare", str(lock), "budgets/bud.mass/nominal", "--source", "s", "--witness", "sam"]
+    assert runner.invoke(app, [*declare[:3], "3.5 kg", *declare[3:]]).exit_code == 0
+    _arm_urdf(model, mass=1.5)
+    args = {
+        "declare": [*declare[:3], "4 kg", *declare[3:]],
+        "start-force": [*start, "--force"],
+        "start-fresh": [*start, "--force", "--fresh"],
+        "init-force": ["init", str(model), "--out", str(lock), "--force"],
+        "undo": ["undo", str(lock)],
+        "start-blank": ["start", "--blank", "-o", str(lock), "--force"],
+    }[door]
+    lock.chmod(0o400)
+    before = lock.read_bytes()
+    try:
+        result = runner.invoke(app, args)
+    finally:
+        lock.chmod(0o644)
+    assert result.exit_code != 0 and "lockwire.yaml is read-only" in plain(result.output)
+    assert "chmod u+w lockwire.yaml" in plain(result.output)
+    assert lock.read_bytes() == before
+
+
+def test_start_force_mass_folds_only_when_its_own_budget_step_wrote(tmp_path, monkeypatch):
+    import lockwire.start_operation as ops
+    from lockwire import edit
+    from test_start_operation import _arm_urdf
+
+    model, lock = _arm_urdf(tmp_path / "robot.urdf"), tmp_path / "lockwire.yaml"
+    start = ["start", str(model), "--out", str(lock), "--no-check", "--witness", "sam"]
+    assert runner.invoke(app, [*start, "--mass", "3 kg"]).exit_code == 0
+    old = lock.read_bytes()
+    _arm_urdf(model, mass=1.5)
+    real = ops.start_contract
+
+    def update_then_foreign_write(*args, **kwargs):
+        done = real(*args, **kwargs)  # the update's own step, then another terminal's step
+        edit.apply_changes(lock, [edit.Change("budgets/bud.mass/nominal", "3.5 kg", "s", "sam")])
+        return done
+
+    monkeypatch.setattr(ops, "start_contract", update_then_foreign_write)
+    monkeypatch.setattr(ops, "add_mass_check", lambda *a, **k: None)  # its budget step writes nothing
+    assert runner.invoke(app, [*start, "--force", "--mass", "4 kg"]).exit_code == 0
+    after_foreign = lock.read_bytes()
+    assert runner.invoke(app, ["undo", str(lock)]).exit_code == 0
+    assert lock.read_bytes() != after_foreign != old  # one undo took back only the other step
+    assert runner.invoke(app, ["undo", str(lock)]).exit_code == 0 and lock.read_bytes() == old
+
+
+def test_start_force_mass_does_not_fold_when_its_update_wrote_nothing(tmp_path, monkeypatch):
+    import lockwire.start_operation as ops
+    from lockwire import edit
+    from test_start_operation import _arm_urdf
+
+    model, lock = _arm_urdf(tmp_path / "robot.urdf"), tmp_path / "lockwire.yaml"
+    start = ["start", str(model), "--out", str(lock), "--no-check", "--witness", "sam"]
+    assert runner.invoke(app, [*start, "--mass", "3 kg"]).exit_code == 0
+    old = lock.read_bytes()
+    real = ops.add_mass_check
+
+    def foreign_write_then_budget(*args, **kwargs):  # another terminal's step lands before ours
+        edit.apply_changes(lock, [edit.Change("budgets/bud.mass/tolerance_pct", "9", "s", "sam")])
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(ops, "start_contract", lambda *a, **k: {"written": True})  # the update changes nothing
+    monkeypatch.setattr(ops, "add_mass_check", foreign_write_then_budget)
+    assert runner.invoke(app, [*start, "--force", "--mass", "4 kg"]).exit_code == 0
+    done = lock.read_bytes()
+    assert runner.invoke(app, ["undo", str(lock)]).exit_code == 0
+    assert old != lock.read_bytes() != done  # one undo took back only the budget step, not the other writer's
+    assert runner.invoke(app, ["undo", str(lock)]).exit_code == 0 and lock.read_bytes() == old
+
+
+def test_relock_fresh_writes_the_lock_a_first_start_writes(tmp_path):
+    from test_start_operation import declared_turtlebot
+
+    model, lock = declared_turtlebot(tmp_path)
+    first = tmp_path / "first.yaml"
+    assert runner.invoke(app, ["start", str(model), "--out", str(first), "--no-check"]).exit_code == 0
+    result = runner.invoke(app, ["start", str(model), "--out", str(lock), "--force", "--fresh", "--no-check"])
+    assert result.exit_code == 0, result.output
+    assert lock.read_bytes() == first.read_bytes() and load_contract(lock).topology is None
+
+
+def test_two_findings_on_one_id_can_both_be_accepted_and_a_third_accept_is_refused(
+    tmp_path, monkeypatch
+):
+    monkeypatch.chdir(tmp_path)
+    assert runner.invoke(app, ["start", "--example", "arm-power"]).exit_code == 0
+    declare = ["declare", "lockwire.yaml", "devices/dev.esp32/radio_on", "true"]
+    declare += ["--source", "w", "--witness", "me"]
+    assert runner.invoke(app, declare).exit_code == 0
+    wire = "topology/wires/w.bus-data"
+    first = runner.invoke(app, ["accept", wire, "--reason", "strap is tied off", "--witness", "me"])
+    second = runner.invoke(app, ["accept", wire, "--reason", "radio stays off", "--witness", "me"])
+    assert first.exit_code == 0 and second.exit_code == 0, second.output
+    assert "replaced" not in plain(second.output)
+    lock = (tmp_path / "lockwire.yaml").read_text()
+    assert lock.count(f"id: {wire}") == 2
+    out = plain(runner.invoke(app, ["check", "--all"]).output)
+    assert out.count(f"accepted: {wire}") == 2 and f"warning {wire}" not in out
+    third = runner.invoke(app, ["accept", wire, "--reason", "again", "--witness", "me"])
+    assert third.exit_code == 2 and "already accepted" in plain(third.output)
+    assert (tmp_path / "lockwire.yaml").read_text().count(f"id: {wire}") == 2
+
+
+def _model_check(tmp_path, monkeypatch, *argv):
+    monkeypatch.chdir(tmp_path)
+    result = runner.invoke(app, ["check", *argv])
+    return result, plain(result.output)
+
+
+def test_check_model_file_beside_a_lock_of_it_says_so_and_prints_no_lock_hint(
+    tmp_path, monkeypatch
+):
+    shutil.copy(FIXTURES / "testbot.urdf", tmp_path / "testbot.urdf")
+    monkeypatch.chdir(tmp_path)
+    assert runner.invoke(app, ["start", "testbot.urdf", "--no-check"]).exit_code == 0
+    first, _ = _model_check(tmp_path, monkeypatch, "testbot.urdf")
+    model = tmp_path / "testbot.urdf"
+    model.write_text(model.read_text().replace('<mass value="1.2"/>', '<mass value="9.9"/>', 1))
+    result, text = _model_check(tmp_path, monkeypatch, "testbot.urdf")
+    assert result.exit_code == first.exit_code
+    assert "no lockfile yet" not in text and "Lock it" not in text, text
+    assert "1 model check (the model file alone)" in text, text
+    said = "Only the model file was checked. lockwire.yaml records this model; to compare with it"
+    assert said + " run: lockwire check" in text
+    assert runner.invoke(app, ["check"]).exit_code == 1  # the lock itself says NO-GO
+
+
+def test_check_model_file_hint_stays_when_the_lock_beside_it_is_of_another_model_or_unreadable(
+    tmp_path, monkeypatch
+):
+    shutil.copy(FIXTURES / "testbot.urdf", tmp_path / "testbot.urdf")
+    shutil.copy(FIXTURES / "testbot.urdf", tmp_path / "other.urdf")
+    monkeypatch.chdir(tmp_path)
+    assert runner.invoke(app, ["start", "testbot.urdf", "--no-check"]).exit_code == 0
+    _, text = _model_check(tmp_path, monkeypatch, "other.urdf")
+    assert "no lockfile yet" in text and "Lock it so CI catches drift" in text, text
+    assert "records this model" not in text
+    (tmp_path / "lockwire.yaml").write_text("not: [a lock")
+    _, text = _model_check(tmp_path, monkeypatch, "testbot.urdf")
+    assert "no lockfile yet" in text and "Lock it so CI catches drift" in text, text
+    (tmp_path / "lockwire.yaml").unlink()
+    _, text = _model_check(tmp_path, monkeypatch, "testbot.urdf")
+    assert "no lockfile yet" in text and "Lock it so CI catches drift" in text, text
+
+
+def test_lock_hint_after_check_keeps_xacro_arg_mass_and_source(tmp_path, monkeypatch):
+    shutil.copy(FIXTURES / "xacro_args.urdf.xacro", tmp_path / "arm.urdf.xacro")
+    shutil.copy(FIXTURES / "testbot.urdf", tmp_path / "testbot.urdf")
+    args = ["arm.urdf.xacro", "--xacro-arg", "name=a", "--xacro-arg", "arm_type=b"]
+    _, text = _model_check(tmp_path, monkeypatch, *args)
+    hint = "lockwire start arm.urdf.xacro --xacro-arg name=a --xacro-arg arm_type=b"
+    assert f"Lock it so CI catches drift: {hint}" in text, text
+    _, text = _model_check(
+        tmp_path, monkeypatch, "testbot.urdf", "--mass", "1.5 kg", "--source", "datasheet p3",
+        "--tolerance-pct", "2", "--witness", "me",
+    )  # fmt: skip
+    hint = "lockwire start testbot.urdf --mass '1.5 kg' --source 'datasheet p3' --tolerance-pct 2.0 --witness me"
+    assert f"Lock it so CI catches drift: {hint}" in text, text
+
+
+def _doc(result):
+    return json.loads(result.stdout[result.stdout.index("{") :])
+
+
+def _tally(doc):
+    found = [f for f in doc["findings"] if not f["advice_unsourced"]]
+    count = lambda sev: sum(f["severity"] == sev for f in found)  # noqa: E731
+    return {
+        "violation": count("violation"),
+        "warning": count("warning"),
+        "not_scored": count("not_scored"),
+        "advice": len(doc["findings"]) - len(found),
+    }
+
+
+def test_baseline_json_describes_the_gate_decision_the_terminal_prints(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    assert runner.invoke(app, ["start", "--example", "arm-power", "--no-check"]).exit_code == 0
+    assert runner.invoke(app, ["check", "--write-baseline", "base.json"]).exit_code == 1
+    result = runner.invoke(app, ["check", "--baseline", "base.json", "--json", "-"])
+    text = plain(result.output)
+    doc = _doc(result)
+    assert result.exit_code == 0 and "GO: no new findings since base.json" in text
+    assert (doc["exit_code"], doc["verdict"]) == (0, "GO")
+    assert doc["counts"] == _tally(doc)
+    assert doc["headline"] == "No new findings since base.json (5 unchanged)"
+
+
+def _legged_baseline(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    shutil.copy(FIXTURES / "anymal_d.urdf", "anymal_d.urdf")
+    assert runner.invoke(app, ["start", "anymal_d.urdf", "--no-check"]).exit_code == 0
+    assert runner.invoke(app, ["check", "--write-baseline", "base.json"]).exit_code == 0
+    return Path("base.json")
+
+
+def _baseline_json(_=None):
+    result = runner.invoke(app, ["check", "--baseline", "base.json", "--json", "-"])
+    return result, _doc(result)
+
+
+def test_baseline_in_an_older_wording_does_not_report_the_finding_as_new(tmp_path, monkeypatch):
+    base = _legged_baseline(tmp_path, monkeypatch)
+    same, same_doc = _baseline_json(None)
+    text = base.read_text()
+    assert '"centre of mass at ' in text
+    base.write_text(text.replace('"centre of mass at ', '"CoM at '))  # as 0.5.1 wrote it
+    result, doc = _baseline_json(None)
+    assert result.exit_code == same.exit_code == 0
+    assert "no new findings since base.json" in plain(runner.invoke(app, ["check", "--baseline", "base.json"]).output)
+    assert doc["headline"] == same_doc["headline"] and doc["counts"] == same_doc["counts"]
+
+
+def test_baseline_row_that_differs_for_real_is_still_new(tmp_path, monkeypatch):
+    base = _legged_baseline(tmp_path, monkeypatch)
+    base.write_text(base.read_text().replace('"centre of mass at ', '"CoM at ').replace("318 mm", "999 mm"))
+    out = plain(runner.invoke(app, ["check", "--baseline", "base.json"]).output)
+    assert "no new findings" not in out and "(new since base.json)" in _baseline_json(None)[1]["headline"]
+
+
+def test_quiet_strict_line_and_json_say_the_decision_the_process_exits_with(tmp_path, monkeypatch):
+    result = _quadruped_check(tmp_path, monkeypatch, "--strict", "-q")
+    doc = _doc(result)
+    first = plain(result.output).lstrip().splitlines()[0]
+    assert result.exit_code == 1 and first.startswith("NO-GO"), first
+    assert (doc["exit_code"], doc["verdict"]) == (1, "NO-GO")
+    assert "Nothing stops you" not in doc["headline"]
+
+
+def test_check_json_without_a_gate_option_keeps_its_meaning(tmp_path, monkeypatch):
+    loose = _doc(_quadruped_check(tmp_path, monkeypatch))
+    assert loose["exit_code"] == 0 and loose["verdict"] == "GO_WITH_NOTES"
+    assert loose["headline"].startswith("Nothing stops you")
+
+
+def test_baseline_covering_part_of_the_run_json_matches_terminal_and_findings(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    assert runner.invoke(app, ["start", "--example", "arm-power", "--no-check"]).exit_code == 0
+    assert runner.invoke(app, ["check", "--write-baseline", "base.json"]).exit_code == 1
+    full = _doc(runner.invoke(app, ["check", "--json", "-"]))
+    violation = next(f["quantity"] for f in full["findings"] if f["severity"] == "violation")
+    base = json.loads(Path("base.json").read_text())
+    base["findings"] = [f for f in base["findings"] if f["id"] != violation]  # one is new
+    Path("base.json").write_text(json.dumps(base))
+    result = runner.invoke(app, ["check", "--baseline", "base.json", "--json", "-"])
+    text = plain(result.output)
+    doc = _doc(result)
+    assert result.exit_code == 1 and "NO-GO: 1 violation(s)" in text, text
+    assert (doc["exit_code"], doc["verdict"]) == (1, "NO-GO")
+    assert doc["headline"] == "Don't power it on yet - 1 thing does not add up (new since base.json)"
+    assert doc["counts"] == _tally(doc) and doc["counts"]["violation"] == 2
+
+
+@pytest.mark.parametrize(
+    "shape",
+    ["box -1 1 1", "box 0 0 0", "sphere -0.5", "cylinder 0.1 -1", "cylinder 0 1"],
+)
+def test_add_link_refuses_a_shape_that_cannot_exist(tmp_path, shape):
+    lock = _blank_lock(tmp_path)
+    before = lock.read_bytes()
+    out = _edit("add", "link", str(lock), "--name", "a", "--shape", shape, "--mass", "1 kg")
+    assert out.exit_code != 0 and "must be above zero" in plain(out.output), out.output
+    assert lock.read_bytes() == before
+
+
+def test_add_joint_refuses_a_moving_joint_with_no_direction(tmp_path):
+    lock = _robot(tmp_path, "base", "arm")
+    before = lock.read_bytes()
+    zero = ["add", "joint", str(lock), "--name", "j", "--type", "revolute", "--parent", "base"]
+    out = _edit(*zero, "--child", "arm", "--axis", "0 0 0")
+    assert out.exit_code != 0 and "not all zero" in plain(out.output), out.output
+    assert lock.read_bytes() == before
+    fixed = ["add", "joint", str(lock), "--name", "f", "--type", "fixed", "--parent", "base"]
+    assert _edit(*fixed, "--child", "arm", "--axis", "0 0 0").exit_code == 0
+
+
+_ASSISTANT_WITNESSES = [
+    "Claude Code", "Claude Opus 5", "claude-opus", "Claude Sonnet 4.5", "claude 4", "GPT-5",
+    "gpt 4o", "ChatGPT", "Anthropic", "OpenAI", "Copilot", "Gemini", "Codex", "assistant",
+    "bot", "LLM", "AI", "Sonnet", "Opus", "haiku", "Claude (Anthropic)", "GPT5", "o3", "Cursor",
+    "Gemini 2.5 Pro", "an AI assistant",
+]  # fmt: skip
+_PERSON_WITNESSES = ["Claude Dupont", "Claude Monet", "Pat Lee", "Sunny Bot-Smith", "Ai Tanaka", "human", "Devin Booker", "Max Planck", "Gemini Ruiz", "李雷"]
+
+
+@pytest.mark.parametrize("witness", _ASSISTANT_WITNESSES)
+def test_declare_refuses_an_assistants_name_as_the_witness(tmp_path, witness):
+    lock = tmp_path / "d.yaml"
+    lock.write_bytes(X500_CONTRACT.read_bytes())
+    before = lock.read_bytes()
+    args = ["declare", str(lock), "topology/battery/chemistry", "lifepo4", "--source", "s"]
+    out = runner.invoke(app, [*args, "--witness", witness])
+    assert out.exit_code != 0 and "must name a real person" in plain(out.output), out.output
+    assert lock.read_bytes() == before
+
+
+@pytest.mark.parametrize("witness", _PERSON_WITNESSES)
+def test_declare_accepts_a_person_as_the_witness(tmp_path, witness):
+    lock = tmp_path / "d.yaml"
+    lock.write_bytes(X500_CONTRACT.read_bytes())
+    args = ["declare", str(lock), "topology/battery/chemistry", "lifepo4", "--source", "s"]
+    out = runner.invoke(app, [*args, "--witness", witness])
+    assert out.exit_code == 0, out.output
+
+
+def _hand_written_bad_lock(tmp_path):
+    """A lock that already holds a box of [-1, 1, 1] on link base, as an old file can."""
+    lock = _blank_lock(tmp_path)
+    assert _edit("add", "link", str(lock), "--name", "base", "--shape", "box 1 1 1").exit_code == 0
+    text = lock.read_text().replace("- 1.0\n            - 1.0\n            - 1.0", "- -1.0\n            - 1.0\n            - 1.0")
+    assert text != lock.read_text()
+    lock.write_text(text)
+    return lock
+
+
+def test_one_more_identical_bad_shape_is_refused_but_other_edits_go_through(tmp_path):
+    lock = _hand_written_bad_lock(tmp_path)
+    assert load_contract(lock).model.links[0].geometry[0].size[0] == -1.0  # still loads
+    before = lock.read_bytes()
+    more = ["add", "shape", str(lock), "--link", "base", "--shape", "box -1 1 1"]
+    out = _edit(*more)
+    assert out.exit_code != 0 and "must be above zero" in plain(out.output), out.output
+    assert lock.read_bytes() == before
+    assert _edit("add", "link", str(lock), "--name", "arm").exit_code == 0  # unrelated edit
+    assert _edit("add", "shape", str(lock), "--link", "base", "--shape", "box 1 1 1").exit_code == 0
+
+
+def test_renaming_a_link_that_holds_a_bad_shape_is_not_a_new_bad_shape(tmp_path):
+    lock = _hand_written_bad_lock(tmp_path)
+    out = _edit("rename", "link", "base", "base2", str(lock), "--source", "s", "--witness", "me")
+    assert out.exit_code == 0, plain(out.output)
+    assert load_contract(lock).model.links[0].name == "base2"
+    again = _edit("add", "shape", str(lock), "--link", "base2", "--shape", "box -1 1 1")
+    assert again.exit_code != 0 and "must be above zero" in plain(again.output)  # one more: refused
+
+
+def test_renaming_a_joint_with_a_zero_axis_is_not_a_new_bad_axis(tmp_path):
+    lock = _robot(tmp_path, "a", "b")
+    fixed = ["add", "joint", str(lock), "--type", "fixed", "--parent", "a"]
+    assert _edit(*fixed, "--name", "j1", "--child", "b").exit_code == 0
+    lock.write_text(lock.read_text().replace("type: fixed", "type: revolute\n      axis: [0, 0, 0]"))
+    out = _edit("rename", "joint", "j1", "j2", str(lock), "--source", "s", "--witness", "me")
+    assert out.exit_code == 0, plain(out.output)
+    assert [j.name for j in load_contract(lock).model.joints] == ["j2"]
+
+
+def test_a_second_identical_zero_axis_joint_is_refused(tmp_path):
+    lock = _robot(tmp_path, "a", "b", "c")
+    fixed = ["add", "joint", str(lock), "--type", "fixed", "--parent", "a"]
+    assert _edit(*fixed, "--name", "j1", "--child", "b").exit_code == 0
+    text = lock.read_text()
+    assert "axis" not in text.split("joints:")[1]  # a fixed joint has none: make it a bad one
+    lock.write_text(text.replace("type: fixed", "type: revolute\n      axis: [0, 0, 0]"))
+    before = lock.read_bytes()
+    args = ["add", "joint", str(lock), "--type", "revolute", "--parent", "a", "--axis", "0 0 0"]
+    out = _edit(*args, "--name", "j2", "--child", "c")
+    assert out.exit_code != 0 and "not all zero" in plain(out.output), out.output
+    assert lock.read_bytes() == before
+
+
+def test_a_default_witness_that_is_a_model_name_says_where_it_is_set(tmp_path, monkeypatch):
+    config = tmp_path / "w.toml"
+    config.write_text('witness = "Claude Opus 5"\n')
+    monkeypatch.setenv("LOCKWIRE_WITNESS_CONFIG", str(config))
+    lock = tmp_path / "d.yaml"
+    lock.write_bytes(X500_CONTRACT.read_bytes())
+    before = lock.read_bytes()
+    args = ["declare", str(lock), "topology/battery/chemistry", "lifepo4", "--source", "s"]
+    out = runner.invoke(app, args)
+    text = " ".join(plain(out.output).split())
+    assert out.exit_code != 0 and "(default)" not in text, text
+    assert f"the default witness set in {config} is 'Claude Opus 5', which is not a person's name" in text
+    assert "pass --witness with your own name, or change that default" in text
+    assert lock.read_bytes() == before
+    assert runner.invoke(app, [*args, "--witness", "Pat Lee"]).exit_code == 0  # a given name wins
+
+
+@pytest.mark.parametrize("user", ["bot", "claude-code", "claude", "you"])
+def test_start_with_a_login_name_the_rule_refuses_writes_nothing_and_says_so(tmp_path, monkeypatch, user):
+    import getpass
+
+    monkeypatch.setattr(getpass, "getuser", lambda: user)
+    monkeypatch.chdir(tmp_path)
+    urdf = tmp_path / "r.urdf"
+    urdf.write_bytes((Path(__file__).parent / "fixtures" / "gripper_mimic.urdf").read_bytes())
+    out = runner.invoke(app, ["start", str(urdf), "--mass", "1 kg"])
+    text = " ".join(plain(out.output).split())
+    assert out.exit_code == 1, out.output
+    assert f"this computer's user name is '{user}', which is not a person's name" in text
+    assert "pass --witness with your own name" in text and "must name a real person" not in text
+    assert not (tmp_path / "lockwire.yaml").exists()
+    typed = runner.invoke(app, ["start", str(urdf), "--mass", "1 kg", "--witness", user])
+    assert typed.exit_code == 1 and f"--witness must name a real person, not '{user}'" in plain(typed.output)
+    blank = runner.invoke(app, ["start", "--blank", "b.yaml"])  # takes no witness at all
+    assert blank.exit_code == 0, blank.output
+
+
+def _payload_model(tmp_path):
+    from test_start_operation import _arm_urdf
+
+    return _arm_urdf(tmp_path / "robot.urdf")
+
+
+@pytest.mark.parametrize("user", ["claude", "you"])
+def test_check_payload_with_a_login_name_the_rule_refuses_says_it_came_from_this_computer(tmp_path, monkeypatch, user):
+    monkeypatch.setenv("LOCKWIRE_WITNESS_CONFIG", str(tmp_path / "none.toml"))
+    monkeypatch.setenv("LOGNAME", user)
+    monkeypatch.setenv("USER", user)
+    monkeypatch.chdir(tmp_path)
+    model = _payload_model(tmp_path)
+    out = runner.invoke(app, ["check", str(model), "--payload", "2 kg", "--at", "arm"])
+    text = " ".join(plain(out.output).split())
+    assert out.exit_code == 2, out.output
+    assert f"this computer's user name is '{user}', which is not a person's name" in text, text
+    assert "pass --witness with your own name" in text and "must name a real person" not in text
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["robot.urdf"]
+
+
+def test_start_mass_with_a_typed_blank_witness_is_refused_and_leaving_it_out_still_signs(tmp_path, monkeypatch):
+    monkeypatch.setenv("LOCKWIRE_WITNESS_CONFIG", str(tmp_path / "none.toml"))
+    monkeypatch.setenv("LOGNAME", "pat")
+    monkeypatch.setenv("USER", "pat")
+    monkeypatch.chdir(tmp_path)
+    model = _payload_model(tmp_path)
+    out = runner.invoke(app, ["start", str(model), "--mass", "5 kg", "--witness", ""])
+    text = " ".join(plain(out.output).split())
+    assert out.exit_code == 1 and "--witness is missing" in text, text
+    assert not (tmp_path / "lockwire.yaml").exists()
+    # an existing lock stays byte for byte
+    assert runner.invoke(app, ["start", str(model), "--mass", "5 kg", "--witness", "Pat Lee"]).exit_code == 0
+    before = (tmp_path / "lockwire.yaml").read_bytes()
+    journal_path = tmp_path / ".lockwire.yaml.lockwire-undo.json"
+    journal = journal_path.read_bytes()
+    again = runner.invoke(app, ["start", str(model), "--force", "--mass", "6 kg", "--witness", ""])
+    assert again.exit_code == 1 and (tmp_path / "lockwire.yaml").read_bytes() == before
+    assert journal_path.read_bytes() == journal  # nothing was written, so nothing needed putting back
+    # `check` throws its lock away: an empty --witness there runs as it always did
+    checked = runner.invoke(app, ["check", str(model), "--mass", "5 kg", "--witness", ""])
+    named = runner.invoke(app, ["check", str(model), "--mass", "5 kg", "--witness", "Pat Lee"])
+    assert checked.exit_code == named.exit_code and "--witness is missing" not in plain(checked.output)
+    # leaving --witness out signs with the computer's user name, as before
+    (tmp_path / "lockwire.yaml").unlink()
+    assert runner.invoke(app, ["start", str(model), "--mass", "5 kg"]).exit_code == 0
+    assert "witness: pat" in (tmp_path / "lockwire.yaml").read_text()
+
+
+def test_start_with_a_model_name_as_the_default_witness_says_where_it_is_set(tmp_path, monkeypatch):
+    config = tmp_path / "w.toml"
+    config.write_text('witness = "Claude Opus 5"\n')
+    monkeypatch.setenv("LOCKWIRE_WITNESS_CONFIG", str(config))
+    monkeypatch.chdir(tmp_path)
+    urdf = tmp_path / "r.urdf"
+    urdf.write_bytes((Path(__file__).parent / "fixtures" / "gripper_mimic.urdf").read_bytes())
+    out = runner.invoke(app, ["start", str(urdf), "--mass", "1 kg"])
+    assert out.exit_code == 1 and "the default witness set in" in " ".join(plain(out.output).split())
+    assert not (tmp_path / "lockwire.yaml").exists()
+
+
+def test_start_another_model_says_the_lock_records_a_different_one(tmp_path, testbot_urdf):
+    first = tmp_path / "first.urdf"
+    other = tmp_path / "other.urdf"
+    first.write_text(testbot_urdf.read_text())
+    other.write_text(testbot_urdf.read_text())
+    lock = tmp_path / "lockwire.yaml"
+    assert runner.invoke(app, ["start", str(first), "--out", str(lock), "--no-check"]).exit_code == 0
+    same = runner.invoke(app, ["start", str(first), "--out", str(lock), "--no-check"])
+    assert (
+        same.exit_code == 0 and "kept as is" in same.output and "not the model" not in same.output
+    )
+    out = runner.invoke(app, ["start", str(other), "--out", str(lock), "--no-check"])
+    text = " ".join(plain(out.output).split())
+    assert out.exit_code == 0 and "kept as is" in text
+    assert "other.urdf is not the model this lockfile records (first.urdf)." in text
+    assert "--out for a second lockfile" in text
+    assert str(tmp_path) not in text.split("other.urdf is not")[1]
+
+
+def test_start_another_model_names_a_web_link_whole_when_the_lock_records_one(tmp_path, testbot_urdf):
+    first = tmp_path / "first.urdf"
+    first.write_text(testbot_urdf.read_text())
+    lock = tmp_path / "lockwire.yaml"
+    assert runner.invoke(app, ["start", str(first), "--out", str(lock), "--no-check"]).exit_code == 0
+    link = "https://example.com/robots/other.urdf"
+    lock.write_text(lock.read_text().replace("source: first.urdf", f"source: {link}"))
+    first.with_name("other.urdf").write_text(testbot_urdf.read_text())
+    out = runner.invoke(app, ["start", str(first.with_name("other.urdf")), "--out", str(lock), "--no-check"])
+    text = " ".join(plain(out.output).split())
+    assert f"other.urdf is not the model this lockfile records ({link})." in text
+
+
+def _start_kept_line(tmp_path, monkeypatch, setup):
+    """`start first.urdf` over a lock made by `setup`: (exit code, whitespace-folded output)."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "first.urdf").write_text(
+        (Path(__file__).parent / "fixtures" / "testbot.urdf").read_text()
+    )
+    for argv in setup:
+        assert runner.invoke(app, argv).exit_code == 0
+    out = runner.invoke(app, ["start", "first.urdf", "--no-check"])
+    return out.exit_code, " ".join(plain(out.output).split())
+
+
+KEPT = (
+    "lockwire.yaml already exists: kept as is. Pass --force to update it from the model file "
+    "(what you declared is kept), or --force --fresh to start over."
+)
+
+
+def test_start_a_model_over_a_blank_lock_with_nothing_in_it_only_says_kept(tmp_path, monkeypatch):
+    code, text = _start_kept_line(tmp_path, monkeypatch, [["start", "--blank"]])
+    assert (code, text) == (0, KEPT)
+
+
+def test_start_a_model_over_a_blank_lock_with_a_link_only_says_kept(tmp_path, monkeypatch):
+    add = ["add", "link", "lockwire.yaml", "--name", "base"]
+    add += ["--source", "test", "--witness", "Test"]
+    code, text = _start_kept_line(tmp_path, monkeypatch, [["start", "--blank"], add])
+    assert (code, text) == (0, KEPT)
+
+
+def test_start_a_model_over_an_example_lock_only_says_kept(tmp_path, monkeypatch):
+    code, text = _start_kept_line(tmp_path, monkeypatch, [["start", "--example", "arm-power"]])
+    assert (code, text) == (0, KEPT)
+
+
+READ_JSON = {
+    "check": ["check", "arm.yaml", "--json", "-"],
+    "plan": ["plan", "arm.yaml", "plan.yaml", "--json", "-"],
+    "what-if": ["what-if", "arm.yaml", "--change", "budgets/bud.supply-12v-stall/limit=70 W", "--source", "s", "--json", "-"],
+    "diff": ["diff", "HEAD", "--file", "arm.yaml", "--json"],
+    "log": ["log", "--json", "--", "arm.yaml"],
+    "blame": ["blame", "arm.yaml", "--json"],
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("name", READ_JSON)
+def test_read_commands_print_json_that_parses(name, tmp_path, monkeypatch):
+    examples = Path(lockwire.__file__).parent / "examples" / "arm"
+    shutil.copy(examples / "contract.yaml", tmp_path / "arm.yaml")
+    shutil.copy(examples / "plan.yaml", tmp_path / "plan.yaml")
+    shutil.copy(examples / "so101_new_calib.urdf", tmp_path / "so101_new_calib.urdf")  # the lock's model
+    monkeypatch.chdir(tmp_path)
+    for step in (["init", "-q"], ["add", "arm.yaml"], ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-qm", "x"]):
+        subprocess.run(["git", *step], check=True)  # fmt: skip
+    result = runner.invoke(app, READ_JSON[name])
+    assert result.exit_code in (0, 1), result.output
+    assert isinstance(json.loads(result.stdout), (dict, list)), result.stdout
+
+
+@pytest.mark.parametrize(
+    ("extra", "code"),
+    [([], 0), (["--exit-code"], 0)],
+    ids=["no-repository", "no-repository-exit-code"],
+)
+def test_diff_json_outside_a_repository_is_json_and_exits_as_before(
+    extra, code, tmp_path, monkeypatch
+):
+    shutil.copy(Path(lockwire.__file__).parent / "examples" / "arm" / "contract.yaml", tmp_path / "arm.yaml")
+    monkeypatch.chdir(tmp_path)
+    result = runner.invoke(app, ["diff", "HEAD", "--file", "arm.yaml", "--json", *extra])
+    assert result.exit_code == code, result.output
+    document = json.loads(result.stdout)
+    assert document["changed"] is False
+    assert document["reason"] == "not a git repository: nothing to compare against"
+
+
+def test_diff_json_with_the_lock_missing_at_the_ref_is_json_and_keeps_its_exit_code(
+    tmp_path, monkeypatch
+):
+    shutil.copy(Path(lockwire.__file__).parent / "examples" / "arm" / "contract.yaml", tmp_path / "arm.yaml")
+    monkeypatch.chdir(tmp_path)
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
+    for step in (["init", "-q"], ["commit", "-q", "--allow-empty", "-m", "x"], ["add", "arm.yaml"], ["commit", "-qm", "y"]):
+        subprocess.run([*git, *step], check=True)  # fmt: skip
+    for extra, code in (([], 0), (["--exit-code"], 1)):
+        result = runner.invoke(app, ["diff", "HEAD~1", "--file", "arm.yaml", "--json", *extra])
+        assert result.exit_code == code, result.output
+        assert json.loads(result.stdout)["reason"] == "arm.yaml did not exist at HEAD~1"
+
+
+
+def test_model_name_add_model_and_add_device_take_the_part_name(tmp_path):
+    lock = tmp_path / "l.yaml"
+    assert runner.invoke(app, ["start", "--example", "rover", "--out", str(lock)]).exit_code == 0
+    common = ["--source", "datasheet", "--witness", "Pat"]
+    fam = ["add", "family", str(lock), "--id", "fam.t", "--name", "Test family", *common]
+    assert runner.invoke(app, fam).exit_code == 0
+    model = ["add", "model", str(lock), "--id", "mdl.t", "--family", "fam.t", "--name", "Test Part 9", *common]
+    assert runner.invoke(app, model).exit_code == 0
+    assert load_contract(Path(lock)).device_model("mdl.t").name == "Test Part 9"
+    device = ["add", "device", str(lock), "--id", "dev.u", "--owner", "you", "--family", "fam.u"]
+    device += ["--model", "mdl.u", "--model-name", "Unit Two", *common]
+    assert runner.invoke(app, device).exit_code == 0
+    got = load_contract(Path(lock))
+    families = {f.id: f.name for f in got.families}
+    assert got.device_model("mdl.u").name == "Unit Two" and families["fam.u"] != "Unit Two"  # --name stays the family's
+    bad = runner.invoke(app, ["add", "model", str(lock), "--id", "mdl.v", "--family", "fam.t", "--name", " ", *common])
+    assert bad.exit_code == 2 and "the part's name" in plain(bad.output)
+
+
+def test_model_name_a_catalog_pick_records_the_catalog_name(tmp_path):
+    lock = str(tmp_path / "l.yaml")
+    assert runner.invoke(app, ["start", "--example", "rover", "--out", lock]).exit_code == 0
+    args = ["add", "device", lock, "--part", "rpi.pi5", "--rail", "rail.controller-5v"]
+    assert runner.invoke(app, args).exit_code == 0
+    model = next(m for m in load_contract(Path(lock)).device_models if m.id == "mdl.rpi-pi5")
+    assert model.name == "Raspberry Pi 5"

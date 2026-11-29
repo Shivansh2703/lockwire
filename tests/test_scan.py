@@ -128,7 +128,7 @@ def test_route_d_contract_is_refused_for_unresolved_owner(tmp_path):
     contract_path = tmp_path / "route-d-contract.yaml"
     with contract_path.open("w") as output:
         YAML().dump(
-            contract.model_dump(mode="json", exclude_none=True),
+            {**contract.model_dump(mode="json", exclude_none=True), "lockfile_end": "complete"},
             output,
         )
 

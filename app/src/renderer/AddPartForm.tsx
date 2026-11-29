@@ -3,6 +3,7 @@ import { useRef, useState } from "react";
 import type { AddPartPayload, KitOption, StockOption } from "../shared/api.gen";
 import type { DeclareSubmitResult } from "./DeclareFace";
 import { Button, Disclosure, Field, Notice } from "./kit";
+import { RefusalNotice } from "./RefusalNotice";
 import { lenToMm, lenUnit, useUnits } from "./units";
 
 // Add one powered part (the served `add device`): a name, its draw in watts, the rail it sits on,
@@ -15,6 +16,8 @@ export interface AddPartSubmission {
   rail: string;
   source: string;
   witness: string;
+  /** The catalog name of the picked part; the engine keeps it on the part's model (lock format 0.8). */
+  modelName?: string;
   /** No rail fits: make this one first (typed by the user, never defaulted). */
   newRail?: { id: string; voltage: string; capacity: string };
   /** Also hang the part on a link; the device add stays, so its rail and draw are still checked. */
@@ -136,7 +139,7 @@ function StructureTab({ stock, kit, links, materials, witness, onAdd, query }: {
       <PlaceFields links={links} parent={parent} setParent={setParent} xyz={xyz} setXyz={setXyz} />
       {shown && problem && <Notice kind="error">{problem}</Notice>}
       <Button variant="primary" onClick={() => void submit()} disabled={result === "busy"}>Add part</Button>
-      {result && result !== "busy" && (result.written ? <Notice kind="info">Part added</Notice> : <Notice kind="error">{result.refusal ?? "Refused"}</Notice>)}
+      {result && result !== "busy" && (result.written ? <Notice kind="info">Part added</Notice> : <RefusalNotice>{result.refusal ?? "Refused"}</RefusalNotice>)}
     </div>
   );
 }
@@ -211,7 +214,7 @@ export function AddPartForm({ witness: prefill, catalog = EMPTY, onAdd, askWitne
     }
     setResult("busy");
     try {
-      const done = await onAdd({ id: id.trim(), draw: draw.trim(), rail: makeRail ? newId : rail.trim(), source: source.trim(), witness: witness.trim(), ...(canAttach && attachTo && { attach: { kind: "attach" as const, part: pick, name: uniqueName(pick, links), dimensions: {}, material: "", parent: attachTo, xyz: attXyz.map((v) => lenToMm(Number(v)) / 1000) as [number, number, number], witness: witness.trim(), ...(snap && (part!.frames ?? []).length > 0 && { frame: part!.frames![0] }) } }), ...(makeRail && { newRail: { id: newId, voltage: `${volt.trim()} V`, capacity: `${cap.trim()} W` } }) });
+      const done = await onAdd({ id: id.trim(), draw: draw.trim(), rail: makeRail ? newId : rail.trim(), source: source.trim(), witness: witness.trim(), ...(part && { modelName: part.name }), ...(canAttach && attachTo && { attach: { kind: "attach" as const, part: pick, name: uniqueName(pick, links), dimensions: {}, material: "", parent: attachTo, xyz: attXyz.map((v) => lenToMm(Number(v)) / 1000) as [number, number, number], witness: witness.trim(), ...(snap && (part!.frames ?? []).length > 0 && { frame: part!.frames![0] }) } }), ...(makeRail && { newRail: { id: newId, voltage: `${volt.trim()} V`, capacity: `${cap.trim()} W` } }) });
       setResult(done);
       if (!done.written && done.railKept) setRail(newId); // the rail stays: offer it in the select, never ask to make it again
       if (done.written) { setId(""); setDraw(""); setSeen([]); }
@@ -277,7 +280,7 @@ export function AddPartForm({ witness: prefill, catalog = EMPTY, onAdd, askWitne
       <Button variant="primary" onClick={() => void submit()} disabled={result === "busy"}>Add part</Button>
       {result && result !== "busy" && (result.written
         ? <Notice kind="info">Part added</Notice>
-        : <Notice kind="error">{result.refusal ?? "Refused"}</Notice>)}
+        : <RefusalNotice>{result.refusal ?? "Refused"}</RefusalNotice>)}
       <Disclosure summary="Details" open={!part || undefined}>
         <div className="declare-review">
           <Field label="Part name" placeholder="e.g. dev.servo5" aria-label="part name" value={id} onChange={text(setId)} {...f("id")} />

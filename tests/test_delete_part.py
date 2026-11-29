@@ -4,6 +4,7 @@ import shutil
 from pathlib import Path
 
 import pytest
+from conftest import lock_appender
 from fastapi.testclient import TestClient
 from typer.testing import CliRunner
 
@@ -104,10 +105,8 @@ def test_references_to_the_deleted_link_leave_with_it(tmp_path):
         add_entry(path, "link", {"name": name, "mass": "1 kg"}, source="s", witness="w1")
     joint = {"name": "elbow", "type": "fixed", "parent": "base", "child": "arm"}
     add_entry(path, "joint", joint, source="s", witness="w1")
-    path.write_text(
-        path.read_text()
-        + "collision_pairs:\n- {link1: base, link2: arm, reason: touch}\ncontacts:\n- {link: arm, xyz: [0, 0, 0]}\n"
-    )
+    with lock_appender(path) as lock:
+        lock.write("collision_pairs:\n- {link1: base, link2: arm, reason: touch}\ncontacts:\n- {link: arm, xyz: [0, 0, 0]}\n")
     delete_entry(path, "link", "arm", source="s", witness="w1")
     text = path.read_text()
     assert "collision_pairs" not in text and "contacts" not in text and "elbow" not in text

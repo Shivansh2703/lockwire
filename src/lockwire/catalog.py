@@ -47,11 +47,14 @@ NumberKind = Literal["datasheet", "source_file", "assumed"]
 
 
 def is_cited(kind: str, source: str) -> bool:
-    """The cited rule: a datasheet figure whose source names a URL that is not a retail listing."""
+    """The cited rule: a datasheet figure whose source names a URL, is not a retail listing, and
+    does not itself say the sheet names no maker (a sheet of unknown origin is not the maker's)."""
+    low = source.lower()
     return (
         kind == "datasheet"
         and bool(re.search(r"https?://", source))
-        and "retail" not in source.lower()
+        and "retail" not in low
+        and "names no maker" not in low
     )
 
 
@@ -671,6 +674,16 @@ def recognise(name: str, links: Iterable[str], model: str | None = None) -> Robo
     )
     best, runner_up = scored[0][0], scored[1][0] if len(scored) > 1 else 0.0
     return scored[0][1] if best >= 0.8 and runner_up < best else None
+
+
+def tied_rows(links: Iterable[str]) -> list[Robot]:
+    """The rows whose link names match >= 80 % and tie for best: the model fits a family
+    (every UR arm shares link names) but no one row; `--model <id>` picks one."""
+    have = set(links)
+    scored = [(len(have & set(r.fingerprint)) / len(have | set(r.fingerprint)), r) for r in load_robots()]
+    best = max((s for s, _ in scored), default=0.0)
+    tied = [r for s, r in scored if s == best]
+    return tied if best >= 0.8 and len(tied) > 1 else []
 
 
 # ---------------------------------------------------------------- pinout cards

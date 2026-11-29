@@ -1,9 +1,9 @@
 """Baked into the sim-jazzy image at /opt/lockwire.
 
-The ANYmal-only parts of the old run_e5_10.py scaffold (prepare_anymal,
+The ANYmal-only parts of the old run_sim_traces.py scaffold (prepare_anymal,
 build_squat_trajectory_yaml), turned into a small CLI so run-admission.sh can
 call them without importing a module that reads /ws at import time. No PX4
-here (cycle 1); the X500 half stays in run_e5_10.py for cycle 2.
+here (cycle 1); the X500 half stays in run_sim_traces.py for cycle 2.
 """
 
 from __future__ import annotations

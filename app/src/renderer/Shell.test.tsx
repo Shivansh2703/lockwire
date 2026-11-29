@@ -17,22 +17,38 @@ describe("Shell", () => {
     const box = document.createElement("div");
     document.body.appendChild(box);
     const root = createRoot(box);
-    act(() => root.render(<Shell mode="Declare" onModeChange={() => {}} connected cliLine="lockwire check y" robotName="QArm"><Page /></Shell>));
+    act(() => root.render(<Shell mode="Declare" onModeChange={() => {}} engine="ready" cliLine="lockwire check y" robotName="QArm"><Page /></Shell>));
     expect(box.querySelector(".kit-slot-bottom .kit-cli-text")!.textContent).toBe("lockwire declare x");
     expect(box.querySelector(".kit-slot-bottom button[title='Fit view']")).not.toBeNull();
     expect(box.querySelector(".shell-chip")!.textContent).toBe("QArm");
-    act(() => root.render(<Shell mode="Check" onModeChange={() => {}} connected locked />));
+    act(() => root.render(<Shell mode="Check" onModeChange={() => {}} engine="ready" locked />));
     expect(box.querySelector(".shell-chip")).toBeNull();
     expect(box.querySelector('[role="tab"]')).toBeNull(); // Open: no page tabs until a robot is open
-    act(() => root.render(<Shell mode="Check" onModeChange={() => {}} connected notices={<p>n</p>} />));
+    act(() => root.render(<Shell mode="Check" onModeChange={() => {}} engine="ready" notices={<p>n</p>} />));
     expect(box.querySelector<HTMLElement>(".shell-notices")!.style.maxWidth).toBe("calc(100% - 48px)"); // inside the uncovered canvas
+    expect(box.querySelector<HTMLElement>(".shell-notices")!.style.getPropertyValue("--notice-room")).toBe("calc(100% - 48px)"); // the CSS minimum never exceeds it
     act(() => root.unmount());
     box.remove();
   });
-  it("Hide panels leaves only the robot, theme, Connected and fit; one tap brings them back; the hint goes at the first touch", () => {
+  it("a notice that appears after the first paint is measured (--notices-h) without a resize, and the height drops back when it goes", () => {
+    const high = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) { return this.classList.contains("shell-notices") ? 44 : 0; });
     const box = document.body.appendChild(document.createElement("div"));
     const root = createRoot(box);
-    act(() => root.render(<Shell mode="Check" onModeChange={() => {}} connected robotName="QArm" assistant={{ open: false, onToggle: () => {} }} panels={{ open: false, onToggle: () => {} }} left={<p>parts</p>} notices={<p>note</p>}><p>panel</p></Shell>));
+    const shell = () => box.querySelector<HTMLElement>(".shell")!;
+    act(() => root.render(<Shell mode="Check" onModeChange={() => {}} engine="ready" center={<p>open</p>} />));
+    expect(shell().style.getPropertyValue("--notices-h")).toBe("0px");
+    act(() => root.render(<Shell mode="Check" onModeChange={() => {}} engine="ready" center={<p>open</p>} notices={<p>refused</p>} />));
+    expect(shell().style.getPropertyValue("--notices-h")).toBe("44px");
+    act(() => root.render(<Shell mode="Check" onModeChange={() => {}} engine="ready" center={<p>open</p>} />));
+    expect(shell().style.getPropertyValue("--notices-h")).toBe("0px");
+    act(() => root.unmount());
+    box.remove();
+    high.mockRestore();
+  });
+  it("Hide panels leaves only the robot, theme, Engine running and fit; one tap brings them back; the hint goes at the first touch", () => {
+    const box = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(box);
+    act(() => root.render(<Shell mode="Check" onModeChange={() => {}} engine="ready" robotName="QArm" assistant={{ open: false, onToggle: () => {} }} panels={{ open: false, onToggle: () => {} }} left={<p>parts</p>} notices={<p>note</p>}><p>panel</p></Shell>));
     const toggle = () => box.querySelector<HTMLButtonElement>(".kit-slot-bottomRight button")!;
     expect(box.querySelector(".shell-hint")?.textContent).toContain("pinch to zoom");
     act(() => box.querySelector(".shell-scene")!.dispatchEvent(new Event("pointerdown", { bubbles: true })));
@@ -42,11 +58,11 @@ describe("Shell", () => {
     expect(box.querySelector(".shell-notices")?.textContent).toBe("note"); // errors and Restart never hide
     expect(box.querySelector(".kit-slot-topRight")?.textContent).not.toMatch(/Assistant|Panels/);
     expect(box.querySelector("button[title='Fit view']")).not.toBeNull();
-    expect(box.textContent).toContain("Connected");
+    expect(box.textContent).toContain("Engine running");
     expect(toggle().textContent).toBe("◐ Show panels");
     act(() => toggle().click());
     expect(box.querySelector(".kit-slot-right")?.textContent).toBe("panel");
-    act(() => root.render(<Shell mode="Check" onModeChange={() => {}} connected center={<p>open</p>}><p>panel</p></Shell>));
+    act(() => root.render(<Shell mode="Check" onModeChange={() => {}} engine="ready" center={<p>open</p>}><p>panel</p></Shell>));
     expect(box.querySelector(".kit-slot-bottomRight button")).toBeNull(); // nothing to hide on the open screen
     act(() => root.unmount());
     box.remove();
@@ -57,7 +73,7 @@ describe("Shell top-right buttons", () => {
   it("the Assistant button greyed on the start screen says why", () => {
     const box = document.body.appendChild(document.createElement("div"));
     const root = createRoot(box);
-    act(() => root.render(<Shell mode="Check" onModeChange={() => {}} connected assistant={{ open: false }} />));
+    act(() => root.render(<Shell mode="Check" onModeChange={() => {}} engine="ready" assistant={{ open: false }} />));
     const b = [...box.querySelectorAll<HTMLButtonElement>(".kit-slot-topRight button")].find((x) => x.textContent === "Assistant")!;
     expect([b.disabled, b.title]).toEqual([true, "Open a robot first: the Assistant works on the robot you have open."]);
     act(() => root.unmount());
@@ -69,10 +85,10 @@ describe("Shell top-right buttons", () => {
     const root = createRoot(box);
     const a = vi.fn(), p = vi.fn();
     const top = () => [...box.querySelectorAll<HTMLButtonElement>(".kit-slot-topRight button")].map((b) => b.textContent);
-    act(() => root.render(<Shell mode="Check" onModeChange={() => {}} connected robotName="QArm" assistant={{ open: false, onToggle: a }} />));
+    act(() => root.render(<Shell mode="Check" onModeChange={() => {}} engine="ready" robotName="QArm" assistant={{ open: false, onToggle: a }} />));
     expect(top()).toContain("Assistant");
     expect(top()).not.toContain("Panels");
-    act(() => root.render(<Shell mode="Check" onModeChange={() => {}} connected robotName="QArm" assistant={{ open: false, onToggle: a }} panels={{ open: false, onToggle: p }} />));
+    act(() => root.render(<Shell mode="Check" onModeChange={() => {}} engine="ready" robotName="QArm" assistant={{ open: false, onToggle: a }} panels={{ open: false, onToggle: p }} />));
     const click = (t: string) => act(() => [...box.querySelectorAll<HTMLButtonElement>(".kit-slot-topRight button")].find((b) => b.textContent === t)!.click());
     click("Assistant");
     expect([a.mock.calls.length, p.mock.calls.length]).toEqual([1, 0]);
@@ -97,7 +113,7 @@ describe("Shell placement", () => {
     document.body.appendChild(box);
     const root = createRoot(box);
     try {
-      act(() => root.render(<Shell mode="Design" onModeChange={() => {}} connected robotName="Arm" notices={<p>note</p>}><div className="short-card">card</div></Shell>));
+      act(() => root.render(<Shell mode="Design" onModeChange={() => {}} engine="ready" robotName="Arm" notices={<p>note</p>}><div className="short-card">card</div></Shell>));
       const n = box.querySelector<HTMLElement>(".shell-notices")!, h = box.querySelector<HTMLElement>(".shell-hint")!;
       expect(n.style.maxWidth).toBe("calc(100% - 1176px)"); // sides 24 + 1152; the free rect would give 48px
       expect(n.style.left).toBe("calc(50% - 564px)");
@@ -134,5 +150,24 @@ describe("measureInset", () => {
     el.querySelector(".kit-slot-right")!.appendChild(document.createElement("div")).getBoundingClientRect = rect(960, 100, 480, 170);
     expect(measureSides(el)).toEqual({ left: 24, right: 1440 - 960 + 12 }); // banner column ends before the card's left edge
     expect(measureInset(el).right).toBe(24); // while the scene may use the space below the card
+  });
+});
+
+describe("Shell engine pill", () => {
+  it.each([
+    ["ready", "Engine running", "kit-s-go"],
+    ["starting", "Engine starting", "kit-s-muted"],
+    ["stopped", "Engine not running", "kit-s-bad"],
+  ] as const)("%s says %s, in the %s style", (engine, word, cls) => {
+    const box = document.createElement("div");
+    document.body.appendChild(box);
+    const root = createRoot(box);
+    act(() => root.render(<Shell mode="Check" onModeChange={() => {}} engine={engine} />));
+    const pill = box.querySelector<HTMLElement>(".kit-slot-bottomLeft .kit-pill")!;
+    expect(pill.textContent).toBe(word);
+    expect(pill.classList.contains(cls)).toBe(true);
+    expect(pill.classList.contains("kit-s-bad")).toBe(engine === "stopped"); // starting is never drawn as an error
+    act(() => root.unmount());
+    box.remove();
   });
 });

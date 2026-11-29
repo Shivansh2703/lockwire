@@ -1,5 +1,5 @@
 /**
- * Decode the packed geometry `lockwire`'s sidecar ships for a scene (docs/wire-format.md).
+ * Decode the packed geometry `lockwire`'s sidecar ships for a scene (the packed scene format).
  *
  * `PackedVectors` (positions, normals): little-endian int16, `value[i] = int16[i] * scale +
  * offset[i % 3]`. Normals omit `scale`/`offset` on the wire (both `null`/absent): their
@@ -35,7 +35,7 @@ function base64ToBytes(b64: string): Uint8Array {
   return bytes;
 }
 
-/** `int16[i] * scale + offset[i % 3]`, per docs/wire-format.md. Normals (no `scale`/`offset`
+/** `int16[i] * scale + offset[i % 3]`, per the packed scene format. Normals (no `scale`/`offset`
  * on the wire) fall back to the implicit `1/32767` scale and `[0, 0, 0]` offset. */
 export function decodePackedVectors(packed: PackedVectors): Float64Array {
   const bytes = base64ToBytes(packed.data);
@@ -63,7 +63,7 @@ export function decodePackedIndices(packed: PackedIndices): Uint32Array {
   return out;
 }
 
-/** A part's decoded vertex positions. `translation` is a label origin (docs/wire-format.md)
+/** A part's decoded vertex positions. `translation` is a label origin (the packed scene format)
  * and is never applied here: the positions on the wire are already world-space. */
 export function decodePartPositions(part: { positions: PackedVectors }): Float64Array {
   return decodePackedVectors(part.positions);

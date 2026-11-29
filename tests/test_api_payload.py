@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any, get_args
 
 import pytest
+from conftest import lockfile_only, model_file_missing
 from pydantic import BaseModel, ValidationError
 from typer.testing import CliRunner
 
@@ -115,6 +116,12 @@ def _contract_fixtures() -> list[Path]:
 
 
 CONTRACT_FIXTURES = _contract_fixtures()
+
+
+def _runnable(path: Path, tmp_path: Path) -> Path:
+    """A fixture lock naming a model file that is not there gives no payload: sweep its
+    lockfile-only copy instead. tests/test_strict_baseline.py pins the refusal itself."""
+    return lockfile_only(path, tmp_path) if model_file_missing(path) else path
 
 
 def _plan_file(tmp_path: Path) -> Path:
@@ -246,9 +253,9 @@ def _documents(tmp_path: Path) -> dict[str, Any]:
 
 
 @pytest.mark.parametrize("path", CONTRACT_FIXTURES, ids=lambda p: p.name)
-def test_payload_matches_every_contract_fixture(path: Path):
-    contract = load_contract(path)
-    PagePayload.model_validate(build_payload(contract, contract_path=path))
+def test_payload_matches_every_contract_fixture(path: Path, tmp_path: Path):
+    lock = _runnable(path, tmp_path)
+    PagePayload.model_validate(build_payload(load_contract(lock), contract_path=lock))
 
 
 def test_payload_matches_x500_with_its_scene():
@@ -1043,11 +1050,12 @@ def test_a_typed_figure_refuses_a_marked_kind_with_no_word():
 
 
 @pytest.mark.parametrize("path", CONTRACT_FIXTURES, ids=lambda p: p.name)
-def test_every_scene_label_across_the_fixtures_carries_both_magnitudes(path: Path):
+def test_every_scene_label_across_the_fixtures_carries_both_magnitudes(path: Path, tmp_path: Path):
     """Numeric scene labels have both typed operands; a known structural
     family-reference violation has neither numeric operand."""
-    contract = load_contract(path)
-    findings = list(run_record_checks(contract, contract_path=path))
+    lock = _runnable(path, tmp_path)
+    contract = load_contract(lock)
+    findings = list(run_record_checks(contract, contract_path=lock))
     labels = _scene_labels(contract, findings)
     structural_labels = 0
     for label in labels:
@@ -1209,12 +1217,12 @@ LENS_IDS = frozenset(get_args(LensId))
 
 
 @pytest.mark.parametrize("path", CONTRACT_FIXTURES, ids=lambda p: p.name)
-def test_every_lens_has_a_caption(path: Path):
+def test_every_lens_has_a_caption(path: Path, tmp_path: Path):
     """`Graph`'s five lenses — `off`/`health` included, not just the three the
     wiring diagram draws — each carry a non-empty `label` and `caption` off
     the payload, for every contract fixture, not only X500."""
-    contract = load_contract(path)
-    graph = build_payload(contract, contract_path=path)["graph"]
+    lock = _runnable(path, tmp_path)
+    graph = build_payload(load_contract(lock), contract_path=lock)["graph"]
     assert set(graph) == LENS_IDS, f"{path.name}: lens set drifted: {sorted(graph)}"
     uncaptioned = sorted(key for key, lens in graph.items() if not lens["caption"])
     assert not uncaptioned, f"{path.name}: lenses with no caption: {uncaptioned}"

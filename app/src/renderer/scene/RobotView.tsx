@@ -15,7 +15,8 @@ import { applyDim, applyDisplay, applyHighlight, applyIsolate, applyPose, applyT
 import { disposeJointOverlay, jointOverlay, jointOverlayObject } from "./dock";
 import { useSelectedPartId } from "./selectionStore";
 import { ghostMeshes } from "./ghost";
-import { isPosed, keepIds, useViewState } from "./viewState";
+import { linkResolver } from "./poseLink";
+import { displayedPose, isPosed, keepIds, useViewState } from "./viewState";
 
 /** A fixed joint has no motor of its own: selecting it lights both links it joins. */
 function withLinks(ids: string[], joints: RobotJoint[]): string[] {
@@ -96,10 +97,11 @@ function Frames({ joints }: { joints: RobotJoint[] }) {
 /** POSE-1: the scene follows the pose in the view state. A part of a mesh robot rides on the link it names (mount frame, else its node). */
 function Pose({ joints, links, parts }: { joints: RobotJoint[]; links: RobotLink[]; parts: unknown[] }) {
   const ctx = useScene();
-  const { pose } = useViewState();
+  const pose = displayedPose(useViewState());
   useEffect(() => {
     const own = new Map((parts as { id?: string | null; node?: string; mount_frame?: string | null }[]).map((p) => [p.id, p.mount_frame ?? p.node]));
-    applyPose(ctx, joints, pose, (m) => (m.userData.link as string | undefined) ?? (m.userData.primitive ? (m.userData.partId as string) : own.get(m.userData.partId)));
+    const link = linkResolver(joints); // a mesh file's own body names ("front-left-upper-leg") reach their link (FL_UPPER_LEG)
+    applyPose(ctx, joints, pose, (m) => (m.userData.link as string | undefined) ?? (m.userData.primitive ? (m.userData.partId as string) : link((m.userData.body as string | undefined) ?? own.get(m.userData.partId))));
   }, [ctx, joints, links, parts, pose]);
   return null;
 }
@@ -146,11 +148,13 @@ function JointAxes({ selected, joints }: { selected: string[]; joints: RobotJoin
 }
 
 export function RobotView({
-  sceneKey, parts = [], joints = [], links = [], highlight = [], selected, focus, onPick, onDropPart, lens = "off", dim = false, isolate = null, children, viewInset,
+  sceneKey, parts = [], joints = [], closing = [], links = [], highlight = [], selected, focus, onPick, onDropPart, lens = "off", dim = false, isolate = null, children, viewInset,
 }: {
   sceneKey: string;
   parts?: (ScenePart & LensedPart)[];
   joints?: RobotJoint[];
+  /** Joints that close a loop: drawn, framed and pickable like `joints`, never posed. */
+  closing?: RobotJoint[];
   links?: RobotLink[];
   highlight?: Highlight[];
   selected?: string | string[] | null;
@@ -170,17 +174,18 @@ export function RobotView({
 }) {
   const stored = useSelectedPartId();
   const skeleton = useMemo(
-    () => (parts.length === 0 && joints.length > 0 ? buildSkeleton(joints, links) : undefined),
-    [parts.length, joints, links],
+    () => (parts.length === 0 && joints.length > 0 ? buildSkeleton(joints, links, closing) : undefined),
+    [parts.length, joints, links, closing],
   );
+  const drawn = useMemo(() => (closing.length ? [...joints, ...closing] : joints), [joints, closing]);
   return (
     <Canvas parts={parts} sceneKey={sceneKey} lens={lens} skeleton={skeleton} onPick={onPick} onDropPart={onDropPart} inset={viewInset}>
       {parts.length === 0 && <Primitives links={links} />}
       <Effects highlight={highlight} selected={[(selected === undefined ? stored : selected) ?? []].flat()} focus={focus} dim={dim} joints={joints} isolate={isolate} parts={parts} />
       <Pose joints={joints} links={links} parts={parts} />
-      <Frames joints={joints} />
+      <Frames joints={drawn} />
       <Ghost />
-      <JointAxes selected={[(selected === undefined ? stored : selected) ?? []].flat()} joints={joints} />
+      <JointAxes selected={[(selected === undefined ? stored : selected) ?? []].flat()} joints={drawn} />
       {children}
     </Canvas>
   );

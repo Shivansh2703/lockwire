@@ -60,4 +60,19 @@ describe("RobotView while posed", () => {
     expect(level()).toBe("bad");
     act(() => root.unmount());
   });
+
+  it("moves a mesh body of the model file that has no id and its own name for the link (the bundled quadruped's front-left-upper-leg)", () => {
+    let ctx!: ReturnType<typeof useScene>;
+    const Grab = () => { ctx = useScene(); return null; };
+    const root = createRoot(document.createElement("div"));
+    const i16 = (v: number[]) => { const b = Buffer.alloc(v.length * 2); v.forEach((x, i) => b.writeInt16LE(x, i * 2)); return { type: "i16" as const, data: b.toString("base64"), scale: 0.0001, offset: [0, 0, 0] as [number, number, number] }; };
+    const leg = { id: null, lenses: ["off"], node: "front-left-upper-leg", positions: i16([1000, 0, 0, 2000, 0, 0, 1000, 1000, 0]), indices: { type: "u16" as const, data: Buffer.from(Uint16Array.of(0, 1, 2).buffer).toString("base64") } };
+    const hip = { name: "FL_HFE", type: "revolute", parent: "base", child: "FL_UPPER_LEG", parent_name: "Base", child_name: "Leg", position: [0, 0, 0], axis: [0, 0, 1], lower: -3, upper: 3, effort: null } as never;
+    act(() => root.render(<RobotView sceneKey="k" parts={[leg] as never} joints={[hip]}><Grab /></RobotView>));
+    const mesh = () => ctx.meshes.find((m) => !m.userData.primitive)!;
+    expect(mesh().quaternion.z).toBeCloseTo(0, 6);
+    act(() => setJointPose(hip, Math.PI / 2));
+    expect(mesh().quaternion.z).toBeCloseTo(Math.SQRT1_2, 6); // turned a quarter turn about the hip's axis
+    act(() => root.unmount());
+  });
 });

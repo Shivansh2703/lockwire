@@ -146,6 +146,17 @@ def test_zero_joint_effort_limit_warns_instead_of_violating(clean_contract):
     assert not _violations(findings)
 
 
+@pytest.mark.parametrize("effort", [0.0, -1.0])
+def test_zero_effort_limit_on_a_fixed_joint_gets_no_warning(clean_contract, effort):
+    """A fixed joint carries no torque, so an unset (0) or invalid (negative) effort is no fault."""
+    contract = _armed_joint(clean_contract)
+    contract.model.joints[0].limits.effort = effort
+    plan = Plan(steps=[JointTarget(joint="imu_mount", effort=1.0)])
+    assert [f for f in validate_plan(contract, plan) if "effort" in f.quantity]  # revolute: flagged
+    contract.model.joints[0].type = "fixed"
+    assert [f for f in validate_plan(contract, plan) if "effort" in f.quantity] == []
+
+
 def test_joint_effort_over_joint_limit_is_violation(clean_contract):
     contract = _armed_joint(clean_contract)
     plan = Plan(steps=[JointTarget(joint="imu_mount", effort=2.5)])

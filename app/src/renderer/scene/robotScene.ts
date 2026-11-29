@@ -28,19 +28,23 @@ const dist = (a: V3, b: V3) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2])
 /** Bone from each joint's parent-link origin to the joint, and joint to child-link origin
  * (zero-length ones skipped); a node per joint; a base at the root link. A leaf link with no
  * shape (a foot whose mesh files are missing) gets a bone from its origin to its centre of mass. */
-export function buildSkeleton(joints: RobotJoint[], links: RobotLink[]): Skeleton {
+export function buildSkeleton(joints: RobotJoint[], links: RobotLink[], closing: RobotJoint[] = []): Skeleton {
   const at = new Map(links.map((l) => [l.name, v3(l.position)]));
   const shaped = new Set(links.filter((l) => l.solids?.length).map((l) => l.name)); // a drawn primitive replaces the bone at that link
   const segments: Skeleton["segments"] = [];
   const nodes: Skeleton["nodes"] = [];
-  for (const j of joints) {
+  const draw = (j: RobotJoint) => {
     const p = v3(j.position);
     const parent = at.get(j.parent);
     const child = at.get(j.child);
     if (parent && !shaped.has(j.parent) && dist(parent, p) > 1e-6) segments.push({ from: parent, to: p, joint: j.name, link: j.parent });
     if (child && !shaped.has(j.child) && dist(child, p) > 1e-6) segments.push({ from: p, to: child, joint: j.name, link: j.child });
     if (j.type !== "fixed") nodes.push({ id: j.name, position: p, axis: v3(j.axis), link: j.parent });
-  }
+  };
+  joints.forEach(draw);
+  const last = segments.at(-1); // the gripper hint follows the tree's last bone
+  // A loop's closing joints (a five-bar's pin) are drawn like any joint; the tree logic below never sees them.
+  closing.forEach(draw);
   const children = new Set(joints.map((j) => j.child));
   const root = joints.find((j) => !children.has(j.parent))?.parent;
   const pts = [...nodes.map((n) => n.position), ...at.values()];
@@ -57,7 +61,6 @@ export function buildSkeleton(joints: RobotJoint[], links: RobotLink[]): Skeleto
   const moved = (link: string): boolean => { const j = byChild.get(link); return !!j && (actuated(j) || (j.type === "fixed" && moved(j.parent))); };
   const gripper = leaves.length === 1 || (leaves.length > 1 && leaves.every((j) => j.parent === leaves[0]!.parent) && moved(leaves[0]!.parent));
   const leaf = gripper ? leaves[0] : undefined;
-  const last = segments.at(-1);
   const tipAt = leaf && (at.get(leaf.child) ?? v3(leaf.position));
   const dir = last ? ([last.to[0] - last.from[0], last.to[1] - last.from[1], last.to[2] - last.from[2]] as V3) : null;
   const len = dir ? Math.hypot(...dir) : 0;

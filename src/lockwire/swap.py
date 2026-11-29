@@ -1,7 +1,9 @@
-"""Part Swap: rank catalog servos for one joint by its real gravity load, list what
+"""Part Swap: rank catalog servos for one joint by its real load, list what
 the swap does to every joint above it and write an accepted swap as one edit.
 
-Loads are `checks.gravity_loads`, the same worst-pose numbers `check` scores. A candidate's
+Loads are `checks.gravity_loads`, the same worst-pose numbers `check` scores; a leg joint the
+standing check scores uses the larger of that and its all-feet-down load at the file's pose
+(`checks.standing_sweep`, the rows `check` reads). A candidate's
 mass change rides on the joint's child link at its origin (the joint itself), as the same
 device the accepted edit writes, so preview and check cannot disagree.
 """
@@ -17,10 +19,10 @@ from pathlib import Path
 
 from ruamel.yaml.comments import CommentedMap
 
-from lockwire import units
+from lockwire import standing, units
 from lockwire import catalog as _catalog
 from lockwire.catalog import CatalogPart, load_catalog
-from lockwire.checks import _ROTARY, gravity_loads, servo_for
+from lockwire.checks import _ROTARY, gravity_loads, servo_for, standing_sweep
 from lockwire.edit import (
     EditRefusal,
     EditResult,
@@ -36,7 +38,7 @@ from lockwire.schema import (
     DeviceInstance,
     Physical,
     Quantity,
-    SCHEMA_VERSION,
+    _V07_ON,
     load_contract,
 )
 
@@ -94,6 +96,51 @@ class Preview:
     delta_g: float = 0.0
     notes: list[str] = field(default_factory=list)
     looped: bool = False  # the joint is driven inside a solved closed loop
+    basis: str | None = None  # set when the standing load is used: says so, with the in-air load
+    standing: list[str] = field(default_factory=list)  # lines shown under the header
+
+
+_NOT_SCORED = {
+    "unlimited": "it has no effort limit, which the standing check needs (give it one)",
+    "shared": "it is shared by several legs, which the standing check does not score",
+}
+
+
+def _standing(c: Contract, joint: str, path: Path | None) -> tuple[float | None, float, list[str]]:
+    """(all-feet-down load at the file's pose or None, the worst pose's, the lines to show) for a
+    joint the standing check reaches; (None, 0, []) for a robot without feet or a joint off a leg."""
+    got = standing_sweep(c, path)
+    if got is None:
+        return None, 0.0, []
+    # feet were found but not scored, or all set aside: which joints are legs is unknown
+    if reason := got["not_scored"] or standing.set_aside(got):
+        line = f"the standing load was not checked for this robot ({reason}), so these ratios use the in-air load only"
+        if got["not_scored"]:  # a legged robot: its leg joints carry more standing
+            line += "; a leg joint carries more standing than in the air"
+        return None, 0.0, [line]
+    why = next((t for k, t in _NOT_SCORED.items() if joint in got[k]), None)
+    rows = {r["case"]: r for r in got["rows"] if r["joint"] == joint}
+    alls = rows.get("all_feet")
+    if alls and alls["at_file_nm"] is None:
+        why = "the check could not solve its leg at the file's pose"
+    if why:
+        why = f"the standing load of {joint} is not known: {why}; a leg joint carries more "
+        return None, 0.0, [why + "standing than in the air, so these ratios may be too high"]
+    if alls is None:
+        return None, 0.0, []
+
+    def at(r: dict) -> str:
+        return "not solved" if r["at_file_nm"] is None else f"{r['at_file_nm']:.2f} N*m"
+
+    diag = next((r for k, r in rows.items() if k.startswith("diag_")), None)
+    one = rows.get("one_leg")
+    harder = [f"diagonal pair {at(diag)}"] * bool(diag) + [f"one leg alone {at(one)}"] * bool(one)
+    line = f"standing, from check: up to {alls['peak_nm']:.2f} N*m at the worst pose in range"
+    if harder:
+        line += f"; {' and '.join(harder)} at the file's pose" + (
+            " (one leg is an upper bound)" if diag else " (an upper bound)"
+        ) * bool(one)
+    return alls["at_file_nm"], alls["peak_nm"], [line]
 
 
 def _grams(part: CatalogPart | None) -> float | None:
@@ -209,6 +256,13 @@ def preview(
         why = _why(info) or ": a free pin of a closed loop, which no servo drives"
         raise ValueError(f"{joint}'s gravity load is not scored{why} (see 'lockwire check')")
     pv = Preview(joint, current, before[joint], [])
+    stand, worst, pv.standing = _standing(c, joint, contract_path)
+    shown = stand  # its lines and marks show whenever the check has figures for the joint
+    if stand is not None and stand <= pv.load:
+        stand = None  # the in-air load is the larger: it stays the load, as it always was
+    if stand is not None:
+        pv.basis = f"standing with all feet down at the file's pose (in the air {pv.load:.2f} N*m)"
+        pv.load = stand
     siblings = info.get("loop", {}).get(joint, ())
     runs: dict[str, dict[str, float]] = {}
     higher: set[str] = set()
@@ -278,10 +332,12 @@ def preview(
             # check fails a joint whose effort limit is above its servo's stall torque
             weak.add(p.id)
             flags.append(f"below this joint's {effort:g} N*m effort limit")
+        if shown is not None and stall.value < worst:
+            flags.append("below worst pose")
         if p.id not in public:
             flags.append("private")
-        st, ratio = status(stall.value, loads.get(joint, 0.0))
-        load = loads.get(joint, 0.0)
+        load = max(loads.get(joint, 0.0), stand or 0.0)
+        st, ratio = status(stall.value, load)
         drops = any(k.dropped for k in _knock_on(c, j, parts, before, loads, siblings))
         cand = Candidate(p.id, p.label, stall.value, grams, load, st, ratio, flags, p.name, drops)
         pv.candidates.append(cand)
@@ -302,7 +358,16 @@ def preview(
             x.mass_g,
         )
     )
+    if any("below worst pose" in x.flags for x in pv.candidates):
+        pv.standing.append(
+            "servos marked 'below worst pose' cannot hold that pose: keep the leg out of it, or "
+            f"choose one above {worst:.2f} N*m"
+        )
     if part_id is not None and part_id not in runs:
+        if part_id == current:
+            raise ValueError(
+                f"{part_id!r} is already the servo installed on {joint}; name a different one"
+            )
         raise ValueError(f"{part_id!r} is not a catalog servo with a stall torque and a mass")
     pv.chosen = next((x for x in pv.candidates if x.id == part_id), None) or (
         pv.candidates[0] if pv.candidates else None
@@ -413,7 +478,7 @@ def swap_text(
         )
         entry["owner"] = owner
         # a current lockfile records no witness for this derived part; older formats need one
-        witness = [] if contract.schema_version == SCHEMA_VERSION else [("witness", "w0")]
+        witness = [] if contract.schema_version in _V07_ON else [("witness", "w0")]
         entry["provenance"] = CommentedMap(
             [
                 *witness,
@@ -429,7 +494,7 @@ def swap_text(
         devices.insert(len(devices) if at is None else at, entry)
         if doc.get("devices") is None:
             doc["devices"] = devices
-    new_text = _dump(doc, style)
+    new_text = _dump(doc, style, None, contract_path)
     try:
         swapped = Contract.model_validate(doc)
     except Exception as error:  # noqa: BLE001 - refuse, never write an invalid file

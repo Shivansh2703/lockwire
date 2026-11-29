@@ -3,7 +3,7 @@
 // renderer's own page. The app carries no test code and reads no LOCKWIRE_E2E_* switch.
 //
 // The window stays hidden through the product's own LOCKWIRE_GATE_READY_FILE launch gate
-// (scripts/production_gates.sh uses it the same way); nothing here adds an env var to the app.
+// (the release gates use it the same way); nothing here adds an env var to the app.
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -19,15 +19,19 @@ export function witnessEnv(env, userDataDir) {
   return { ...env, LOCKWIRE_WITNESS_CONFIG: join(userDataDir, "witness.toml") };
 }
 
+/** Always isolate from the developer's real userData/logs unless the caller passed its own dir. */
+export function isolatedArgs(args) {
+  let userDataDir = args.find((a) => a.startsWith("--user-data-dir="))?.slice("--user-data-dir=".length);
+  if (userDataDir) return { args, userDataDir };
+  userDataDir = mkdtempSync(join(tmpdir(), "lockwire-e2e-ud-"));
+  return { args: [...args, `--user-data-dir=${userDataDir}`], userDataDir };
+}
+
 /** Launch the app hidden. `executablePath` = packaged binary; or pass `args: ["."], cwd` for a built tree. */
 export async function launchApp({ executablePath, args = [], cwd, env = {} }) {
   const readyFile = join(mkdtempSync(join(tmpdir(), "lockwire-e2e-")), "ready");
-  // Always isolate from the developer's real userData/logs unless the caller passed its own dir.
-  let userDataDir = args.find((a) => a.startsWith("--user-data-dir="))?.slice("--user-data-dir=".length);
-  if (!userDataDir) {
-    userDataDir = mkdtempSync(join(tmpdir(), "lockwire-e2e-ud-"));
-    args = [...args, `--user-data-dir=${userDataDir}`];
-  }
+  let userDataDir;
+  ({ args, userDataDir } = isolatedArgs(args));
   env = witnessEnv(env, userDataDir);
   const app = await _electron.launch({
     executablePath, args, cwd, timeout: 60_000,
@@ -140,8 +144,17 @@ export async function driveUrdf({ app, page, scenario, urdfPath, externalWrite, 
     if (await page.evaluate(`Boolean(document.querySelector('.overwrite-from-model'))`)) throw new Error("an unchanged model offered Update from model file");
     return { urdfScenario: scenario, noPrompt: true, screenshot: await checkpoint(app, screenshotBase, "reopen"), visible: await isVisible(app) };
   }
-  if (scenario === "stale") externalWrite();
-  await clickButton(page, "Update from model file");
+  if (scenario === "stale") {
+    // The app follows an outside edit of the open lockfile (054-47): about 300 ms after the bytes change it
+    // reloads the robot and this button goes. A person can still press inside that window, so press at once,
+    // with no actionability wait (a waited click lost the race on CI and timed out on a detached button).
+    // Two honest outcomes, both leaving the outside bytes alone: the stale write is refused in words, or the
+    // app had already followed the edit and the button was gone.
+    // The button must be there first: a drifted model that was never offered the update would otherwise pass untested.
+    await waitSelector(page, ".overwrite-from-model");
+    externalWrite();
+    await page.evaluate(`document.querySelector('.overwrite-from-model')?.click()`);
+  } else await clickButton(page, "Update from model file");
   if (scenario === "overwrite") {
     await waitSelector(page, ".overwrite-from-model", "detached");
     return { urdfScenario: scenario, screenshot: await checkpoint(app, screenshotBase, "overwrite"), visible: await isVisible(app) };
@@ -151,11 +164,15 @@ export async function driveUrdf({ app, page, scenario, urdfPath, externalWrite, 
     (function poll() {
       const error = document.querySelector('.open-face-error')?.textContent?.trim() ?? '';
       if (error.includes('changed since')) return resolve(error);
-      if (Date.now() > until) return reject(new Error('stale overwrite refusal was not rendered: ' + error + '; page text: ' + document.body.innerText.slice(0, 6000)));
+      if (Date.now() > until) {
+        // "Followed the outside edit" counts only on a live page: the button gone AND the app showing a check, the open screen or its error.
+        if (!document.querySelector('.overwrite-from-model') && document.querySelector('.check-headline, .open-face, .open-face-error')) return resolve('');
+        return reject(new Error('stale overwrite refusal was not rendered: ' + error + '; page text: ' + document.body.innerText.slice(0, 6000)));
+      }
       setTimeout(poll, 25);
     })();
   })`);
-  return { urdfScenario: scenario, renderedError, screenshot: await checkpoint(app, screenshotBase, "stale"), visible: await isVisible(app) };
+  return { urdfScenario: scenario, renderedError, followedOutsideEdit: renderedError === "", screenshot: await checkpoint(app, screenshotBase, "stale"), visible: await isVisible(app) };
 }
 
 /**

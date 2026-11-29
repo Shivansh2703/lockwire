@@ -5,12 +5,13 @@ import { basename, dirname } from "node:path";
 import { BrowserWindow, Menu, app, dialog, shell } from "electron";
 
 import { PRODUCT_NAME } from "../shared/branding";
-import { CLOSE_ROBOT_CHANNEL, SHORTCUTS_CHANNEL, THEME_CHANNEL } from "../shared/ipc-contract";
+import { CLOSE_ROBOT_CHANNEL, GUIDES_CHANNEL, SHORTCUTS_CHANNEL, THEME_CHANNEL } from "../shared/ipc-contract";
+import { guideEntries } from "./assistantGuides";
 import { EXPORTS, exportRobot, saveCopy } from "./exports";
 import { openRecentFromMenu, openRobotFromMenu, stepFromMenu } from "./ipc";
 import { logFilePath } from "./log";
 import { extraExportItems } from "./exportItems";
-import { clearRecent, closeRobot, currentRobot, recentName, recentRobots } from "./menuState";
+import { clearRecent, closeRobot, currentRobot, recentName, recentRobots, shownRefusalOnly } from "./menuState";
 
 type Item = Electron.MenuItemConstructorOptions;
 export const OFFLINE_LINE = "Lockwire works offline: checks, edits and exports run on this computer. Only the Assistant needs the internet, using your own API key.";
@@ -50,7 +51,7 @@ export function buildOpenRobotMenuItem(): Item {
 
 function recentMenu(): Item[] {
   const list = recentRobots();
-  if (list.length === 0) return [{ label: "No recent robots", enabled: false }];
+  if (list.length === 0) return [{ label: "No Recent Robots", enabled: false }];
   return [
     ...list.map((path): Item => ({
       label: recentName(path) ?? (basename(path) === "lockwire.yaml" ? basename(dirname(path)) : basename(path)),
@@ -70,15 +71,17 @@ export function buildMenu(): Menu {
   const robot = currentRobot();
   // Needs an open robot: disabled, with the reason beside it, until one is open.
   const needsRobot = robot === null ? { enabled: false, sublabel: "Open a robot first" } : {};
+  // Undo and Redo write to the lockfile on screen: off while only a refusal shows, back when a verdict does.
+  const stepGate = robot !== null && shownRefusalOnly() ? { enabled: false, sublabel: "Not while the robot cannot be read" } : needsRobot;
   const step = (label: string, command: "undo-edit" | "redo-edit", accelerator: string): Item => ({
-    label, accelerator, ...needsRobot, click: () => { const w = focused(); if (w) void undoOrRedo(w, command); },
+    label, accelerator, ...stepGate, click: () => { const w = focused(); if (w) void undoOrRedo(w, command); },
   });
   return Menu.buildFromTemplate([
     ...(mac ? [{ role: "appMenu" as const }] : []),
     { label: "File", submenu: [
       buildOpenRobotMenuItem(),
       { label: "Open Recent", submenu: recentMenu() },
-      { label: "Close robot", ...needsRobot, click: () => { closeRobot(); focused()?.webContents.send(CLOSE_ROBOT_CHANNEL); } },
+      { label: "Close Robot", ...needsRobot, click: () => { closeRobot(); focused()?.webContents.send(CLOSE_ROBOT_CHANNEL); } },
       { type: "separator" },
       { label: "Save a Copy…", accelerator: "CmdOrCtrl+Shift+S", ...needsRobot, click: () => void saveCopy(robot!) },
       { label: "Export", ...needsRobot, submenu: [...EXPORTS.map((kind): Item => ({ label: kind.label, ...needsRobot, click: () => void exportRobot(robot!, kind) })), ...(robot === null ? [] : extraExportItems(robot))] },
@@ -104,9 +107,10 @@ export function buildMenu(): Menu {
     ] },
     { role: "windowMenu" },
     { role: "help", submenu: [
-      { label: "Keyboard shortcuts", click: () => focused()?.webContents.send(SHORTCUTS_CHANNEL) },
+      { label: "Lockwire Guides", click: () => focused()?.webContents.send(GUIDES_CHANNEL, guideEntries()) },
+      { label: "Keyboard Shortcuts", click: () => focused()?.webContents.send(SHORTCUTS_CHANNEL) },
       { label: "Documentation", click: () => void shell.openExternal(DOCS_URL) },
-      { label: "Works offline", click: () => void dialog.showMessageBox({ type: "info", message: OFFLINE_LINE }) },
+      { label: "Works Offline", click: () => void dialog.showMessageBox({ type: "info", message: OFFLINE_LINE }) },
       { label: `About ${PRODUCT_NAME}`, click: () => void dialog.showMessageBox({ type: "info", message: `${PRODUCT_NAME} ${app.getVersion()}` }) },
     ] },
   ]);

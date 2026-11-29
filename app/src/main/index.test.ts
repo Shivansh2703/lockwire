@@ -19,6 +19,7 @@ vi.mock("electron", () => ({
       return Promise.resolve();
     }
     once() {}
+    webContents = { on() {} };
     static getAllWindows() {
       return [];
     }
@@ -29,6 +30,8 @@ vi.mock("./ipc", () => ({ forwardSidecarState: vi.fn(() => vi.fn()), registerIpc
 vi.mock("./security", () => ({ applySecurity: vi.fn() }));
 const writeLogLine = vi.fn();
 vi.mock("./log", () => ({ writeLogLine }));
+const cancelAll = vi.fn();
+vi.mock("./assistant", () => ({ cancelAll }));
 vi.mock("./sidecar", () => ({ startSidecar: vi.fn(), stopSidecar }));
 
 describe("the app quit path", () => {
@@ -41,6 +44,7 @@ describe("the app quit path", () => {
     expect(stopSidecar).not.toHaveBeenCalled();
     for (const cb of onHandlers["before-quit"] ?? []) cb();
     expect(stopSidecar).toHaveBeenCalledTimes(1);
+    expect(cancelAll).toHaveBeenCalledTimes(1); // quitting stops every running Assistant question
   });
 
   it("test_L72_startup_creates_the_log_and_an_unhandled_rejection_is_logged", async () => {

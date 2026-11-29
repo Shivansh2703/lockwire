@@ -1,13 +1,18 @@
 # Cited motor + prop thrust tables, consumed by `lockwire fly`. Not the contract schema.
 #
 # Each table is the maker's own bench test as printed: rows are [throttle %, thrust g, current A,
-# power W] at the stated test voltage. Read from the raw HTML of each URL on 2026-11-09 (not a
-# summary). motor_mass_g is the maker's weight excluding cables; max_continuous_a is the maker's
-# "Max Continuous Current 180S" (null where the page gives none). The cited/unverified label is
+# power W] at the stated test voltage. The first twelve tables were read from the raw HTML of each
+# URL on 2026-11-09 (not a summary). The four iflight.xing2-2207 tables were read from the maker's
+# own test-report PICTURES on 2026-11-27 by two independent readers who agreed on every digit
+# (owner rule 2026-11-27: a picture on the maker's own site, two readers, cited to the picture's
+# address and marked as read from a picture). motor_mass_g is the maker's weight excluding cables;
+# max_continuous_a is the maker's "Max Continuous Current 180S". cells, motor_mass_g and
+# max_continuous_a are null (or left out) where the maker does not print them: the pictures print
+# only an input voltage, a weight with the wire, and a peak current. The cited/unverified label is
 # worked out by the catalog rule (catalog.is_cited), never typed in.
 #
 # A lockfile names a table from its motor's device model: `thrust_table: <id>`.
-# Left out: Holybro 2216-920KV (the X500 V2 motor). Holybro publishes no thrust table for it.
+# Left out: Holybro 2216-920KV (the X500 V2 motor). Holybro publishes no thrust table for it (re-checked 2026-11-27: the docs.holybro.com X500 V2 page has none; holybro.com answered HTTP 429, so its product page was not read).
 
 tables:
 - id: tmotor.mn3508-kv700.12x4cf-4s
@@ -131,3 +136,35 @@ tables:
   note: "The power column is mechanical shaft power per motor (torque x rpm), not electrical input; not used by fly. Test voltage fell from 22.27 V at 10% to 21.57 V at 100%."
   kind: datasheet
   source: 'https://uav-en.tmotor.com/2026/Specific-purpose-motor_0126/1334.html "2810 KV900 | c9.5*5*3 | 21.57 | 100% | 38.35 | 11576 | 2345 | 481"'
+- id: iflight.xing2-2207-kv1855.gf51466-24v
+  motor: iFlight XING2 2207 1855KV
+  prop: GF51466
+  voltage_v: 24.0
+  max_continuous_a: null
+  rows: [[50, 864, 8.23, 197.5], [60, 1021, 11.86, 284.6], [70, 1208, 17.63, 423.1], [80, 1339, 22.48, 539.5], [90, 1509, 27.38, 657.1], [100, 1685, 35.08, 841.9]]
+  kind: datasheet
+  source: 'https://shop.iflight.com/image/catalog/TEST%20REPORT/XING2-2207-1855KV.png iFlight own test-report PICTURE (sha256 fde36465e93cf2bf1c8e44a83e00f088c3f2b8542eccaba0e70b41f990fe1e82), read by two independent readers on 2026-11-27 who agreed on every digit (owner rule for a picture); printed: Input Volts 24V, Weight (included wire) 31.6g, prop GF51466; 100% row: "100% | 24.0 | 35.08 | 1685 | 841.9" (throttle | V | A | g | W)'
+- id: iflight.xing2-2207-kv1855.5140-24v
+  motor: iFlight XING2 2207 1855KV
+  prop: '5140'
+  voltage_v: 24.0
+  max_continuous_a: null
+  rows: [[50, 713, 7.53, 180.7], [60, 909, 10.56, 253.4], [70, 1081, 15.36, 368.6], [80, 1231, 20.30, 487.2], [90, 1334, 26.13, 627.1], [100, 1436, 33.53, 804.7]]
+  kind: datasheet
+  source: 'https://shop.iflight.com/image/catalog/TEST%20REPORT/XING2-2207-1855KV.png iFlight own test-report PICTURE (sha256 fde36465e93cf2bf1c8e44a83e00f088c3f2b8542eccaba0e70b41f990fe1e82), read by two independent readers on 2026-11-27 who agreed on every digit (owner rule for a picture); printed: Input Volts 24V, Weight (included wire) 31.6g, prop 5140; 100% row: "100% | 24.0 | 33.53 | 1436 | 804.7" (throttle | V | A | g | W)'
+- id: iflight.xing2-2207-kv2755.gf51466-16v
+  motor: iFlight XING2 2207 2755KV
+  prop: GF51466
+  voltage_v: 16.0
+  max_continuous_a: null
+  rows: [[50, 650, 11.02, 176.3], [60, 823, 15.89, 254.2], [70, 1052, 22.01, 352.2], [80, 1242, 28.32, 453.1], [90, 1386, 33.96, 543.4], [100, 1576, 40.35, 645.6]]
+  kind: datasheet
+  source: 'https://shop.iflight.com/image/catalog/TEST%20REPORT/XING2-2207-2755KV.png iFlight own test-report PICTURE (sha256 38c95ad675a3bc53ac8fc77f2a0e9a631f3d722049e1c0e2f6cadd1025fa7c47), read by two independent readers on 2026-11-27 who agreed on every digit (owner rule for a picture); printed: Input Volts 16V, Weight 31.6g, prop GF51466; 100% row: "100% | 16.0 | 40.35 | 1576 | 645.6" (throttle | V | A | g | W)'
+- id: iflight.xing2-2207-kv2755.5140-16v
+  motor: iFlight XING2 2207 2755KV
+  prop: '5140'
+  voltage_v: 16.0
+  max_continuous_a: null
+  rows: [[50, 640, 10.30, 164.8], [60, 810, 14.65, 234.4], [70, 954, 20.47, 327.5], [80, 1008, 26.24, 419.8], [90, 1168, 32.17, 514.7], [100, 1321, 39.11, 625.8]]
+  kind: datasheet
+  source: 'https://shop.iflight.com/image/catalog/TEST%20REPORT/XING2-2207-2755KV.png iFlight own test-report PICTURE (sha256 38c95ad675a3bc53ac8fc77f2a0e9a631f3d722049e1c0e2f6cadd1025fa7c47), read by two independent readers on 2026-11-27 who agreed on every digit (owner rule for a picture); printed: Input Volts 16V, Weight 31.6g, prop 5140; 100% row: "100% | 16.0 | 39.11 | 1321 | 625.8" (throttle | V | A | g | W)'

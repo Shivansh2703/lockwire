@@ -160,7 +160,7 @@ export function startSidecar(overrides: SidecarOverrides = {}): void {
     if (state.phase === "starting") {
       setState({
         phase: "error",
-        message: `sidecar did not send its ready line within ${STARTUP_TIMEOUT_MS}ms`,
+        message: `the engine did not report ready within ${STARTUP_TIMEOUT_MS}ms`,
       });
     }
   }, STARTUP_TIMEOUT_MS);
@@ -174,11 +174,11 @@ export function startSidecar(overrides: SidecarOverrides = {}): void {
     try {
       parsed = JSON.parse(line);
     } catch {
-      setState({ phase: "error", message: "sidecar sent a malformed ready line" });
+      setState({ phase: "error", message: "the engine sent an unreadable start-up message" });
       return;
     }
     if (!isReadyLine(parsed)) {
-      setState({ phase: "error", message: "sidecar sent a malformed ready line" });
+      setState({ phase: "error", message: "the engine sent an unreadable start-up message" });
       return;
     }
     token = parsed.token;
@@ -194,9 +194,9 @@ export function startSidecar(overrides: SidecarOverrides = {}): void {
     const code = (err as NodeJS.ErrnoException).code;
     setState({
       phase: "error",
-      message: `could not start sidecar (${code ?? err.message}); check the app installation and sidecar executable`,
+      message: `could not start the engine (${code ?? err.message}); check the app installation and the engine program`,
     });
-    failPending("the sidecar could not be started");
+    failPending("the engine could not be started");
   });
 
   proc.once("exit", (code, signal) => {
@@ -208,7 +208,7 @@ export function startSidecar(overrides: SidecarOverrides = {}): void {
     child = null;
     token = null;
     setState({ phase: "stopped", code, signal });
-    failPending("the sidecar stopped");
+    failPending("the engine stopped");
   });
 }
 
@@ -227,7 +227,7 @@ export function stopSidecar(): void {
 // module at all) can extract the raw value through this module's exported surface.
 export function callSidecar(path: string, init: RequestInit = {}): Promise<Response> {
   if (state.phase !== "ready" || token === null) {
-    return Promise.reject(new Error(`sidecar is not ready (${state.phase})`));
+    return Promise.reject(new Error(`the engine is not ready (${state.phase})`));
   }
   const port = state.port;
   const controller = new AbortController();

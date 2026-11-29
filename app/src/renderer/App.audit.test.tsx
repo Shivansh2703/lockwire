@@ -20,6 +20,7 @@ let root: Root;
 beforeEach(() => {
   mockMatchMedia();
   setSelectedPartId(null);
+  localStorage.clear(); // the last robot is kept for the next launch: a test's robot must not be reopened by the next test's mount
   container = document.createElement("div");
   document.body.appendChild(container);
 });
@@ -79,21 +80,6 @@ describe("late replies for the previous robot", () => {
     await act(async () => write.resolve({ payload: { undone: true } }));
     expect(openLockfile).not.toHaveBeenCalled(); // was the bug: A's refresh replaced B
     expect(container.textContent).not.toContain("Robot A");
-  });
-
-  it.skip("robot A's history reply landing after robot B is open is not shown for B", async () => {
-    const histA = deferred<unknown>();
-    const getHistory = vi.fn(({ contract }: { contract: string }) => contract === "/a.yaml" ? histA.promise
-      : Promise.resolve([{ sha: "bbb", author: "AuthorBee", date: "2026-11-01", message: "B only", verdict: "GO", fact_diff: null }]));
-    const openLockfile = vi.fn().mockResolvedValue(doc("/b.yaml", { ...NOGO, robot: "Robot B" }));
-    mount({ startFromUrdf: () => Promise.resolve(picked(doc("/a.yaml"))), getContractPage: ({ contract }: { contract: string }) => Promise.resolve({ ...PAGE, revision: contract }), openLockfile, getHistory });
-    await act(async () => button("Open robot")!.click());
-    await act(async () => button("Re-check")!.click());
-    await act(async () => histA.resolve([{ sha: "aaa", author: "AuthorAay", date: "2026-10-01", message: "A only commit", verdict: "GO", fact_diff: null }]));
-    goMode(container, "Docs");
-    act(() => [...container.querySelectorAll("label.kit-seg-opt")].find((b) => b.textContent === "History")!.querySelector("input")!.click());
-    expect(container.textContent).not.toContain("AuthorAay"); // was the bug: no load guard on getHistory
-    expect(container.textContent).toContain("AuthorBee");
   });
 });
 
@@ -231,6 +217,50 @@ describe("late history replies after a robot switch", () => {
     expect(container.textContent).toContain("AuthorBee");
   });
 
+  it("a refused history reply shows the engine's line in the drawer, not the git line", async () => {
+    await openAThenB({ getHistory: () => Promise.resolve({ refusal: "the model file x500.urdf is missing, so there is no verdict; put it back, or re-lock" }) });
+    showHistory();
+    expect(container.textContent).toContain("the model file x500.urdf is missing, so there is no verdict; put it back, or re-lock");
+    expect(container.textContent).not.toContain("not a git repository");
+  });
+
+  it.each([
+    ["a refusal", { refusal: "the model file a.urdf is missing, so there is no verdict" }, "the model file a.urdf is missing"],
+    ["rows", HIST("AuthorAay"), "AuthorAay"],
+  ])("robot A's %s is gone while robot B's history reply is still pending", async (_name, replyA, shownA) => {
+    const histB = deferred<unknown>();
+    await openAThenB({ getHistory: ({ contract }: { contract: string }) => contract === "/a.yaml" ? Promise.resolve(replyA) : histB.promise });
+    showHistory();
+    expect(container.textContent).not.toContain(shownA);
+    expect(container.textContent).not.toContain("not a git repository"); // no reply yet is not "no repository"
+    await act(async () => histB.resolve(HIST("AuthorBee")));
+    expect(container.textContent).toContain("AuthorBee");
+  });
+
+  it("a history reply that has not landed shows no git line, then the rows when it does", async () => {
+    const hist = deferred<unknown>();
+    await openAThenB({ getHistory: () => hist.promise });
+    showHistory();
+    expect(container.textContent).not.toContain("not a git repository");
+    expect(container.querySelector(".history-drawer-pending")).not.toBeNull();
+    await act(async () => hist.resolve(HIST("AuthorBee")));
+    expect(container.textContent).toContain("AuthorBee");
+    expect(container.querySelector(".history-drawer-pending")).toBeNull();
+  });
+
+  it("a failed history call shows our sentence and the error's message, not the git line", async () => {
+    await openAThenB({ getHistory: () => Promise.reject(new Error("engine down")) });
+    showHistory();
+    expect(container.querySelector(".history-drawer-refused")!.textContent).toBe("The history could not be read. engine down");
+    expect(container.textContent).not.toContain("not a git repository");
+  });
+
+  it("a failed history call with no message shows the sentence alone", async () => {
+    await openAThenB({ getHistory: () => Promise.reject(new Error("")) });
+    showHistory();
+    expect(container.querySelector(".history-drawer-refused")!.textContent).toBe("The history could not be read.");
+  });
+
   it("a failed history reply for robot A does not mark B's history unavailable", async () => {
     let fail: (e: Error) => void = () => undefined;
     const histA = new Promise<unknown>((_, rej) => { fail = rej; });
@@ -240,11 +270,38 @@ describe("late history replies after a robot switch", () => {
     expect(container.textContent).toContain("AuthorBee");
   });
 
-  it("robot B's history reply still lands when a newer open fails while it is pending", async () => {
+  it("a failed re-check of the shown robot drops it, and its late history reply is not shown", async () => {
     const histB = deferred<unknown>();
-    mount({ startFromUrdf: () => Promise.resolve(picked(doc("/b.yaml"))), openLockfile: vi.fn().mockRejectedValue(new Error("unreadable")), getContractPage: ({ contract }: { contract: string }) => Promise.resolve({ ...PAGE, revision: contract }), getHistory: () => histB.promise });
+    const errors = vi.spyOn(console, "error");
+    const setShownRobot = vi.fn().mockResolvedValue(null);
+    mount({ startFromUrdf: () => Promise.resolve(picked(doc("/b.yaml"))), setShownRobot,
+      openLockfile: vi.fn().mockRejectedValueOnce(new Error("the engine stopped")).mockResolvedValue(doc("/b.yaml", { ...NOGO, robot: "Robot B" })),
+      getContractPage: ({ contract }: { contract: string }) => Promise.resolve({ ...PAGE, revision: contract }),
+      getHistory: vi.fn().mockReturnValueOnce(histB.promise).mockResolvedValue(HIST("AuthorBee")) });
     await act(async () => button("Open robot")!.click());
-    await act(async () => button("Re-check")!.click()); // a newer open fails; B stays on screen
+    await act(async () => button("Re-check")!.click()); // the re-check throws: the page shows the failure and no verdict
+    expect(word()).toBeUndefined();
+    expect(container.textContent).toContain("the engine stopped");
+    // The robot's path stays named to main though no verdict shows: Retry, the file watcher and a menu Undo (whose
+    // reload re-checks this same file) are how its verdict comes back, so they must act on this robot and no other.
+    expect(setShownRobot.mock.calls.at(-1)).toEqual(["/b.yaml", true]); // true: only a refusal shows, so main's menu keeps Undo off
+    await act(async () => histB.resolve(HIST("AuthorBee")));
+    expect(container.textContent).not.toContain("AuthorBee");
+    expect(errors.mock.calls.filter(([m]) => !String(m).includes("not configured to support act"))).toEqual([]); // the kit's own act notice aside, nothing logged an error
+    await act(async () => button("Retry opening")!.click());
+    expect(word()).toBe("NO-GO");
+    showHistory();
+    expect(container.textContent).toContain("AuthorBee");
+    errors.mockRestore();
+  });
+
+  it("robot B's history reply still lands when a newer open of another robot fails while it is pending", async () => {
+    const histB = deferred<unknown>();
+    mount({ startFromUrdf: () => Promise.resolve(picked(doc("/b.yaml"))), getContractPage: ({ contract }: { contract: string }) => Promise.resolve({ ...PAGE, revision: contract }),
+      getHistory: () => histB.promise, pathForFile: () => "/other/robot.urdf", openDroppedPath: () => Promise.reject(new Error("Can't open that file.")) });
+    await act(async () => button("Open robot")!.click());
+    await act(async () => { window.dispatchEvent(Object.assign(new Event("drop", { cancelable: true }), { dataTransfer: { files: [{}] } })); }); // a dropped file of another robot is refused
+    expect(word()).toBe("NO-GO"); // B stays on screen
     await act(async () => histB.resolve(HIST("AuthorBee")));
     showHistory();
     expect(container.textContent).toContain("AuthorBee");
@@ -313,5 +370,97 @@ describe("start card when the engine failed to start", () => {
     expect(container.textContent).toContain("could not start its engine: port in use");
     expect(container.textContent).toContain("The engine is not running.");
     expect(button("Open robot")!.disabled).toBe(true);
+  });
+});
+
+// A re-check main made by itself after an outside edit says so when the verdict word changed.
+describe("outside-edit re-check notice", () => {
+  const GO: CheckFacePayload = { ...NOGO, verdict: "GO", violations: 0, warnings: 0, cards: [] };
+  const note = () => container.querySelector(".start-note")?.textContent ?? "";
+  async function opened(first: CheckFacePayload, second: CheckFacePayload) {
+    let menuCb: ((r: unknown) => void) | undefined;
+    const openLockfile = vi.fn().mockResolvedValueOnce(doc("/a.yaml", second));
+    mount({ startFromUrdf: () => Promise.resolve(picked(doc("/a.yaml", first))), openLockfile, getContractPage: () => Promise.resolve({ ...PAGE, revision: "r" }),
+      onOpenedFromMenu: (cb: (r: unknown) => void) => { menuCb = cb; return () => undefined; } });
+    await act(async () => button("Open robot")!.click());
+    return menuCb!;
+  }
+
+  it("GO to NO-GO by an outside edit shows one line", async () => {
+    const menu = await opened(GO, NOGO);
+    await act(async () => menu({ stepped: "/a.yaml", outside: true }));
+    expect(note()).toBe("Checked again after the file changed outside the app: now NO-GO, was GO.");
+  });
+
+  it("GO to GO shows none", async () => {
+    const menu = await opened(GO, GO);
+    await act(async () => menu({ stepped: "/a.yaml", outside: true }));
+    expect(note()).toBe("");
+  });
+
+  async function withLine() {
+    let menuCb: ((r: unknown) => void) | undefined;
+    let closeCb: (() => void) | undefined;
+    const openLockfile = vi.fn(({ contract }: { contract: string }) => Promise.resolve(doc(contract, contract === "/a.yaml" ? NOGO : GO)));
+    mount({ startFromUrdf: () => Promise.resolve(picked(doc("/a.yaml", GO))), openLockfile,
+      getContractPage: ({ contract }: { contract: string }) => Promise.resolve({ ...PAGE, revision: "r", robot: contract }),
+      onOpenedFromMenu: (cb: (r: unknown) => void) => { menuCb = cb; return () => undefined; },
+      onCloseRobot: (cb: () => void) => { closeCb = cb; return () => undefined; } });
+    await act(async () => button("Open robot")!.click());
+    await act(async () => menuCb!({ stepped: "/a.yaml", outside: true }));
+    expect(note()).toContain("now NO-GO, was GO");
+    return { menu: menuCb!, close: closeCb! };
+  }
+
+  it("the line goes when another robot is opened, by the menu open of an existing lockfile or a fresh start, and does not come back", async () => {
+    const { menu } = await withLine();
+    await act(async () => menu({ result: picked(doc("/b.yaml", GO)) }));
+    expect(note()).toBe("");
+    await act(async () => menu({ result: picked(doc("/a.yaml", NOGO)) }));
+    expect(note()).toBe("");
+    await act(async () => menu({ stepped: "/a.yaml", outside: true }));
+    await act(async () => menu({ result: { started: true, urdf: "/r/b.urdf", opened: doc("/b.yaml", GO), start: { path: "/b.yaml", revision: "r", written: true } } }));
+    expect(note()).not.toContain("Checked again");
+    await act(async () => menu({ result: picked(doc("/a.yaml", NOGO)) }));
+    expect(note()).not.toContain("Checked again");
+  });
+
+  it("the line goes when the same robot is reopened from the menu while it is shown: the new check replaces it", async () => {
+    const { menu } = await withLine();
+    await act(async () => menu({ result: picked(doc("/a.yaml", GO)) }));
+    expect(note()).not.toContain("Checked again");
+  });
+
+  it("two outside edits show the latest line only", async () => {
+    let menuCb: ((r: unknown) => void) | undefined;
+    const openLockfile = vi.fn().mockResolvedValueOnce(doc("/a.yaml", NOGO)).mockResolvedValueOnce(doc("/a.yaml", GO));
+    mount({ startFromUrdf: () => Promise.resolve(picked(doc("/a.yaml", GO))), openLockfile, getContractPage: () => Promise.resolve({ ...PAGE, revision: "r" }),
+      onOpenedFromMenu: (cb: (r: unknown) => void) => { menuCb = cb; return () => undefined; } });
+    await act(async () => button("Open robot")!.click());
+    await act(async () => menuCb!({ stepped: "/a.yaml", outside: true }));
+    expect(note()).toBe("Checked again after the file changed outside the app: now NO-GO, was GO.");
+    await act(async () => menuCb!({ stepped: "/a.yaml", outside: true }));
+    expect(note()).toBe("Checked again after the file changed outside the app: now GO, was NO-GO.");
+  });
+
+  it("the line goes with Close robot, and a late event for a robot no longer shown does nothing", async () => {
+    const { menu, close } = await withLine();
+    await act(async () => close());
+    expect(note()).toBe("");
+    await act(async () => menu({ stepped: "/a.yaml", outside: true }));
+    expect(note()).toBe("");
+  });
+
+  it("two outside edits show the latest line only", async () => {
+    const { menu } = await withLine();
+    await act(async () => menu({ stepped: "/a.yaml", outside: true })); // NO-GO again: same word, no new line, and the old one is replaced by the check
+    expect(note()).toBe("");
+  });
+
+  it("an Undo that changes the verdict shows none", async () => {
+    const menu = await opened(GO, NOGO);
+    await act(async () => menu({ stepped: "/a.yaml" }));
+    expect(word()).toBe("NO-GO");
+    expect(note()).toBe("");
   });
 });

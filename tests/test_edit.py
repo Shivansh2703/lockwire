@@ -8,6 +8,9 @@ import json
 import multiprocessing
 import os
 import queue
+import re
+import shutil
+import stat
 import sys
 import time
 import tomllib
@@ -532,6 +535,48 @@ def test_racing_edit_child_timeout_reports_phases_and_reaps_owned_worker(tmp_pat
     )
 
 
+def _edit_once(path: Path) -> None:
+    apply_changes(
+        path,
+        [Change("topology/rails/rail.pm02-5v/capacity", "20 W", "spec.pdf", "Pat")],
+        expected_revision=contract_revision(path),
+    )
+
+
+def test_a_lock_folder_that_is_a_link_refuses_the_write_and_writes_nothing(tmp_path, monkeypatch):
+    path = _copy(tmp_path)
+    before = path.read_bytes()
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (tmp_path / "tmp").mkdir()
+    (tmp_path / "tmp" / "lockwire-locks").symlink_to(elsewhere)
+    monkeypatch.setattr(edit.tempfile, "gettempdir", lambda: str(tmp_path / "tmp"))
+    with pytest.raises(EditRefusal, match=r"lockwire-locks is a link"):
+        _edit_once(path)
+    assert path.read_bytes() == before and list(elsewhere.iterdir()) == []
+
+
+def test_a_lock_folder_with_looser_permissions_is_tightened_to_0700(tmp_path, monkeypatch):
+    path = _copy(tmp_path)
+    (tmp_path / "tmp").mkdir()
+    folder = tmp_path / "tmp" / "lockwire-locks"
+    folder.mkdir()
+    folder.chmod(0o777)
+    monkeypatch.setattr(edit.tempfile, "gettempdir", lambda: str(tmp_path / "tmp"))
+    _edit_once(path)
+    assert stat.S_IMODE(folder.stat().st_mode) == 0o700
+
+
+def test_a_lock_folder_owned_by_another_user_is_not_trusted():
+    # Another owner cannot be made without root, so the decision is tested on a stand-in stat.
+    def fake(mode: int, uid: int) -> os.stat_result:
+        return os.stat_result((mode, 0, 0, 1, uid, 0, 0, 0, 0, 0))
+
+    assert edit._lock_folder_problem(fake(stat.S_IFDIR | 0o700, 1000), 1000) is None
+    assert "another user" in edit._lock_folder_problem(fake(stat.S_IFDIR | 0o700, 0), 1000)
+    assert "link" in edit._lock_folder_problem(fake(stat.S_IFLNK | 0o777, 1000), 1000)
+
+
 def test_pre_replace_failure_preserves_the_original_bytes(tmp_path, monkeypatch):
     path = _copy(tmp_path)
     before = path.read_bytes()
@@ -650,7 +695,12 @@ def _changed_lines(before: str, after: str) -> list[str]:
     'replace' block position-by-position and only counting pairs whose text
     actually differs gives the true confined-edit count.
     """
-    b, a = before.splitlines(), after.splitlines()
+    # a write moves an older lock to 0.8: the version line and the end line are asserted on their own
+    # (test_lockfile_end_*), so they are not counted as touched here
+    def _body(text):
+        return [x for x in text.splitlines() if not x.startswith("schema_version:") and x != "lockfile_end: complete"]
+
+    b, a = _body(before), _body(after)
     matcher = difflib.SequenceMatcher(None, b, a)
     touched: list[str] = []
     for tag, i1, i2, j1, j2 in matcher.get_opcodes():
@@ -860,6 +910,47 @@ def test_declare_cli_uses_config_default_witness_marked_on_all_surfaces(monkeypa
     assert "Priya (default)" in page
 
 
+def test_declare_cli_negative_value_says_to_put_dashes_before_it(tmp_path):
+    contract_path = tmp_path / "contract.yaml"
+    contract_path.write_text(_NO_PROVENANCE_FIXTURE, encoding="utf-8")
+    path = "devices/dev.plain.one/physical/mass"
+    flags = ["--source", "s", "--witness", "w"]
+    refused = runner.invoke(app, ["declare", str(contract_path), path, "-0.5", *flags])
+    assert refused.exit_code == 2
+    assert "Put -- before a negative value" in refused.output
+    assert "No such option" not in refused.output
+    other = runner.invoke(app, ["declare", str(contract_path), path, "1", "--bogus", *flags])
+    assert "No such option: --bogus" in other.output  # other options parse as before
+    typed = runner.invoke(app, ["declare", str(contract_path), path, *flags, "--", "-0.5"])
+    assert "No such option" not in typed.output
+
+
+def test_declare_negative_hint_only_when_the_negative_value_was_rejected(tmp_path):
+    contract_path = tmp_path / "contract.yaml"
+    contract_path.write_text(_NO_PROVENANCE_FIXTURE, encoding="utf-8")
+    path = "devices/dev.plain.one/physical/mass"
+    flags = ["--source", "s", "--witness", "w"]
+    for value in ("-0.5", "-5", "-.5"):
+        said = runner.invoke(app, ["declare", str(contract_path), path, value, *flags]).output
+        assert f"{value} reads as an option" in said, value
+    typo = runner.invoke(
+        app, ["declare", str(contract_path), path, "3", "--bogus", "--note", "-2", *flags]
+    )
+    assert "No such option: --bogus" in typo.output and "reads as an option" not in typo.output
+    fine = runner.invoke(app, ["declare", str(contract_path), path, "3 g", "--note", "-2", *flags])
+    assert fine.exit_code == 0, fine.output
+
+
+def test_declare_help_exits_0_and_the_fix_names_no_private_click():
+    import inspect
+
+    from lockwire import cli
+
+    helped = runner.invoke(app, ["declare", "--help"])
+    assert helped.exit_code == 0 and "Declare one fact" in helped.output
+    assert "_click" not in inspect.getsource(cli._DeclareCommand)
+
+
 def test_declare_cli_refuses_explicit_empty_witness_even_with_config_default(monkeypatch, tmp_path):
     """End-to-end: ``lockwire declare --witness ""`` refuses, exit 2,
     nothing written — even though a config default exists and an OMITTED
@@ -1066,7 +1157,7 @@ def test_apply_three_good_changes_one_atomic_write(tmp_path):
     ]
     result = apply_changes(contract_path, changes)
     assert result.written
-    assert len(result.lines) == 3
+    assert len([x for x in result.lines if not x.startswith("format moved")]) == 3  # the fixture is a 0.2 lock
     assert result.diff.count("--- ") == 1  # one combined diff, not three
 
     contract = load_contract(contract_path)
@@ -1446,7 +1537,7 @@ def test_one_submit_writes_one_witness_line(tmp_path):
     device = contract.device("dev.camera.oakd-lite-2")
     assert device.provenance.witness == "Maya Chen"
     assert device.provenance.source == "datasheets/oakd-lite.pdf"
-    assert len(result["lines"]) == 3
+    assert len([x for x in result["lines"] if not x.startswith("format moved")]) == 3
 
 
 def test_one_submit_refuses_existing_model_from_different_family_without_writing(tmp_path):
@@ -2546,7 +2637,7 @@ def test_a_rotation_without_a_unit_is_refused(tmp_path):
     assert "--unit is required" in str(error.value), error.value
     with pytest.raises(EditRefusal) as error:
         rotate(contract, "wrist", (0, 0, 1), unit="grad", source="n", witness="W")
-    assert "is not accepted for a rotation; give one of rad, deg" in str(error.value)
+    assert "is not accepted for a rotation: give one of rad, deg." in str(error.value)
 
     # And the unit is USED, not merely demanded: 90 deg is not 90 rad.
     rotate(
@@ -2811,6 +2902,7 @@ def test_one_field_edit_on_shipped_example_is_a_small_diff():
             p.original_text.splitlines(), p.text.splitlines(), lineterm=""
         )
         if x[:1] in "+-" and x[:3] not in ("+++", "---")
+        and not x[1:].startswith("schema_version:") and x[1:] != "lockfile_end: complete"  # the 0.8 move
     ]
     assert len(changed) <= 10, len(changed)
 
@@ -3066,6 +3158,126 @@ def _two_links(tmp_path, axis=(0.0, 0.0, 1.0)):
     joint = {"name": "elbow", "type": "revolute", "parent": "base", "child": "arm", "axis": axis}
     add_entry(path, "joint", joint, source="sketch", witness="w1")
     return path
+
+
+@pytest.mark.parametrize(
+    "axis, words",
+    [
+        (".inf", "needs three finite numbers, like 0 0 1; got inf"),
+        (".nan", "needs three finite numbers, like 0 0 1; got nan"),
+        ("-.inf", "needs three finite numbers, like 0 0 1; got -inf"),
+    ],
+)
+def test_apply_says_plainly_what_is_wrong_with_a_non_finite_axis(tmp_path, axis, words):
+    path = _two_links(tmp_path)
+    before = path.read_bytes()
+    changes = tmp_path / "changes.yaml"
+    changes.write_text(
+        f"- path: model/joints/elbow/axis\n  value: [{axis}, 0, 0]\n  source: s\n  witness: w1\n",
+        encoding="utf-8",
+    )
+    result = runner.invoke(app, ["apply", str(path), str(changes)])
+    assert result.exit_code == 2 and "Joint 'elbow'" in result.output and words in result.output, result.output
+    assert "Input should be" not in result.output and path.read_bytes() == before
+
+
+def test_apply_says_plainly_what_is_wrong_with_an_axis_of_the_wrong_length(tmp_path):
+    path = _two_links(tmp_path)
+    before = path.read_bytes()
+    changes = tmp_path / "changes.yaml"
+    changes.write_text(
+        "- path: model/joints/elbow/axis\n  value: [1, 0]\n  source: s\n  witness: w1\n", encoding="utf-8"
+    )
+    result = runner.invoke(app, ["apply", str(path), str(changes)])
+    assert result.exit_code == 2 and "axis needs three numbers, like 0 0 1; got 2" in result.output, result.output
+    assert "is missing" not in result.output and path.read_bytes() == before
+
+
+def _apply_output(tmp_path, *entries):
+    path = _two_links(tmp_path)
+    before = path.read_bytes()
+    changes = tmp_path / "changes.yaml"
+    changes.write_text(
+        "".join(f"- path: {p}\n  value: {v}\n  source: s\n  witness: w1\n" for p, v in entries),
+        encoding="utf-8",
+    )
+    result = runner.invoke(app, ["apply", str(path), str(changes)])
+    assert result.exit_code == 2 and path.read_bytes() == before, result.output
+    return result.output
+
+
+_HOLE = "[{{kind: box, size: [1,1,1], holes: [{{xyz: [0,0,0], axis: {axis}}}]}}]"
+
+
+@pytest.mark.parametrize(
+    "axis, words",
+    [
+        (".inf", "needs three finite numbers, like 0 0 1; got inf"),
+        ("[1, 0]", "needs three numbers, like 0 0 1; got 2"),
+        ("[1, 0, 0, 0]", "needs three numbers, like 0 0 1; got 4"),
+    ],
+)
+def test_a_holes_axis_is_a_links_problem_not_a_joints(tmp_path, axis, words):
+    axis = f"[{axis}, 0, 1]" if axis == ".inf" else axis
+    out = _apply_output(tmp_path, ("model/links/base/geometry", _HOLE.format(axis=axis)))
+    assert f"Link 'base': a hole's axis {words}." in out
+    assert "Joint" not in out and "None" not in out
+
+
+def test_a_bad_second_shape_names_that_shapes_problem(tmp_path):
+    geometry = "[{kind: box, size: [1,1,1]}, {kind: sphere, radius: .nan}]"
+    out = _apply_output(tmp_path, ("model/links/base/geometry", geometry))
+    assert "a sphere shape's radius must be above zero and finite, not nan" in out and "box" not in out
+
+
+def test_two_bad_entries_are_both_reported(tmp_path):
+    out = _apply_output(
+        tmp_path,
+        ("model/links/base/geometry", "[{kind: box, size: [.inf,1,1]}]"),
+        ("model/links/arm/geometry", "[{kind: sphere, radius: .nan}]"),
+    )
+    assert "Link 'base': a box shape's size" in out and "Link 'arm': a sphere shape's radius" in out
+
+
+def test_a_bad_axis_and_another_problem_are_both_reported(tmp_path):
+    out = _apply_output(
+        tmp_path,
+        ("model/joints/elbow/axis", "[.inf, 0, 0]"),
+        ("model/joints/elbow/limits", "{lower: x, upper: 1}"),
+    )
+    assert "model/joints/0/axis/0" in out and "limits/lower: must be a number" in out
+
+
+def test_a_bad_origin_or_limit_prints_what_it_always_did(tmp_path):
+    origin = _apply_output(tmp_path, ("model/joints/elbow/origin", "{xyz: [x, 0, 0]}"))
+    assert origin.strip() == (
+        "apply failed: lockfile invalid after 1 change(s): lockfile: joint 'elbow' "
+        "uses param 'x', which params does not declare"
+    )
+    limit = _apply_output(tmp_path, ("model/joints/elbow/limits", "{lower: x, upper: 1}"))
+    assert limit.strip() == (
+        "apply failed: lockfile invalid after 1 change(s): model/joints/0/limits/lower: must be a number"
+    )
+
+
+@pytest.mark.parametrize("number", ["inf", "nan", "-inf"])
+def test_add_refuses_a_non_finite_shape_size_or_axis_in_one_plain_line(tmp_path, number):
+    path = _two_links(tmp_path)
+    before = path.read_bytes()
+    with pytest.raises(EditRefusal) as shape:
+        add_entry(path, "shape", {"link": "base", "shape": {"kind": "box", "size": [float(number), 1, 1]}}, source="s", witness="w1")
+    assert str(shape.value) == (
+        f"Link 'base': a box shape's size must be above zero and finite, not {number}."
+    )
+    add_entry(path, "link", {"name": "hand", "mass": "1 kg"}, source="s", witness="w1")
+    before = path.read_bytes()
+    fields = {"name": "wrist", "type": "revolute", "parent": "arm", "child": "hand", "axis": [float(number), 0, 0]}
+    with pytest.raises(EditRefusal) as joint:
+        add_entry(path, "joint", fields, source="s", witness="w1")
+    assert str(joint.value) == (
+        f"Joint 'wrist': a revolute joint's axis needs three finite numbers, like 0 0 1; got {number}."
+    )
+    assert path.read_bytes() == before
 
 
 def test_multi_line_note_on_a_first_key_stamp_keeps_the_yaml_valid(tmp_path):
@@ -3714,3 +3926,319 @@ def test_a_matched_validation_error_for_a_missing_key_says_it_is_missing():
     doc = {"devices": [{"id": "dev.cam", "power": {}}]}
     out = _correlate_failure(doc, [Change("devices/dev.cam/power", "x", "s", "Maya Chen")], Error())
     assert out == "entry 1: devices/dev.cam/power/rail is missing", out
+
+
+_REFUSED_AS_WITNESS = [
+    "Claude", "Claude Code", "Claude Opus 5", "claude-opus", "Claude Sonnet 4.5", "claude 4", "GPT-5",
+    "gpt 4o", "ChatGPT", "Anthropic", "OpenAI", "Copilot", "Gemini", "Codex", "assistant", "bot", "LLM",
+    "AI", "Sonnet", "Opus", "haiku",
+    "Claude (Anthropic)", "Claude Code CLI", "GPT5", "gpt4o", "o3", "o1", "Gemini 2.5 Pro", "ChatGPT Plus",
+    "Cursor", "Grok", "Fable 5.2", "Claude Fable 5.2", "an AI assistant", "a bot", "the assistant",
+    "GPT-5.5 Thinking", "chatgpt-4o-latest", "GitHub Copilot", "DeepSeek", "Qwen", "Llama 3",
+    "a language model", "my assistant", "AI assistant", "Cl\u200baude Code", "\uff23\uff4c\uff41\uff55\uff44\uff45",
+]  # fmt: skip
+_ACCEPTED_AS_WITNESS = [
+    "Devin Booker", "Devin", "Gemini Ruiz", "Opus Wong", "Max Planck", "Pro Wrestler Pat", "Ai Tanaka",
+    "Al Gore", "Claude Dupont", "Claude Monet", "Jean-Claude Van Damme", "Grok Jones", "Sunny Bot-Smith",
+    "Bo Li", "O3 Chen", "Claude Max", "Gemini Max", "李雷", "Żaneta", "Priya", "Pat Lee", "human",
+    "Ai Weiwei", "Mini Driver", "Nano Tanaka", "Flash Gordon", "Pro Santos", "Claude Agent Smith",
+    "Codex Seraphinianus", "Cursor Ali", "O Henry", "The Rock", "An Li", "A Lee", "Haiku Yamamoto",
+    "Opus Dei Ruiz", "Sonnet Williams", "Anthropic Ruiz", "Bot Smith", "Llm Kowalski", "Jules Verne",
+    "Siri Hustvedt", "Frederic Mistral", "Jules", "Siri", "Mistral", "Cl\u200baude Dupont",
+    "\uff23\uff4c\uff41\uff55\uff44\uff45 Dupont", "Llama Rodriguez", "Github Smith",
+]  # fmt: skip
+
+
+@pytest.mark.parametrize("name", _REFUSED_AS_WITNESS)
+def test_a_witness_that_is_an_assistants_name_is_refused(name):
+    with pytest.raises(edit.EditRefusal, match="real person"):
+        edit.validate_written_witness(name, refusal="--witness must name a real person")
+
+
+@pytest.mark.parametrize("name", _ACCEPTED_AS_WITNESS)
+def test_a_witness_that_is_a_person_is_accepted(name):
+    edit.validate_written_witness(name, refusal="--witness must name a real person")
+
+
+@pytest.mark.parametrize("kind", ["file", "dangling link"])
+def test_a_lock_folder_path_that_is_a_file_or_a_dangling_link_is_named_plainly(
+    kind, tmp_path, monkeypatch
+):
+    urdf = Path(__file__).parent / "fixtures" / "so101" / "so101.urdf"
+    (tmp_path / "tmp").mkdir()
+    spot = tmp_path / "tmp" / "lockwire-locks"
+    if kind == "file":
+        spot.write_text("mine")
+    else:
+        spot.symlink_to(tmp_path / "nowhere")
+    monkeypatch.setattr(edit.tempfile, "gettempdir", lambda: str(tmp_path / "tmp"))
+    out = tmp_path / "x.yaml"
+    result = CliRunner().invoke(app, ["start", str(urdf), "--out", str(out)])
+    said = " ".join(result.output.split())
+    assert result.exit_code == 1, result.output
+    assert f"lockwire-locks {'is a link' if kind != 'file' else 'is not a folder'}" in said
+    assert "already exists" not in said and not out.exists()
+    assert spot.is_symlink() if kind != "file" else spot.read_text() == "mine"
+
+
+def _locked_robot(tmp_path: Path) -> Path:
+    """A lock with a real model file beside it."""
+    (tmp_path / "bot.urdf").write_bytes((Path(__file__).parent / "fixtures" / "testbot.urdf").read_bytes())
+    lock = tmp_path / "lockwire.yaml"
+    assert CliRunner().invoke(app, ["start", str(tmp_path / "bot.urdf"), "--out", str(lock)]).exit_code == 0
+    return lock
+
+
+def _declare_model_file(lock: Path, name: str) -> None:
+    apply_changes(lock, [Change(path="model/source", value=name, source="s", witness="w", locked_at=LOCKED_AT)])
+
+
+@pytest.mark.parametrize("name, said", [("nowhere/gone.urdf", "is missing"), ("adir.urdf", "is a folder, not a file"),
+                                        ("locked.urdf", "(no permission)")])  # fmt: skip
+def test_declaring_a_model_file_check_would_refuse_is_refused_and_the_lock_untouched(tmp_path, name, said):
+    """054-169: `declare model/source` to a missing, folder or unreadable file used to be written, and
+    the next check was refused with no way back in the app. Refused before the write, in check's words."""
+    lock = _locked_robot(tmp_path)
+    (tmp_path / "adir.urdf").mkdir()
+    (tmp_path / "locked.urdf").write_text("x")
+    (tmp_path / "locked.urdf").chmod(0)
+    before = lock.read_bytes()
+    try:
+        with pytest.raises(EditRefusal, match=r"the model file \S+ .*" + re.escape(said) + ", so there is no verdict"):
+            _declare_model_file(lock, name)
+        assert lock.read_bytes() == before
+        out = CliRunner().invoke(app, ["declare", str(lock), "model/source", name, "--source", "s", "--witness", "w"])
+        assert out.exit_code == 2 and "so there is no verdict" in out.output and lock.read_bytes() == before
+    finally:
+        (tmp_path / "locked.urdf").chmod(0o600)
+
+
+@pytest.mark.parametrize("path, value", [("model/links/base_link/mass", "2 kg"),
+                                         ("model/provenance/source", "bot.urdf; rpy from notes/cad.md")])  # fmt: skip
+def test_an_edit_that_leaves_the_model_file_alone_still_works_on_a_lock_whose_model_is_gone(tmp_path, path, value):
+    """054-169 reviewer bounce: rotate/reparent annotate the model's provenance source; the file check
+    opens is the same, so a lock that already names a missing model is not refused for it."""
+    lock = _locked_robot(tmp_path)
+    (tmp_path / "bot.urdf").unlink()
+    apply_changes(lock, [Change(path=path, value=value, source="s", witness="w", locked_at=LOCKED_AT)])
+    assert load_contract(lock).model.source == "bot.urdf"
+
+
+def test_the_guard_runs_only_when_the_model_file_changed(tmp_path, monkeypatch):
+    lock = _locked_robot(tmp_path)
+    (tmp_path / "bot.urdf").unlink()
+    monkeypatch.setattr(edit, "_model_file", lambda doc, _n=iter(["other.urdf", "bot.urdf"]): next(_n))
+    with pytest.raises(EditRefusal, match="is missing"):  # the file moved: the guard speaks
+        apply_changes(lock, [Change(path="model/links/base_link/mass", value="2 kg", source="s", witness="w")])
+
+
+@pytest.mark.parametrize("name", ["bot.urdf", "lockfile", "https://example.com/bot.urdf", "notes.txt"])
+def test_declaring_a_model_file_check_can_read_or_leaves_alone_is_accepted(tmp_path, name):
+    lock = _locked_robot(tmp_path)
+    _declare_model_file(lock, name)
+    assert load_contract(lock).model.source == name
+
+
+# ---- S10: every write keeps `lockfile_end: complete` last and moves an older lock to 0.8.
+
+_END = "lockfile_end: complete\n"
+_RAIL = "topology/rails/rail.pm02-5v/capacity"
+
+
+def _old_lock(tmp_path, version):
+    """The x500 lock as an older Lockwire left it: `version` on the version line (None: no
+    version line) and no end line."""
+    path = _copy(tmp_path)
+    text = re.sub(r"^schema_version:.*\n", "" if version is None else f'schema_version: "{version}"\n', path.read_text(), flags=re.M)
+    path.write_text(text.removesuffix(_END))
+    return path
+
+
+def _door_declare(path):
+    apply_changes(path, [Change(_RAIL, "20 W", "spec.pdf", "Pat")], expected_revision=contract_revision(path))
+
+
+def _door_review(path):
+    edit.apply_review(path, _RAIL, "approved", witness="Pat")
+
+
+def _door_add_rail(path):
+    add_entry(path, "rail", {"id": "rail.new", "voltage": "5 V", "capacity": "10 W"}, source="s", witness="Pat")
+
+
+def _door_batch(path):
+    change = Change(_RAIL, "21 W", "spec.pdf", "Pat")
+    edit.apply_batch(path, [("declare", lambda p: apply_changes(p, [change]))])
+
+
+_DOORS = [_door_declare, _door_review, _door_add_rail, _door_batch]
+
+
+@pytest.mark.parametrize("door", _DOORS, ids=lambda d: d.__name__)
+@pytest.mark.parametrize("version", ["0.7", "0.5", "0.2", None], ids=["0.7", "0.5", "0.2", "no-version"])
+def test_lockfile_end_every_write_door_moves_an_old_lock_to_08_with_the_line_last(tmp_path, door, version):
+    path = _old_lock(tmp_path, version)
+    door(path)
+    text = path.read_text()
+    assert re.search(r"^schema_version: [\"']?0\.8[\"']?$", text, re.M) and text.endswith(_END)
+    assert text.count("lockfile_end") == 1 and load_contract(path).schema_version == "0.8"
+    add_entry(path, "rail", {"id": "rail.two", "voltage": "5 V", "capacity": "1 W"}, source="s", witness="Pat")
+    assert path.read_text().endswith(_END) and path.read_text().count("lockfile_end") == 1  # a 0.8 lock keeps it last
+
+
+@pytest.mark.parametrize("version", ["0.7", "0.5", None], ids=["0.7", "0.5", "no-version"])
+def test_lockfile_end_an_old_lock_edit_changes_only_the_version_line_the_edit_and_the_end_line(tmp_path, version):
+    path = _old_lock(tmp_path, version)
+    result = apply_changes(path, [Change(_RAIL, "20 W", "spec.pdf", "Pat")])
+    diff = [ln for ln in result.diff.splitlines() if ln[:1] in "+-" and ln[:3] not in ("+++", "---")]
+    assert diff[-1] == "+lockfile_end: complete"
+    assert not any("lockfile_end" in ln for ln in diff[:-1])
+    assert any(ln.startswith("+") and "schema_version" in ln and "0.8" in ln for ln in diff)
+    assert "format moved to 0.8: this file now ends with lockfile_end: complete" in result.lines
+
+
+def test_lockfile_end_a_read_never_changes_an_old_lock(tmp_path):
+    path = _old_lock(tmp_path, "0.7")
+    before = path.read_bytes()
+    load_contract(path)
+    CliRunner().invoke(app, ["check", str(path)])
+    apply_changes(path, [Change(_RAIL, "20 W", "spec.pdf", "Pat")], dry_run=True)
+    assert path.read_bytes() == before
+
+
+def test_lockfile_end_an_edit_with_the_revision_check_still_works_after_the_move(tmp_path):
+    path = _old_lock(tmp_path, "0.7")
+    first = contract_revision(path)
+    apply_changes(path, [Change(_RAIL, "20 W", "spec.pdf", "Pat")], expected_revision=first)
+    moved = contract_revision(path)
+    assert moved != first
+    apply_changes(path, [Change(_RAIL, "22 W", "spec.pdf", "Pat")], expected_revision=moved)
+    assert path.read_text().endswith(_END)
+    with pytest.raises(EditConflict):  # the revision of the file before the move no longer matches
+        apply_changes(path, [Change(_RAIL, "23 W", "spec.pdf", "Pat")], expected_revision=first)
+
+
+def _cut_08_lock(tmp_path):
+    """A 0.8 lock whose end line was lost (a bad copy, a crashed editor)."""
+    path = tmp_path / "lockwire.yaml"
+    shutil.copyfile(FIXTURE, path)
+    apply_changes(path, [Change(_RAIL, "20 W", "spec.pdf", "Pat")])
+    path.write_text(path.read_text().removesuffix(_END))
+    return path
+
+
+_CUT_SENTENCE = "lockwire.yaml looks cut short: its last line, lockfile_end: complete, is missing."
+
+
+def _door_rename_rail(path):
+    edit.rename_entry(path, "rail", "rail.pm02-5v", "rail.pm02-main", source="s", witness="Pat")
+
+
+def _door_delete_device(path):
+    edit.delete_entry(path, "device", "dev.gnss.here3-plus", source="s", witness="Pat")
+
+
+@pytest.mark.parametrize(
+    "door",
+    [_door_declare, _door_review, _door_add_rail, _door_batch, _door_rename_rail, _door_delete_device],
+    ids=lambda d: d.__name__,
+)
+def test_lockfile_end_an_edit_never_seals_a_cut_short_0_8_lock(tmp_path, door):
+    """Sealing adds the end line when moving an older lock up, never to a lock that says 0.8 and lost it."""
+    path = _cut_08_lock(tmp_path)
+    before = path.read_bytes()
+    with pytest.raises(EditRefusal, match=re.escape(_CUT_SENTENCE)):
+        door(path)
+    assert path.read_bytes() == before
+
+
+def test_lockfile_end_cli_declare_refuses_a_cut_short_0_8_lock_with_exit_2(tmp_path):
+    path = _cut_08_lock(tmp_path)
+    before = path.read_bytes()
+    result = CliRunner().invoke(app, ["declare", str(path), _RAIL, "30 W", "--source", "s", "--witness", "Pat"])
+    assert result.exit_code == 2 and "looks cut short" in " ".join(result.output.split())
+    assert "Traceback" not in result.output and path.read_bytes() == before
+
+
+def test_lockfile_end_the_cli_refuses_a_cut_short_0_8_lock_on_check_with_no_verdict(tmp_path):
+    path = _cut_08_lock(tmp_path)
+    result = CliRunner().invoke(app, ["check", str(path)])
+    assert result.exit_code == 2 and "looks cut short" in " ".join(result.output.split())
+    assert "GO" not in result.output and "Traceback" not in result.output
+
+
+def test_lockfile_end_dump_refuses_a_lock_it_cannot_move_up_with_one_line():
+    from lockwire.edit import _dump
+
+    with pytest.raises(EditRefusal, match=r"cannot be moved up to format 0\.8.*structural") as caught:
+        _dump({"schema_version": "0.3", "robot": {"name": "r"}, "structural": {}})
+    assert "\n" not in str(caught.value)
+
+
+# ---- the part's own name is written through the one write path -------------------------
+
+_NEW_PART = {
+    "id": "dev.pi",
+    "family": "fam.companion.sbc",
+    "model": "mdl.sbc.raspberry-pi-5",
+    "owner": "you",
+    "model_name": "Raspberry Pi 5",
+}
+
+
+def _model_of(path: Path, model_id: str = "mdl.sbc.raspberry-pi-5"):
+    return load_contract(path).device_model(model_id)
+
+
+def test_model_name_add_device_writes_it_on_the_model_it_creates(tmp_path):
+    path = _copy(tmp_path)
+    add_entry(path, "device", dict(_NEW_PART), source="datasheet", witness="Pat")
+    assert _model_of(path).name == "Raspberry Pi 5"
+    assert re.search(r"^\s+name: Raspberry Pi 5$", path.read_text(), re.M)
+    # a model that already exists is not renamed by a later pick
+    add_entry(path, "device", {**_NEW_PART, "id": "dev.pi2", "model_name": "Other"}, source="datasheet", witness="Pat")
+    assert _model_of(path).name == "Raspberry Pi 5"
+
+
+def test_model_name_into_an_older_lock_moves_it_to_08_and_the_name_is_kept(tmp_path):
+    path = _old_lock(tmp_path, "0.7")
+    result = add_entry(path, "device", dict(_NEW_PART), source="datasheet", witness="Pat")
+    assert "format moved to 0.8: this file now ends with lockfile_end: complete" in result.lines
+    assert load_contract(path).schema_version == "0.8" and path.read_text().endswith(_END)
+    assert _model_of(path).name == "Raspberry Pi 5"
+
+
+def test_model_name_into_a_lock_whose_move_would_change_its_check_is_refused_with_nothing_written(tmp_path):
+    from test_legacy_move import _old_lock as bare_axis_lock
+
+    path = bare_axis_lock(tmp_path)
+    before = path.read_bytes()
+    with pytest.raises(EditRefusal, match="older format"):
+        add_entry(path, "device", dict(_NEW_PART), source="datasheet", witness="Pat")
+    assert path.read_bytes() == before  # no name, no version move, nothing
+
+
+@pytest.mark.parametrize("bad", ["a\nb", "   ", "x" * 200])
+def test_model_name_that_is_not_plain_short_text_is_refused_with_nothing_written(tmp_path, bad):
+    path = _copy(tmp_path)
+    before = path.read_bytes()
+    with pytest.raises(EditRefusal, match="the part's name"):
+        add_entry(path, "device", {**_NEW_PART, "model_name": bad}, source="datasheet", witness="Pat")
+    assert path.read_bytes() == before
+
+
+def test_model_name_can_be_declared_on_an_existing_model(tmp_path):
+    path = _copy(tmp_path)
+    add_entry(path, "device", dict(_NEW_PART), source="datasheet", witness="Pat")
+    change = Change("device_models/mdl.sbc.raspberry-pi-5/name", "Raspberry Pi 5 (8 GB)", "spec.pdf", "Pat")
+    apply_changes(path, [change])
+    assert _model_of(path).name == "Raspberry Pi 5 (8 GB)"
+
+
+def test_model_name_rides_the_served_add_fields(tmp_path):
+    from lockwire import api
+
+    path = _copy(tmp_path)
+    fields = {k: v for k, v in _NEW_PART.items() if k != "id"}
+    assert api.add(path, "device", id="dev.pi", source="datasheet", witness="Pat", **fields)["written"]
+    assert _model_of(path).name == "Raspberry Pi 5"

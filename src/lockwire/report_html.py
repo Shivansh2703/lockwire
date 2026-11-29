@@ -16,7 +16,7 @@ from typing import Any
 
 from lockwire import __version__, gitref, plugins
 from lockwire.cli_line import quote
-from lockwire.copy import label_name
+from lockwire.copy import label_name, with_names
 from lockwire.edit import witness_words
 from lockwire.missing import missing_inputs
 from lockwire.checks import (
@@ -38,6 +38,7 @@ from lockwire.report import (
     _presentation_groups,
     delta_words,
     limit_raised_mark,
+    observed_text,
     plain_text,
     render,
     counts_text,
@@ -652,7 +653,7 @@ def _finding_rows(findings: list[Finding], *, redact_paths: bool = False) -> lis
     """Return deterministic presentation rows shared by both HTML views."""
     rendered_findings: list[dict[str, Any]] = []
     for group in _presentation_groups(findings):
-        row = group[0].model_dump(mode="json")
+        row = group[0].model_dump(mode="json") | {"observed": observed_text(group[0])}
         members = _cluster_members(group)
         if group[0].cluster_root is not None and len(members) > 1:
             root_finding = _cluster_root_finding(group)
@@ -664,7 +665,7 @@ def _finding_rows(findings: list[Finding], *, redact_paths: bool = False) -> lis
                 else None
             )
             row["cluster_members"] = members
-            row["member_findings"] = [finding.model_dump(mode="json") for finding in group]
+            row["member_findings"] = [finding.model_dump(mode="json") | {"observed": observed_text(finding)} for finding in group]
         row["witness"] = witness_words(row["witness"])
         for member in row.get("member_findings", []):
             member["witness"] = witness_words(member["witness"])
@@ -751,6 +752,13 @@ def _payload(
         "cli_line": cli_line,
         "requirements": requirements or [],
     }
+    if report.accepted:  # optional: a page written before this key existed has none
+        # the words the Markdown summary's "Accepted" section uses
+        payload["accepted"] = [
+            f"{f.quantity}: {plain_text(observed_text(f))}; {f.action}" for f in report.accepted
+        ]
+    if report.notes:  # the lines `lockwire check` prints after its verdict
+        payload["notes"] = list(report.notes)
     if redact_paths:
         # boundary sweep - catches cli_line and the free-text
         # observed/expected/action fields the per-field calls above miss.
@@ -945,6 +953,7 @@ def _graph_layout(g: dict[str, Any]) -> dict[str, tuple[int, float]]:
     return pos
 
 
+@with_names
 def _graph_section(contract: Contract) -> str:
     from lockwire.relevance import robot_graph
 
@@ -1046,7 +1055,7 @@ def document_identity(contract_path: Path | None) -> str:
     rendered now says now - under a long-lived process (`lockwire serve`) two
     documents rendered a second apart carry different stamps, as they must.
     """
-    path_label = str(contract_path) if contract_path is not None else "(no contract path)"
+    path_label = str(contract_path) if contract_path is not None else "(no lockfile path)"
     return (
         f"{path_label} · {_repo_or_hash_identity(contract_path)} · "
         f"lockwire {__version__} · generated {_now_utc()}"
@@ -1106,6 +1115,7 @@ def _print_head(
 
 
 @_redaction_scope
+@with_names
 def render_html(
     contract: Contract,
     contract_path: Path | None = None,
@@ -1172,14 +1182,14 @@ _DOCUMENT = """<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>lockwire contract report</title>
+<title>lockwire lockfile report</title>
 <style>
 :root{color-scheme:light;--bg:#fafbfc;--surface:#fff;--ink:#1b1f24;--muted:#6b737c;--line:#e2e5e9;--accent:#2563eb;--bad:#dc2626;--warn:#d97706;--pass:#059669;--track:#eef0f3;--plan:#f3f4f6;--node:#fff;--edge:#9aa3ad;--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;--sans:system-ui,-apple-system,"Segoe UI",sans-serif}
 @media(prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#0c0e12;--surface:#14181f;--ink:#e8ecf1;--muted:#8b939e;--line:#262b33;--accent:#60a5fa;--bad:#f87171;--warn:#fbbf24;--pass:#34d399;--track:#1c2129;--plan:#10141a;--node:#14181f;--edge:#5a6470}}
 :root[data-theme=light]{color-scheme:light;--bg:#fafbfc;--surface:#fff;--ink:#1b1f24;--muted:#6b737c;--line:#e2e5e9;--accent:#2563eb;--bad:#dc2626;--warn:#d97706;--pass:#059669;--track:#eef0f3;--plan:#f3f4f6;--node:#fff;--edge:#9aa3ad}
 :root[data-theme=dark]{color-scheme:dark;--bg:#0c0e12;--surface:#14181f;--ink:#e8ecf1;--muted:#8b939e;--line:#262b33;--accent:#60a5fa;--bad:#f87171;--warn:#fbbf24;--pass:#34d399;--track:#1c2129;--plan:#10141a;--node:#14181f;--edge:#5a6470}
 *{box-sizing:border-box}html,body{margin:0;background:var(--bg);color:var(--ink);font:13px/1.4 var(--sans)}body{overflow-x:hidden}.mono{font-family:var(--mono)}button{font:inherit}.app{min-height:100vh}.top{height:54px;position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:10px;padding:8px 12px;background:var(--surface);border-bottom:1px solid var(--line)}.brand{min-width:0;flex:1}.brand b,.brand span{display:block;font-family:var(--mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.brand span{font-size:11px;color:var(--muted)}.badge{padding:4px 8px;background:var(--plan);border:1px solid var(--line);font:700 10px var(--mono);letter-spacing:.08em}.status{padding:9px 12px;border:1px solid;color:var(--pass);font:700 12px var(--mono)}.status.bad{color:var(--bad)}.status.warn{color:var(--warn)}.theme{min-width:44px;height:44px;border:1px solid var(--line);background:var(--bg);color:var(--ink);cursor:pointer}.shell{display:flex;flex-direction:column}.tree,.side{background:var(--surface);padding:12px}.tree{border-bottom:1px solid var(--line)}.side{background:var(--bg);display:flex;flex-direction:column;gap:12px}.head{display:flex;justify-content:space-between;color:var(--muted);font:700 10px var(--mono);letter-spacing:.08em;text-transform:uppercase;margin-bottom:8px}.tree ul{list-style:none;padding:0;margin:0}.tree li{display:grid;grid-template-columns:18px minmax(0,1fr) auto;gap:6px;padding:7px 5px;border-left:3px solid transparent;font:11px var(--mono)}.tree li span:nth-child(2){overflow:hidden;text-overflow:ellipsis}.tree li.bad{border-left-color:var(--bad);background:color-mix(in srgb,var(--bad) 8%,transparent)}.mark{color:var(--pass);font-weight:800}.bad .mark{color:var(--bad)}.stage{min-width:0;padding:12px}.plan{background:var(--plan);border:1px solid var(--line);padding:10px 12px;margin-bottom:10px;overflow:auto;font:11px/1.55 var(--mono)}.plan b{display:block;color:var(--ink);margin-bottom:4px}.plan .bad{color:var(--bad)}.plan .warn{color:var(--warn)}.plan .note{color:var(--muted)}.plan .ok{color:var(--pass)}.tabs{display:grid;grid-template-columns:repeat(3,1fr);border:1px solid var(--line);margin-bottom:8px}.tabs button{height:40px;border:0;border-right:1px solid var(--line);background:var(--surface);color:var(--muted);cursor:pointer}.tabs button:last-child{border:0}.tabs button[aria-pressed=true]{background:var(--ink);color:var(--bg);font-weight:700}.graphbox,.panel{background:var(--surface);border:1px solid var(--line);overflow:hidden}.caption,.panelhead{display:flex;justify-content:space-between;padding:8px 10px;border-bottom:1px solid var(--line);font:11px var(--mono);color:var(--muted)}.caption b{color:var(--ink)}svg{display:block;width:100%;height:460px;min-width:0}.edge{fill:none;stroke:var(--edge);stroke-width:1.25}.edge.hit{stroke:var(--accent);stroke-width:2}.node rect{fill:var(--node);stroke:var(--line);stroke-width:1.2}.node text{fill:var(--ink);font:600 10px var(--mono)}.node text.sub{fill:var(--muted);font-size:8.5px;font-weight:400}.node.hit rect{stroke:var(--accent);stroke-width:2.5}.node.breach rect{stroke:var(--bad);stroke-width:2}.dim{opacity:.16}.rbar{margin:4px 0}.rtrack{height:6px;border-radius:2px;background:var(--track)}.budget{display:grid;grid-template-columns:20px minmax(0,1fr) auto;gap:4px 8px;padding:11px;border-top:1px solid var(--line);font:11px var(--mono)}.budget:first-child{border:0}.budget.breach{padding-top:15px;padding-bottom:15px;background:color-mix(in srgb,var(--bad) 8%,transparent)}.budget .sign{color:var(--pass);font-weight:800}.budget.breach .sign{color:var(--bad)}.budget.not_scored .sign{color:var(--muted)}.budget.not_scored .fill{background:var(--muted)}.budget .raised{grid-column:1/4;color:var(--warn)}.bar{grid-column:2/4;height:6px;background:var(--track);overflow:hidden}.fill{height:100%;background:var(--pass)}.breach .fill{background:var(--bad)}.empty,.info{padding:12px;color:var(--muted);font:11px/1.5 var(--mono)}.empty b{display:block;color:var(--pass)}.finding{width:100%;text-align:left;padding:12px;border:0;border-top:1px solid var(--line);background:var(--surface);color:var(--ink);cursor:pointer}.finding:first-child{border-top:0}.finding[aria-pressed=true]{box-shadow:inset 3px 0 var(--accent);background:color-mix(in srgb,var(--accent) 6%,var(--surface))}.finding h3{margin:0 0 5px;font:700 11px var(--mono);color:var(--bad)}.finding.warning h3{color:var(--warn)}.finding.not_scored h3{color:var(--muted)}.finding p{margin:3px 0;font:11px/1.45 var(--mono);overflow-wrap:anywhere}.finding .meta{color:var(--muted)}.finding .hint{color:var(--accent);margin-top:8px;font-weight:700}.info b{color:var(--ink)}.identity{padding:8px 12px;border-top:1px solid var(--line);color:var(--muted);font:11px var(--mono);overflow-wrap:anywhere}:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-@media(min-width:1000px){.shell{display:grid;grid-template-columns:260px minmax(0,1fr) 320px;min-height:calc(100vh - 54px)}.tree{border:0;border-right:1px solid var(--line)}.stage{padding:14px 16px}.side{border-left:1px solid var(--line);padding:14px}.tree,.stage,.side{overflow-y:auto;max-height:calc(100vh - 54px)}}
+@media(min-width:1000px){.shell{display:grid;grid-template-columns:260px minmax(0,1fr) 320px;min-height:calc(100vh - 54px)}.tree{border:0;border-right:1px solid var(--line)}.stage{padding:14px 16px}.side{border-left:1px solid var(--line);padding:14px}.tree,.stage,.side{overflow-y:auto;max-height:calc(100vh - 54px)}.side>.panel{flex:none}}
 @media(max-width:420px){.badge{display:none}.top{gap:6px}.status{padding:8px}.stage,.tree,.side{padding-left:8px;padding-right:8px}svg{height:390px}}
 @media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important}}
 .budget{overflow-x:auto}
@@ -1197,15 +1207,16 @@ _DOCUMENT = """<!doctype html>
  __PRINT_HEAD__
  <header class="top"><div class="brand"><b>lockwire</b><span id="subtitle"></span></div><span class="badge">REPORT</span><span id="status" class="status"></span><button id="theme" class="theme" aria-label="Toggle color theme">◐</button></header>
  <div class="shell">
-  <aside class="tree"><div class="head"><span>Contract</span><span id="treeCount"></span></div><ul id="outline"></ul></aside>
+  <aside class="tree"><div class="head"><span>Lockfile</span><span id="treeCount"></span></div><ul id="outline"></ul></aside>
   <main class="stage">
    <div class="plan" id="plan"></div>
-   <div class="tabs" style="grid-template-columns:repeat(__TAB_COUNT__,1fr)" role="tablist" aria-label="Contract lens"><button data-lens="mechanical">Mechanical</button>__POWER_TAB__<button data-lens="data">Data</button></div>
-   <section class="graphbox"><div class="caption"><b id="lensTitle">Power</b><span id="lensDesc">battery → rails → devices · watts</span></div><svg id="graph" role="img" aria-label="Robot contract graph"></svg></section>
+   <div class="tabs" style="grid-template-columns:repeat(__TAB_COUNT__,1fr)" role="tablist" aria-label="Lockfile lens"><button data-lens="mechanical">Mechanical</button>__POWER_TAB__<button data-lens="data">Data</button></div>
+   <section class="graphbox"><div class="caption"><b id="lensTitle">Power</b><span id="lensDesc">battery → rails → devices · watts</span></div><svg id="graph" role="img" aria-label="Robot lockfile graph"></svg></section>
   </main>
   <aside class="side">
    <section class="panel"><div class="panelhead"><b>Budgets</b><span id="budgetCount"></span></div><div id="budgets"></div></section>
    <section class="panel"><div class="panelhead"><b>Findings</b><span id="findingCount"></span></div><div id="findings"></div></section>
+   <section class="panel" id="accpanel" hidden><div class="panelhead"><b>Accepted</b><span id="accCount"></span></div><div id="accepted"></div></section>
    <section class="panel" id="reqpanel" hidden><div class="panelhead"><b>Requirements</b><span id="reqCount"></span></div><div id="requirements"></div></section>
    <section class="panel"><div class="panelhead"><b>What adds up</b><span id="addsUpCount"></span></div><div id="addsup"></div></section>
    <section class="panel"><div class="panelhead"><b>Derived information</b><span>changes no verdict</span></div><div id="information"></div></section>
@@ -1227,19 +1238,20 @@ function implicated(f){const values=[f.quantity,f.dependent||"",...(f.cluster_me
 function findingMark(s){return s==="violation"?"✗ ":s==="warning"?"~ ":"○ "}
 function findingCls(s){return s==="violation"?"bad":s==="warning"?"warn":"note"}
 function renderOutline(){const ul=$("outline");ul.replaceChildren();DATA.outline.forEach(row=>{const bad=DATA.findings.some(f=>f.severity==="violation"&&implicated(f).has(row.id));const li=document.createElement("li");if(bad)li.className="bad";li.append(text("span",bad?"!":"+", "mark"),text("span",row.id),text("span",row.type));ul.append(li)});$("treeCount").textContent=DATA.outline.length+" entries"}
-function renderPlan(){const box=$("plan");box.replaceChildren();DATA.cli_summary.forEach((line,i)=>box.append(text(i?"div":"b",(i?"":"lockwire check · ")+line,i?(DATA.findings.length?"":"ok"):"")));DATA.findings.forEach(f=>box.append(text("div",findingMark(f.severity)+f.quantity+"  "+f.observed+"  /  "+f.expected,findingCls(f.severity))))}
+function renderPlan(){const box=$("plan");box.replaceChildren();DATA.cli_summary.forEach((line,i)=>box.append(text(i?"div":"b",(i?"":"lockwire check · ")+line,i?(DATA.findings.length?"":"ok"):"")));(DATA.notes||[]).forEach(n=>box.append(text("div",n,"")));DATA.findings.forEach(f=>box.append(text("div",findingMark(f.severity)+f.quantity+"  "+f.observed+"  /  "+f.expected,findingCls(f.severity))))}
 function barOf(f){const rd=t=>{const m=/^(?:<=\\s*)?(\\d+(?:\\.\\d+)?)\\s+([^\\s,;]+)/.exec(t||"");return m?{value:Number(m[1]),unit:m[2]}:null};const o=f.observed_quantity||rd(f.observed),e=f.expected_quantity||rd(f.expected);if(!o||!e||o.unit!==e.unit||!(e.value>0)||!(o.value>=0))return null;const fl=/^>=/.test(f.expected||"");if(fl&&!(o.value>0))return null;const r=fl?e.value/o.value:o.value/e.value,c=Math.min(r,2),good=r>1?1/c:r,fill=r>1?1:r,n=v=>String(+v.toPrecision(3));const box=document.createElement("div");box.className="rbar"+(r>1?" over":"");box.dataset.ratio=r.toFixed(3);box.append(text("p",n(o.value)+" "+o.unit+(fl?" available against "+n(e.value)+" "+e.unit+" needed":" against a limit of "+n(e.value)+" "+e.unit)+(r>1?(fl?", short by "+Math.round((1-1/r)*100):", over by "+Math.round((r-1)*100))+"%":""),"meta"));const bar=document.createElement("div");bar.className="rtrack";bar.setAttribute("aria-hidden","true");bar.style.background="linear-gradient(to right,var(--pass) "+good*100+"%,var(--bad) 0 "+fill*100+"%,var(--track) 0)";box.append(bar);return box}
 function fmt(v){return v===null?"not computable":Number(v).toFixed(2)}
 function renderBudgets(){const root=$("budgets");root.replaceChildren();let pass=0,notScored=0;DATA.budgets.forEach(b=>{if(b.state==="pass")pass++;if(b.state==="not_scored")notScored++;const row=document.createElement("div");row.className="budget "+b.state;const ratio=b.value===null?0:(b.direction==="max"?b.value/b.limit:b.limit/b.value);const sign=b.state==="breach"?"!":b.state==="not_scored"?"·":"✓";row.append(text("span",sign,"sign"),text("b",b.id),text("span",b.note||(fmt(b.value)+" / "+fmt(b.limit)+" "+b.unit)));const bar=document.createElement("div");bar.className="bar";const fill=document.createElement("div");fill.className="fill";fill.style.width=Math.min(100,Math.max(0,ratio*100))+"%";bar.append(fill);row.append(bar);if(b.limit_raised)row.append(text("span",b.limit_raised,"raised"));const prov=[["witness",b.witness],["source",b.source],["locked_at",b.locked_at]].filter(([,v])=>v).map(([k,v])=>k+": "+v).join(" · ");row.append(text("span",prov||"limit has no provenance","meta"));root.append(row)});if(!DATA.budgets.length)root.append(text("div","No budgets declared.","empty"));const scoredTotal=DATA.budgets.length-notScored;$("budgetCount").textContent=pass+" / "+scoredTotal+" pass"+(notScored?" · "+notScored+" not scored":"")}
 function renderFindings(){const root=$("findings");root.replaceChildren();$("findingCount").textContent=DATA.findings.length;if(!DATA.findings.length){const e=text("div","","empty");e.append(text("b","✓ GO: records agree"),text("span","No findings."));root.append(e);return}DATA.findings.forEach((f,i)=>{const b=document.createElement("button");b.type="button";b.className="finding "+f.severity;b.setAttribute("aria-pressed",String(active===i));const clustered=f.cluster_root&&f.cluster_members&&f.cluster_members.length>1;b.append(text("h3",findingMark(f.severity)+(clustered?f.cluster_root+" subsystem: "+f.cluster_members.length+" members affected: "+f.cluster_members.join(", "):f.quantity)));if(clustered)f.member_findings.forEach(m=>b.append(text("p",m.quantity+": observed "+m.observed+", expected "+m.expected,"meta")));else{b.append(text("p","observed "+f.observed+", expected "+f.expected+(f.delta?" ("+f.delta+")":"")));const rb=barOf(f);if(rb)b.append(rb)}[["dependent",f.dependent],["owner",f.owner],["source",f.source],["witness",f.witness],["locked on",f.locked_at],["action",f.action]].forEach(([k,v])=>{if(v)b.append(text("p",k+": "+v,"meta"))});b.append(text("p",active===i?"Highlighting · tap again to clear":"Tap to highlight on graph","hint"));b.onclick=()=>{active=active===i?null:i;renderFindings();renderGraph()};root.append(b)})}
 function renderReqs(){const rows=DATA.requirements||[];if(!rows.length)return;$("reqpanel").hidden=false;$("reqCount").textContent=rows.length;const root=$("requirements");rows.forEach(r=>{const row=text("div","","info");row.append(text("b",r.text),text("div",({proven:"Proven",unproven:"Unproven: no check proves it yet",failing:"Failing"})[r.status]+" ("+r.check+")"));row.title=r.why;root.append(row)})}
+function renderAccepted(){const rows=DATA.accepted||[];if(!rows.length)return;$("accpanel").hidden=false;$("accCount").textContent=rows.length;const root=$("accepted");rows.forEach(r=>root.append(text("div",r,"info")))}
 function renderAddsUp(){const root=$("addsup");root.replaceChildren();$("addsUpCount").textContent=DATA.adds_up.length;if(!DATA.adds_up.length){root.append(text("div","No two records compared yet.","empty"));return}DATA.adds_up.forEach(r=>{const row=text("div","","info");row.append(text("b",r.quantity),text("div","observed "+r.observed+", expected "+r.expected),text("div","margin: "+r.margin));root.append(row)})}
 function renderInfo(){const root=$("information");root.replaceChildren();if(!DATA.information.length){root.append(text("div","No derived information.","empty"));return}DATA.information.forEach(i=>{const row=text("div","","info");row.append(text("b",i.quantity+": "+i.result),text("div","frame: "+i.frame+" · sources: "+i.sources),text("div",i.mass));if(i.limitation)row.append(text("div","limitation: "+i.limitation));root.append(row)})}
 __GRAPH_LAYOUT_JS__
 function svgEl(tag,attrs){const e=document.createElementNS(NS,tag);Object.entries(attrs).forEach(([k,v])=>e.setAttribute(k,v));return e}
 function renderGraph(){const source=DATA.graph[lens],svg=$("graph"),box=svg.getBoundingClientRect();const W=Math.max(560,box.width||900),H=Math.max(320,box.height||460);const graph=layout({nodes:source.nodes.map(n=>({...n})),edges:source.edges},W,H);svg.setAttribute("viewBox","0 0 "+W+" "+H);svg.replaceChildren();const hit=active===null?null:implicated(DATA.findings[active]);graph.edges.forEach(e=>{const a=graph.byId[e.from],b=graph.byId[e.to];if(!a||!b)return;const yes=hit&&(hit.has(a.id)||hit.has(b.id));const path=svgEl("path",{d:edgePath(a,b,graph.nodes),class:"edge"+(yes?" hit":"")+(hit&&!yes?" dim":"")});svg.append(path)});graph.nodes.forEach(n=>{const yes=hit&&hit.has(n.id);const g=svgEl("g",{class:"node "+(yes?"hit ":"")+(hit&&!yes?"dim ":"")+(DATA.findings.some(f=>f.severity==="violation"&&implicated(f).has(n.id))?"breach":"")});g.append(svgEl("rect",{x:n.x-n.w/2,y:n.y-n.h/2,width:n.w,height:n.h,rx:4}));const label=svgEl("text",{x:n.x,y:n.y-2,"text-anchor":"middle"});label.textContent=n.label;g.append(label);const sub=svgEl("text",{x:n.x,y:n.y+13,"text-anchor":"middle",class:"sub"});sub.textContent=n.sub;g.append(sub);svg.append(g)})}
 function setLens(value){lens=value;document.querySelectorAll("[data-lens]").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.lens===lens)));const meta={mechanical:["Mechanical","links · joints · mounts"],power:["Power","battery → rails → devices · watts"],data:["Data","hosts · buses · devices"]}[lens];$("lensTitle").textContent=meta[0];$("lensDesc").textContent=meta[1];renderGraph()}
-$("subtitle").textContent=DATA.contract_id+" · "+DATA.robot;$("cliline").textContent=DATA.cli_line||"(no CLI line recorded)";$("status").textContent=DATA.verdict;if(DATA.verdict==="NO-GO"||DATA.verdict==="REFUSED")$("status").classList.add("bad");else if(DATA.verdict==="NOT SCORED")$("status").classList.add("warn");document.querySelectorAll("[data-lens]").forEach(b=>b.onclick=()=>setLens(b.dataset.lens));$("theme").onclick=()=>{const r=document.documentElement,c=r.getAttribute("data-theme");r.setAttribute("data-theme",c==="dark"?"light":c==="light"?"dark":matchMedia("(prefers-color-scheme: dark)").matches?"light":"dark")};renderOutline();renderPlan();renderBudgets();renderFindings();renderReqs();renderAddsUp();renderInfo();setLens(lens);
+$("subtitle").textContent=DATA.contract_id+" · "+DATA.robot;$("cliline").textContent=DATA.cli_line||"(no CLI line recorded)";$("status").textContent=DATA.verdict;if(DATA.verdict==="NO-GO"||DATA.verdict==="REFUSED")$("status").classList.add("bad");else if(DATA.verdict==="NOT SCORED")$("status").classList.add("warn");document.querySelectorAll("[data-lens]").forEach(b=>b.onclick=()=>setLens(b.dataset.lens));$("theme").onclick=()=>{const r=document.documentElement,c=r.getAttribute("data-theme");r.setAttribute("data-theme",c==="dark"?"light":c==="light"?"dark":matchMedia("(prefers-color-scheme: dark)").matches?"light":"dark")};renderOutline();renderPlan();renderBudgets();renderFindings();renderAccepted();renderReqs();renderAddsUp();renderInfo();setLens(lens);
 })();
 </script>
 <script>

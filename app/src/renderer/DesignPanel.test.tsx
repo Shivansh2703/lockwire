@@ -8,6 +8,7 @@ import type { SceneContext } from "./scene/buildScene";
 import { getSelectedGroup, getSelectedPartId, setSelectedPartId } from "./scene/selectionStore";
 import { getViewState, zeroPose } from "./scene/viewState";
 import { pro } from "./proRegistry";
+import fivebar from "./fivebar.joints.fixture.json"; // joints and closing_joints as the engine builds them for the five-bar example
 import { resetDesignView, setDesignView, getDesignView } from "./scene/designView";
 
 let canvasPartIds: (string | null | undefined)[] = [];
@@ -939,5 +940,32 @@ describe("Add part form beside the Parts tree (LIB-4)", () => {
     act(() => Array.from(container.querySelectorAll("button")).find((b) => b.textContent === "Add part")!.click());
     expect(searches()).toBe(1); // the form's, the tree's is hidden
     expect(container.querySelector('[aria-label="search parts"]')).not.toBeNull();
+  });
+});
+
+describe("the joint that closes a loop opens its card", () => {
+  const loop = { scene: null, graph: null, links: [], joints: fivebar.joints, closing_joints: fivebar.closing_joints } as unknown as CheckPayload;
+  const edit = { contract: "robot.yaml", expectedRevision: "r1", onEdit: vi.fn(), onReopen: vi.fn(), onPayload: vi.fn(), onSwapped: vi.fn() };
+  const slider = () => container.querySelector('.design-face input[type="range"], .pose-controls input[type="range"]');
+  const text = () => container.querySelector(".design-face")?.textContent ?? "";
+
+  it("shows the card, with no pose slider and nothing that edits the tree", () => {
+    act(() => root.render(<Page payload={loop} {...edit} />));
+    act(() => setSelectedPartId("closure"));
+    expect(container.querySelector(".design-face")).not.toBeNull();
+    expect(text()).toContain("closure");
+    expect(text()).toContain("revolute");
+    expect(slider()).toBeNull();
+    expect(text()).not.toContain("Edit placement"); // its child link is the tree's own Shin: a move here would move that
+    expect(text()).not.toContain("Swap servo");
+  });
+
+  it("a tree joint's card is unchanged: slider, edit placement and swap", () => {
+    act(() => root.render(<Page payload={loop} {...edit} />));
+    act(() => setSelectedPartId("a"));
+    expect(container.querySelector('input[aria-label="Pose Crank a"]')).not.toBeNull();
+    expect(text()).toContain("Edit placement");
+    expect(text()).toContain("Swap servo");
+    expect(text()).toContain("a");
   });
 });

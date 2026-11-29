@@ -31,6 +31,26 @@ export function removeRecent(path: string): Recent[] {
   return save(readRecents().filter((r) => r.path !== path));
 }
 
+/**
+ * The robot the app reopens at launch: one lockfile path. Set when a robot is shown after a successful open; cleared by
+ * Close robot, and taken (read and cleared at once) at launch, so a reopen that fails is never tried again on the next
+ * launch. It is the start screen's own list that supplies the name and the missing-file note; this is only "reopen".
+ */
+const LAST = "lockwire.lastRobot";
+export function rememberLast(path: string): void {
+  try { window.localStorage.setItem(LAST, path); } catch { /* not reopened next launch */ }
+}
+export function forgetLast(): void {
+  try { window.localStorage.removeItem(LAST); } catch { /* nothing stored */ }
+}
+export function takeLast(): string | null {
+  try {
+    const path = window.localStorage.getItem(LAST);
+    window.localStorage.removeItem(LAST);
+    return path || null;
+  } catch { return null; }
+}
+
 /** "Checked by" is asked once and remembered: the last name used fills it next time. */
 const BY = "lockwire.checkedBy";
 export function lastCheckedBy(): string | null {

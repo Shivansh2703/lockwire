@@ -3,6 +3,7 @@ import { useState } from "react";
 import type { PagePayload } from "../shared/api.gen";
 import { Button, Field, Notice, Panel } from "./kit";
 import { registerPanel } from "./panelRegistry";
+import { RefusalNotice, useIsOldLock } from "./RefusalNotice";
 import { pro } from "./proRegistry";
 
 type Stage = NonNullable<PagePayload["power_stages"]>[number];
@@ -18,6 +19,7 @@ const n = (v: number, d = 1) => Number(v.toFixed(d)).toString();
 function StageCard({ s, shown, onShow, onDeclare }: { s: Stage; shown: boolean; onShow: () => void; onDeclare?: (path: string, value: string, source: string) => Promise<string | null> }) {
   const [text, setText] = useState("");
   const [error, setError] = useState("");
+  const isOld = useIsOldLock(error);
   const save = async () => {
     const pct = Number(text);
     if (!text.trim() || !Number.isFinite(pct) || pct < 1 || pct > 100) return setError("Type a percent from 1 to 100.");
@@ -36,7 +38,8 @@ function StageCard({ s, shown, onShow, onDeclare }: { s: Stage; shown: boolean; 
       <span className="assistant-note">{n(s.watts_in, 2)} W in, {n(s.watts_out, 2)} W out</span>
       {s.fed_by === null ? <span className="assistant-note">Not fed from the battery or another rail, so no loss is counted here.</span>
         : onDeclare && <>
-          <Field label="Efficiency (%)" aria-label={`efficiency for ${s.label}`} value={text} placeholder={n(s.efficiency * 100)} onChange={(e: { target: { value: string } }) => setText(e.target.value)} error={error || undefined} />
+          <Field label="Efficiency (%)" aria-label={`efficiency for ${s.label}`} value={text} placeholder={n(s.efficiency * 100)} onChange={(e: { target: { value: string } }) => setText(e.target.value)} error={isOld ? undefined : error || undefined} />
+          {isOld && <RefusalNotice>{error}</RefusalNotice>}
           <Button variant="quiet" disabled={!text.trim()} onClick={() => void save()}>Save efficiency</Button>
         </>}
     </div>

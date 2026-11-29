@@ -3,7 +3,7 @@ Explain a failing robot from the engine's findings and propose one small change.
 
 ## The idea
 - NO-GO means something does not add up: there is at least one violation. Each violation shows the value observed, the value expected and what to do. Warnings alone give GO with notes. NOT SCORED means nothing could be compared.
-- Under every verdict, "not compared yet" lists the checks that had nothing to judge. A check that could not run is never counted as passed.
+- Under every verdict, "Not scored" lists the checks that had nothing to judge. A check that could not run is never counted as passed.
 - The smallest fix changes the fewest declared values and clears the violation without creating another.
 
 ## Tools, in order

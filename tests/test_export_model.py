@@ -200,7 +200,7 @@ def test_roundtrip_designed_robot_checks_the_same_as_its_urdf(tmp_path, monkeypa
     data["model"] |= {"source": "lockfile"}
     data["model"]["provenance"]["source"] = "lockfile"
     data["model"]["joints"][0]["limits"]["effort"] = 0
-    Path("lockwire.yaml").write_text(yaml.safe_dump(data))
+    Path("lockwire.yaml").write_text(yaml.safe_dump(data, sort_keys=False))
     urdf = write(load_contract(Path("lockwire.yaml")).model, "urdf", tmp_path / "robot.urdf")
     mine = _verdict(CliRunner().invoke, urdf, [])
     assert mine == _verdict(CliRunner().invoke, Path("lockwire.yaml"), [])
@@ -452,7 +452,7 @@ def test_a_continuous_joint_exports_to_sdf_as_continuous_and_still_counts_as_mov
 
 
 def test_an_sdf_link_with_mass_and_no_inertia_gets_the_urdf_no_inertia_warning(tmp_path):
-    out = write(load_contract(ROVER.parent / "rover" / "contract.yaml").model, "sdf", tmp_path / "r.sdf")
+    out = write(load_contract(ROVER.parent / "rover-param" / "contract.yaml").model, "sdf", tmp_path / "r.sdf")  # a starter lock with no inertia recorded
     res = CliRunner().invoke(app, ["check", str(out), "--all"])
     assert "no_inertia" in res.output
 
@@ -478,7 +478,7 @@ def test_mjcf_of_a_shaped_example_derives_inertia_and_keeps_mass_and_joints(tmp_
 
 def test_mjcf_of_a_massed_link_with_no_shapes_says_what_to_add(tmp_path):
     with pytest.raises(ValueError, match="declare the link's inertia, or give it shapes"):
-        render(load_contract(EXAMPLES / "arm" / "contract.yaml").model, "mjcf", "x")
+        render(load_contract(EXAMPLES / "humanoid" / "contract.yaml").model, "mjcf", "x")
 
 
 def test_urdf_keeps_limit_and_mimic_when_the_lock_holds_them(tmp_path):

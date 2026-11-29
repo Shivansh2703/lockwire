@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, model_validator
+from pydantic import BaseModel, ConfigDict, PrivateAttr, model_validator
 
 from lockwire.advice import Alternative
 from lockwire.schema import Quantity, Provenance
@@ -55,6 +55,15 @@ def verdict_word(code: VerdictCode) -> str:
     display layer (``report_html.py``, the terminal itself) has always
     hyphenated it; this is that same spelling, applied at every JSON boundary."""
     return "NO-GO" if code == "NO_GO" else code
+
+
+def gated_verdict_word(decision: Verdict, exit_code: int) -> str:
+    """The verdict word for the decision a process exits with: the run's own word when the
+    exit code is the run's, else the word for the code a gate option (`--strict`,
+    `--max-not-scored`) turned it into."""
+    if exit_code == decision.exit_code:
+        return verdict_word(decision.code)
+    return verdict_word({1: "NO_GO", 2: "REFUSED", 3: "NOT_SCORED"}[exit_code])
 
 
 def _console() -> Console:
@@ -269,6 +278,9 @@ class ScoredRecord(BaseModel):
     # Longer explanation kept for the JSON; the one-line title never prints it.
     detail: str | None = None
     unsolved_poses: tuple[UnsolvedPose, ...] = ()  # as on Finding
+    # The compared pair of a limit row (observed, limit), kept in memory for the fix search only: a
+    # private attribute is in no JSON, page or report document.
+    _compared: tuple[Quantity, Quantity] | None = PrivateAttr(default=None)
 
 
 class CGContributor(BaseModel):
@@ -332,6 +344,7 @@ class RecordReport(list[Finding]):
         Any
     ]  # items are actuator_case.ActuatorCaseReport; untyped so this module stays free of it
     accepted: list[Finding]
+    unmatched_accepted: list[Any]  # accepted rows of the lockfile that no current finding matches
     notes: list[str]  # plain lines after the verdict, never a finding
     joint_torques: list[dict]  # check_gravity_reach's per-joint rows, for the check document
     standing: dict | None
@@ -348,9 +361,12 @@ class RecordReport(list[Finding]):
         joint_torques: list[dict] | None = None,
         standing: dict | None = None,
         notes: list[str] | None = None,
+        unmatched_accepted: list[Any] | None = None,
     ) -> None:
         super().__init__(findings or [])
+        self.unmatched_accepted = list(unmatched_accepted or [])
         self.joint_torques = joint_torques or []
+        self.extra_sections: dict[str, list[dict]] = {}  # extra top-level sections a plugin adds to the JSON document
         self.standing = standing  # check_standing_sweep's {"stance", "rows"}, for the check document
         self.notes = notes or []
         # Findings the lockfile accepted on record (`Contract.accepted`): shown, never failing.
@@ -374,7 +390,7 @@ def _is_reference(finding: Finding) -> bool:
     (a real NO-GO like a brownout is a violation but not a broken reference)."""
     return (
         _REFERENCE_QUANTITY.fullmatch(finding.quantity) is not None
-        or finding.expected == "a contract path that resolves"
+        or finding.expected == "a lockfile path that resolves"
     )
 
 
@@ -575,7 +591,8 @@ def delta_text(delta: str) -> str:
 
 def _here(text: str) -> str:
     """Text output shows a path inside the current folder the way the user typed it: relative."""
-    return text.replace(os.getcwd().rstrip(os.sep) + os.sep, "")
+    here = os.getcwd().rstrip(os.sep)
+    return text.replace(here + os.sep, "") if here else text  # run from "/": nothing is "inside" it
 
 
 def _render_finding_detail(
@@ -855,13 +872,13 @@ def verdict_headline(
 # its own NOT_SCORED path exits 3.
 EXIT_CODE_TABLE: dict[str, dict[int, str]] = {
     "upgrade": {
-        0: "new current-version contract written; legacy file retained (or the file is already current)",
+        0: "new current-version lockfile written; legacy file retained (or the file is already current)",
         2: "refused source revision, version, contents, or output path",
     },
     "what-if": {
         0: "comparison produced; the verdict after the change is not NO-GO",
         1: "NO-GO after the change",
-        2: "refused proposal or contract",
+        2: "refused proposal or lockfile",
     },
     "check": {
         0: "GO / GO with notes",
@@ -872,49 +889,49 @@ EXIT_CODE_TABLE: dict[str, dict[int, str]] = {
     "plan": {
         0: "GO / GO with notes",
         1: "NO-GO",
-        2: "REFUSED (a plan assertion could not be evaluated), or plan/contract "
+        2: "REFUSED (a plan assertion could not be evaluated), or plan/lockfile "
         "file could not be read or parsed",
         3: "NOT SCORED (nothing compared)",
     },
     "preflight": {
         0: "GO variants",
         1: "NO-GO",
-        2: "refused run (recording or contract unusable)",
+        2: "refused run (recording or lockfile unusable)",
         3: "NOT SCORED (nothing compared)",
     },
     "declare": {
         0: "declared",
-        2: "refused (no contract, or a bad --source/--witness/value)",
+        2: "refused (no lockfile, or a bad --source/--witness/value)",
     },
     "review": {
         0: "reviewed",
-        2: "refused (no contract, nothing declared there yet, or a bad --witness/--note)",
+        2: "refused (no lockfile, nothing declared there yet, or a bad --witness/--note)",
     },
     # Pose and mount edits. Same shape as `declare` - they are the same
     # writer with a narrower door - plus the refusals only these edits can hit.
     "place": {
         0: "placed",
-        2: "refused (no contract, an unknown device/link, a missing/wrong --unit, "
+        2: "refused (no lockfile, an unknown device/link, a missing/wrong --unit, "
         "or a bad --source/--witness)",
     },
     "mount-shape": {
         0: "mount shape written",
-        2: "refused (no contract, unknown device, invalid geometry/mesh path, "
+        2: "refused (no lockfile, unknown device, invalid geometry/mesh path, "
         "or a bad --source/--witness)",
     },
     "move": {
         0: "moved",
-        2: "refused (no contract, an unknown target, a missing/wrong --unit, "
+        2: "refused (no lockfile, an unknown target, a missing/wrong --unit, "
         "or a bad --source/--witness)",
     },
     "rotate": {
         0: "rotated",
-        2: "refused (no contract, a device or root-link target that records no "
+        2: "refused (no lockfile, a device or root-link target that records no "
         "orientation, a missing/wrong --unit, or a bad --source/--witness)",
     },
     "reparent": {
         0: "re-parented",
-        2: "refused (no contract, a parent that does not resolve, a cycle, an "
+        2: "refused (no lockfile, a parent that does not resolve, a cycle, an "
         "orphaned subtree, or a bad --source/--witness)",
     },
     "import": {
@@ -922,26 +939,26 @@ EXIT_CODE_TABLE: dict[str, dict[int, str]] = {
     },
     "hw": {
         0: "recorded (also when it cannot say which entries the change touches)",
-        2: "refused (no contract, or the event could not be recorded)",
+        2: "refused (no lockfile, or the event could not be recorded)",
     },
     "health": {
         0: "GO",
         1: "NO-GO (a device is faulty)",
-        2: "contract could not be read",
+        2: "lockfile could not be read",
         3: "NOT SCORED (no rows in the ledger)",
     },
     "bench": {
         0: "clean corpus run (no missed detections)",
         1: "a detection hole: at least one violating case in the corpus was not flagged",
-        2: "contract or corpus file could not be found, read, or parsed",
+        2: "lockfile or corpus file could not be found, read, or parsed",
     },
     "scene import": {
-        2: "REFUSED (missing --witness/--source-person, unreadable contract or scene, "
+        2: "REFUSED (missing --witness/--source-person, unreadable lockfile or scene, "
         "or the import itself could not be built or written)",
     },
     "start": {
-        0: "the contract was written (or an existing one kept); no page is written",
-        1: "the URDF/SDF could not be parsed, no robot has that name, or the contract could not be read or written",
+        0: "the lockfile was written (or an existing one kept); no page is written",
+        1: "the URDF/SDF could not be parsed, no robot has that name, or the lockfile could not be read or written",
         2: "the URDF/SDF file was not found",
     },
 }
@@ -954,20 +971,34 @@ def exit_code_help(command: str) -> str:
     return f"Exit codes: {parts}."
 
 
+def accepted_scored(findings: RecordReport) -> int:
+    """The "N accepted" of the count line: accepted findings on a scored comparison that did not also pass.
+    The rest are "other accepted". The app's count line takes this number from here."""
+    passed = {r.quantity for r in findings.scored_records}  # an accepted pass is in "add up"
+    return sum(f.quantity in (findings.scored_keys or frozenset()) - passed for f in findings.accepted)
+
+
 def render(
     findings: list[Finding],
     console: Console | None = None,
     *,
     unlocked: bool = False,
+    alone: bool = False,
     more: str | None = None,
     commands_below: Collection[str] = (),
+    verdict_line: str | None = None,
+    name_unmatched: bool = False,
 ) -> int:
     """Print information and findings; only violation/warning affect the exit path.
 
     ``unlocked``: the lock was built from the model just now, so nothing is "since lock".
+    ``alone``: the same, but a lockfile of this model exists and was not compared with.
     ``more``: print only violations and the counts, and name this command for the rest.
     ``commands_below``: commands the caller prints next (the missing-inputs "How:" lines),
     so a finding or a not-compared row does not print the same command again.
+    ``verdict_line``: print this (rich markup) in place of the run's own verdict line, for a
+    gate option that turned the decision into another one.
+    ``name_unmatched``: after the accepted lines, name each accepted row no current finding matches.
     Display only: the verdict and exit code still read every finding."""
     console = console or _console()
     shown = [f for f in findings if f.severity == "violation"] if more else findings
@@ -1020,16 +1051,17 @@ def render(
             f for f in findings if f.severity == "warning" and not f.advice_unsourced
         ]
         comparison_warnings = sum(f.quantity in scored_keys for f in judged_warnings)
-        passed = {r.quantity for r in findings.scored_records}  # an accepted pass is in "add up"
-        accepted = sum(f.quantity in scored_keys - passed for f in findings.accepted)
+        accepted = accepted_scored(findings)
         if findings.scored == 0:
             # A warning (an empty budget, say) is not a failed comparison - with
             # a zero denominator there is nothing to have agreed or disagreed,
             # so never render it as "do not add up".
             warning = "warning" if decision.warnings == 1 else "warnings"
+            # nothing was scored, so the app has no split to show: it keeps the whole count, so say it too
+            kept = f" · {len(findings.accepted)} accepted" if findings.accepted else ""
             console.print(
                 f"scored 0: nothing compared · {decision.warnings} {warning} · "
-                f"{decision.not_scored} not scored"
+                f"{decision.not_scored} not scored{kept}"
             )
         else:
             adds_up = len(findings.scored_records)
@@ -1047,9 +1079,17 @@ def render(
             if accepted:
                 parts.append(f"{accepted} accepted")
             if model_checks:
-                since = "no lockfile yet" if unlocked else "links and joints unchanged since the lock"
+                since = (
+                    "no lockfile yet"
+                    if unlocked
+                    else "the model file alone"
+                    if alone
+                    else "links and joints unchanged since the lock"
+                )
                 parts.append(
-                    f"1 model check ({since})" if unlocked or not edited else "1 model check"
+                    f"1 model check ({since})"
+                    if unlocked or alone or not edited
+                    else "1 model check"
                 )
             # a rule breach (a brown-out, a fuse too big) is no failed comparison, so it is
             # not in "do not": name it here, or "0 do not" beside a NO-GO reads as nothing wrong
@@ -1090,7 +1130,19 @@ def render(
             else group[0].quantity
         )
         console.print(f"accepted: {where}: {said}", highlight=False, markup=False)
-    console.print(decision.summary)
+    # a row whose id fires again at a new value is already a finding above: only the rest is named here
+    for row in getattr(findings, "unmatched_accepted", []) if name_unmatched else []:
+        if row["kind"] == "not_in_this_run":
+            console.print(
+                f"accepted but not reported in this run: {row['id']} (accepted at {row['observed']}): "
+                "no check in this run reports it. If the cause is fixed for good, remove the row from "
+                "the lockfile's accepted list; if it comes from a check that did not run this time "
+                "(a paid check, or one that needs an input you did not give), leave it",
+                highlight=False,
+                markup=False,
+                soft_wrap=True,
+            )
+    console.print(decision.summary if verdict_line is None else verdict_line)
     for note in getattr(findings, "notes", ()):
         console.print(note, highlight=False, markup=False, soft_wrap=True)
     gaps = not_compared(findings)
@@ -1131,6 +1183,31 @@ def not_compared(findings: list[Finding]) -> list[dict[str, str | None]]:
     ]
 
 
+def strict_gate(
+    findings: list[Finding],
+    exit_code: int,
+    *,
+    strict: bool,
+    max_not_scored: int | None,
+) -> tuple[int, str | None]:
+    """The exit code after `--strict` / `--max-not-scored`, and the sentence that says why
+    (None when the gate changed nothing)."""
+    decision = verdict(findings)
+    if strict and decision.code == "GO_WITH_NOTES":
+        return (
+            VERDICT_EXIT_CODES["NO_GO"],
+            f"strict mode turned {decision.warnings} "
+            f"{'note' if decision.warnings == 1 else 'notes'} into a failure",
+        )
+    limit = max_not_scored if max_not_scored is not None else (0 if strict else None)
+    if exit_code == 0 and limit is not None and decision.not_scored > limit:
+        return (
+            VERDICT_EXIT_CODES["NOT_SCORED"],
+            f"{decision.not_scored} check(s) not scored, more than the {limit} allowed",
+        )
+    return exit_code, None
+
+
 def strict_exit(
     findings: list[Finding],
     exit_code: int,
@@ -1140,18 +1217,10 @@ def strict_exit(
     max_not_scored: int | None,
 ) -> int:
     """`--strict` / `--max-not-scored`: notes become exit 1; too many unjudged checks, exit 3."""
-    decision = verdict(findings)
-    if strict and decision.code == "GO_WITH_NOTES":
-        console.print(
-            f"strict mode turned {decision.warnings} "
-            f"{'note' if decision.warnings == 1 else 'notes'} into a failure"
-        )
-        return VERDICT_EXIT_CODES["NO_GO"]
-    limit = max_not_scored if max_not_scored is not None else (0 if strict else None)
-    if exit_code == 0 and limit is not None and decision.not_scored > limit:
-        console.print(f"{decision.not_scored} check(s) not scored, more than the {limit} allowed")
-        return VERDICT_EXIT_CODES["NOT_SCORED"]
-    return exit_code
+    code, why = strict_gate(findings, exit_code, strict=strict, max_not_scored=max_not_scored)
+    if why:
+        console.print(why)
+    return code
 
 
 #: The graph-layout JS shared by this page and the HTML report (report_html.py) -

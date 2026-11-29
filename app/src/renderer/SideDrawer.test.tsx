@@ -24,7 +24,7 @@ function App() {
   const shown = visiblePanels(page as never);
   const onPanel = shown.some((p) => p.id === tab);
   const go = (id: string, isOn: boolean) => () => { if (open && isOn) setOpen(false); else { setWant({ id }); setOpen(true); } };
-  return <Shell mode="Check" onModeChange={() => {}} connected locked assistant={{ open: open && !onPanel, onToggle: go("@assist", !onPanel) }} panels={shown.length ? { open: open && onPanel, onToggle: go("@panels", onPanel) } : undefined}
+  return <Shell mode="Check" onModeChange={() => {}} engine="ready" locked assistant={{ open: open && !onPanel, onToggle: go("@assist", !onPanel) }} panels={shown.length ? { open: open && onPanel, onToggle: go("@panels", onPanel) } : undefined}
     drawer={<SideDrawer open={open} page={page as never} onClose={() => setOpen(false)} cwd="/r" contract="/r/lockwire.yaml" revision="rev1" want={want} onTab={setTab} assistant={<p>assistant body</p>} />} />;
 }
 const click = (el: Element) => act(async () => { (el as HTMLElement).click(); });

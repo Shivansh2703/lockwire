@@ -18,6 +18,7 @@ re-read through `vcs.py` or `gitref.py` themselves.
 from __future__ import annotations
 import copy
 import multiprocessing
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -256,7 +257,7 @@ def test_commit_refuses_missing_or_stale_raw_revision_without_touching_git_state
     contract.write_bytes(b"# formatting only\n" + before_bytes)
     before_status = _git(["status", "--porcelain"], cwd=scratch_repo)
     before_bytes = contract.read_bytes()
-    with pytest.raises(EditConflict, match="contract changed since it was opened"):
+    with pytest.raises(EditConflict, match="lockfile changed since it was opened"):
         vcs.commit_contract(
             contract,
             message=WITNESS_MESSAGE,
@@ -521,7 +522,7 @@ def test_apply_undo_refuses_a_contract_other_than_the_planned_target(repo: Path)
     contract_before = (repo / "lockwire.yaml").read_bytes()
     other_before = other.read_bytes()
 
-    with pytest.raises(vcs.UndoRefused, match="not the contract targeted"):
+    with pytest.raises(vcs.UndoRefused, match="not the lockfile targeted"):
         vcs.apply_undo(plan, contract=other, expected_revision=contract_revision(other))
 
     assert (repo / "lockwire.yaml").read_bytes() == contract_before
@@ -642,3 +643,157 @@ def test_no_mcp_tool_exposes_undo():
     source = (root / "src" / "lockwire" / "mcp_server.py").read_text(encoding="utf-8")
     assert "undo" not in source
     assert "vcs" not in source
+
+
+def test_lockfile_end_undo_puts_back_the_old_lock_byte_for_byte(tmp_path):
+    """A write moves an old lock to 0.8; undo restores the exact bytes it replaced, so the old
+    lock (no end line) comes back as it was."""
+    from lockwire.edit import undo_edit
+
+    path = tmp_path / "lockwire.yaml"
+    shutil.copyfile(X500_CONTRACT, path)
+    before = path.read_bytes()
+    apply_changes(
+        path, [Change("topology/rails/rail.pm02-5v/capacity", "20 W", "spec.pdf", "Pat")]
+    )
+    assert path.read_text().endswith("lockfile_end: complete\n")
+    undo_edit(path)
+    assert path.read_bytes() == before
+
+
+@pytest.fixture
+def three_saves(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, list[str]]:
+    """A clean repo whose lock was saved three times, plus a neighbour file; returns (root, shas oldest first)."""
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+    for who in ("AUTHOR", "COMMITTER"):
+        monkeypatch.setenv(f"GIT_{who}_NAME", "Test")
+        monkeypatch.setenv(f"GIT_{who}_EMAIL", "test@example.com")
+    root = tmp_path / "saves"
+    root.mkdir()
+    _gu_git(root, "init", "-q", ".")
+    (root / "neighbour.txt").write_text("n0\n", encoding="utf-8")
+    shas = []
+    for text, note in (("v1\n", "First lock"), ("v2\n", "Weigh the hand"), ("v3\n", "Correct the forearm")):
+        (root / "lockwire.yaml").write_text(text, encoding="utf-8")
+        _gu_git(root, "add", "-A")
+        _gu_git(root, "commit", "-qm", note)
+        shas.append(_git(["rev-parse", "HEAD"], cwd=root).strip())
+    return root, shas
+
+
+def test_restoring_an_older_version_puts_its_exact_bytes_back_and_touches_nothing_else(three_saves):
+    root, shas = three_saves
+    (root / "neighbour.txt").write_text("unsaved neighbour\n", encoding="utf-8")
+    plan = vcs.undo_plan(root / "lockwire.yaml", source=shas[0], mode="version")
+    assert plan["kind"] == "restore" and plan["scope"] == ["lockwire.yaml"]
+    assert "First lock" in plan["sentence"] and "Later versions stay in History" in plan["sentence"]
+    assert plan["argv"] == ["restore", f"--source={shas[0]}", "--", "lockwire.yaml"]
+    vcs.apply_undo(plan)
+    assert (root / "lockwire.yaml").read_bytes() == b"v1\n"
+    assert (root / "neighbour.txt").read_text(encoding="utf-8") == "unsaved neighbour\n"
+    assert _git(["rev-parse", "HEAD"], cwd=root).strip() == shas[2]  # no commit made: History keeps all three
+    assert _git(["status", "--porcelain"], cwd=root).startswith(" M")  # an unsaved change, as after a normal edit
+
+
+def test_restoring_over_unsaved_changes_says_they_are_replaced(three_saves):
+    root, shas = three_saves
+    (root / "lockwire.yaml").write_text("unsaved\n", encoding="utf-8")
+    plan = vcs.undo_plan(root / "lockwire.yaml", source=shas[1], mode="version")
+    assert "unsaved changes" in plan["sentence"]
+    vcs.apply_undo(plan)
+    assert (root / "lockwire.yaml").read_bytes() == b"v2\n"
+
+
+def test_the_default_mode_still_reverts_the_newest_saved_change_whatever_source_says(three_saves):
+    root, shas = three_saves
+    plan = vcs.undo_plan(root / "lockwire.yaml", source=shas[0])
+    assert plan["kind"] == "revert" and plan["argv"] == ["revert", "--no-edit", shas[2]]
+    assert 'Correct the forearm' in plan["sentence"] and "new saved version" in plan["sentence"]
+
+
+def test_plan_sentences_use_no_git_words(three_saves):
+    root, shas = three_saves
+    lock = root / "lockwire.yaml"
+    sentences = [vcs.undo_plan(lock)["sentence"], vcs.undo_plan(lock, source=shas[0], mode="version")["sentence"]]
+    lock.write_text("unsaved\n", encoding="utf-8")
+    sentences.append(vcs.undo_plan(lock)["sentence"])
+    for sentence in sentences:
+        assert not re.search(r"git|revert|HEAD|commit|[0-9a-f]{12}", sentence), sentence
+
+
+def test_restoring_to_a_non_commit_or_outside_the_repo_is_still_refused(three_saves, tmp_path):
+    root, _ = three_saves
+    with pytest.raises(vcs.UndoRefused):
+        vcs.undo_plan(root / "lockwire.yaml", source="not-a-version", mode="version")
+    stray = tmp_path / "elsewhere.yaml"
+    stray.write_text("x\n", encoding="utf-8")
+    assert vcs.undo_plan(stray, source="HEAD", mode="version")["kind"] == "nothing"  # not a repository
+
+
+def test_undoing_the_only_save_says_it_removes_the_lock_and_does(tmp_path, monkeypatch):
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+    for who in ("AUTHOR", "COMMITTER"):
+        monkeypatch.setenv(f"GIT_{who}_NAME", "Test")
+        monkeypatch.setenv(f"GIT_{who}_EMAIL", "test@example.com")
+    _gu_git(tmp_path, "init", "-q", ".")
+    (tmp_path / "lockwire.yaml").write_text("v1\n", encoding="utf-8")
+    _gu_git(tmp_path, "add", "-A")
+    _gu_git(tmp_path, "commit", "-qm", "only save")
+    plan = vcs.undo_plan(tmp_path / "lockwire.yaml")
+    assert plan["removes_lock"] is True and plan["kind"] == "revert"
+    assert "created lockwire.yaml" in plan["sentence"] and "is removed from this folder" in plan["sentence"]
+    assert "only save" in plan["sentence"]
+    vcs.apply_undo(plan)
+    assert not (tmp_path / "lockwire.yaml").exists()
+    assert _git(["log", "-1", "--format=%s"], cwd=tmp_path).startswith("Revert")  # History shows the revert
+
+
+def test_a_change_that_did_not_create_the_lock_carries_no_removal_flag(three_saves):
+    root, _ = three_saves
+    assert "removes_lock" not in vcs.undo_plan(root / "lockwire.yaml")
+
+
+def test_version_mode_on_the_newest_clean_version_is_nothing_to_do(three_saves):
+    root, shas = three_saves
+    plan = vcs.undo_plan(root / "lockwire.yaml", source=shas[2], mode="version")
+    assert plan["kind"] == "nothing" and "nothing to put back" in plan["sentence"]
+
+
+def test_other_unsaved_files_are_said_up_front_and_the_plan_is_blocked(three_saves):
+    root, _ = three_saves
+    (root / "neighbour.txt").write_text("unsaved\n", encoding="utf-8")
+    plan = vcs.undo_plan(root / "lockwire.yaml")
+    assert plan["blocked"] is True and "neighbour.txt" in plan["sentence"]
+    assert "Save or discard those first" in plan["sentence"]
+    with pytest.raises(vcs.UndoRefused):
+        vcs.apply_undo(plan)
+
+
+def test_an_unknown_undo_mode_is_refused(three_saves):
+    root, _ = three_saves
+    with pytest.raises(vcs.UndoRefused, match="unknown undo mode"):
+        vcs.undo_plan(root / "lockwire.yaml", mode="bogus")
+
+
+def test_lockfile_end_restoring_an_older_format_version_brings_back_its_exact_bytes_and_the_next_write_moves_it_up(
+    three_saves,
+):
+    """S10: History's "Go back to an older version" is not sealed, like undo: the old-format lock
+    (no end line) comes back byte for byte, loads, and the next write moves it to 0.8."""
+    root, _ = three_saves
+    lock = root / "lockwire.yaml"
+    old = X500_CONTRACT.read_bytes()  # a 0.2 lock with no end line
+    lock.write_bytes(old)
+    _gu_git(root, "add", "-A")
+    _gu_git(root, "commit", "-qm", "Old format lock")
+    older = _git(["rev-parse", "HEAD"], cwd=root).strip()
+    apply_changes(lock, [Change("topology/rails/rail.pm02-5v/capacity", "20 W", "spec.pdf", "Pat")])
+    assert lock.read_text().endswith("lockfile_end: complete\n")
+    _gu_git(root, "add", "-A")
+    _gu_git(root, "commit", "-qm", "Saved by 0.5.4")
+    plan = vcs.undo_plan(lock, source=older, mode="version")
+    vcs.apply_undo(plan)
+    assert lock.read_bytes() == old  # exact bytes, no end line added
+    assert load_contract(lock).schema_version == "0.2"
+    apply_changes(lock, [Change("topology/rails/rail.pm02-5v/capacity", "21 W", "spec.pdf", "Pat")])
+    assert 'schema_version: "0.8"' in lock.read_text() and lock.read_text().endswith("lockfile_end: complete\n")

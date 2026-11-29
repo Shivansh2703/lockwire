@@ -1,6 +1,6 @@
-import { Fragment, useEffect, useState, type ReactNode } from "react";
+import { Fragment, createContext, useContext, useEffect, useState, type ReactNode } from "react";
 
-import type { AddsUpRow, Figure as ApiFigure, RequirementRow, RobotGraph } from "../shared/api.gen";
+import type { AddsUpRow, Figure as ApiFigure, ForceDocument, RequirementRow, RobotGraph, RobotJoint } from "../shared/api.gen";
 import type { Card, CheckFacePayload } from "./checkFacePayload";
 import { FindingList, ModeBlocks, VERDICT, WHOLE, capChips, chipJump, linkTo, liveChips, modeHeads, targetChips, type Chip, type FindingItem } from "./FindingList";
 import { insteadJump, type Jump, type OnJump } from "./jump";
@@ -8,6 +8,7 @@ import { graphLabels, partNames } from "./partNames";
 import { Button, CommandLine, Disclosure, Figure, FindingDetail, FindingRow, Panel, StatusPill } from "./kit";
 import { MASS_NOMINAL, massLine } from "./MeasureCompareDeclare";
 import { witnessWords } from "../shared/witness";
+import { backToDrawn, poseTarget, showPose, useViewState } from "./scene/viewState";
 import { useShown } from "./shown";
 import { SwapPanel } from "./SwapPanel";
 
@@ -29,14 +30,19 @@ const SELF_ONLY = "Locked. Nothing physical compared yet. Declare the robot's ma
 export const selfAgreementOnly = (p: Pick<CheckFacePayload, "verdict" | "adds_up">) => p.verdict === "GO" && p.adds_up?.length === 0;
 
 export function CheckPanel({
-  payload, graph, selected, onSelect, onRecheck, pills, more, onJump, onCompare, notice, saved, contract, expectedRevision, onSwapped,
+  payload, graph, forces, joints, selected, onSelect, onRecheck, rechecking, pills, more, onJump, onCompare, notice, saved, contract, expectedRevision, onSwapped,
 }: {
   payload: CheckFacePayload;
   /** The robot graph: its nodes carry each part's display name (what GraphView shows). */
   graph?: RobotGraph | null;
+  /** SHOW-POSE: the page's forces (each joint's worst pose) and the joints the 3D view draws; without both, no finding offers its pose. */
+  forces?: Pick<ForceDocument, "joint_torques" | "standing"> | null;
+  joints?: RobotJoint[];
   selected: number | null;
   onSelect: (index: number | null) => void;
   onRecheck?: () => void;
+  /** A re-check of this robot is running: the verdict is marked busy and Re-check is off until the reply. */
+  rechecking?: boolean;
   /** Extra header pills from the optional pro/ slot. */
   pills?: ReactNode;
   /** Extra section under the findings from the optional pro/ slot. */
@@ -78,7 +84,9 @@ export function CheckPanel({
   // The parts the engine says findings involve (Card.involves), named by a target's label when one matches.
   const nameOf = partNames([...payload.cards.flatMap((c) => c.targets.map((t) => [t.id, t.label] as const)), ...graphLabels(graph)]);
   const parts = [...new Set(groups.flatMap((g) => g.members.flatMap((i) => payload.cards[i]!.involves ?? [])))].map((id) => ({ id, name: nameOf(id) }));
-  const keep = (g: Group) => (!sev || kind(payload.cards[g.members[0]!]!) === sev) && (!part || g.members.some((i) => payload.cards[i]!.involves?.includes(part)));
+  // Two part ids can read the same ("Battery"): the filter lists each name once and keeps every id that reads so.
+  const partOptions = parts.filter((p, i) => parts.findIndex((q) => q.name === p.name) === i);
+  const keep = (g: Group) => (!sev || kind(payload.cards[g.members[0]!]!) === sev) && (!part || g.members.some((i) => payload.cards[i]!.involves?.some((id) => nameOf(id) === nameOf(part))));
   const shown = groups.filter(keep).length;
   // The list title counts what the count line counts, over the rows the filters keep.
   const notScored = groups.filter(keep).flatMap((g) => g.members.map((i) => payload.cards[i]!)).filter((c) => c.severity === "not_scored" && !outside(c)).reduce((n, c) => n + c.count, 0);
@@ -86,7 +94,9 @@ export function CheckPanel({
   const torques = torqueRows(payload.adds_up);
   const [passedSel, setPassedSel] = useState<number | null>(null);
   const accepted = payload.accepted ?? [];
-  const count = [...problems, quiet, accepted.length ? `${accepted.length} accepted` : "", saved].filter(Boolean)
+  // the command line's split: "N accepted" (scored comparisons) and "M other accepted"; the engine's numbers, not a recount
+  const scoredAccepted = payload.accepted_scored ?? accepted.length;
+  const count = [...problems, quiet, scoredAccepted ? `${scoredAccepted} accepted` : "", accepted.length - scoredAccepted ? `${accepted.length - scoredAccepted} other accepted` : "", saved].filter(Boolean)
     .flatMap((c, i) => [...(i ? [" · "] : []), <Fragment key={i}>{c}</Fragment>]);
   // Check lands on the first problem, already open: nothing to tap to see what is wrong (mockup 2B).
   useEffect(() => { if (selected === null && firstProblem !== undefined) onSelect(firstProblem); }, [payload.cards]);
@@ -96,15 +106,16 @@ export function CheckPanel({
     const out = outside(payload.cards[g.members[0]!]!);
     const item = groupItem(payload.cards, g, selected, onSelect, onJump, payload.cli_line, onSwap, finding(payload.cards[g.members[0]!]!)?.next_command);
     const tip = out?.startsWith("Advice");
-    return [{ ...item, note: tip ? out : undefined, advice: tip, className: tip ? "finding-card severity-advice" : item.className, placement: out === OUTSIDE, noWord: out === OUTSIDE, index: gi }];
+    return [{ ...item, note: tip ? out : undefined, advice: tip, className: tip ? "finding-card severity-advice" : item.className, placement: out === OUTSIDE, noWord: out === OUTSIDE, word: isNote(g.members[0]!) ? "Note" : undefined, index: gi }];
   });
   if (swapJoint && contract && expectedRevision && onSwapped) {
     return <SwapPanel contract={contract} revision={expectedRevision} joint={swapJoint} onClose={() => setSwapJoint(null)} onApplied={(lines) => { setSwapJoint(null); onSwapped(lines); }} />;
   }
   return (
+    <PoseFor.Provider value={{ forces: forces ?? null, joints: joints ?? [] }}>
     <Panel>
       <div className={`check-verdict check-verdict-${verdictStatus}`}>
-        <div className={`check-headline verdict-${payload.verdict.toLowerCase().replace(/_/g, "-")}`} role="status" title={payload.headline}>
+        <div className={`check-headline verdict-${payload.verdict.toLowerCase().replace(/_/g, "-")}`} role="status" aria-busy={rechecking || undefined} title={payload.headline}>
           <span className="check-verdict-kicker">Verdict</span>
           <span className="check-verdict-word">{verdictLabel}</span>
           <span className="check-count">{count}</span>
@@ -114,11 +125,12 @@ export function CheckPanel({
         {(onCompare || onRecheck) && (
           <div className="check-verdict-actions">
             {onCompare && <Button variant="quiet" onClick={onCompare}>Compare with datasheet</Button>}
-            {onRecheck && <Button variant="primary" onClick={onRecheck}>Re-check</Button>}
+            {onRecheck && <Button variant="primary" disabled={rechecking} onClick={onRecheck}>Re-check</Button>}
           </div>
         )}
       </div>
       {notice}
+      {(payload.notes ?? []).map((n, i) => <p key={i} className="check-note">{n}</p>)}
       {(pills || owners.length > 1) && (
         <div className="check-pills">
           {pills}
@@ -144,7 +156,7 @@ export function CheckPanel({
             <label><span className="kit-sr">Part</span>
               <select value={part} onChange={(e) => setPart(e.target.value)}>
                 <option value="">Any part</option>
-                {parts.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                {partOptions.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
               </select>
             </label>
           )}
@@ -163,6 +175,7 @@ export function CheckPanel({
       {(payload.requirements ?? []).length > 0 && <Requirements rows={payload.requirements!} />}
       {more}
     </Panel>
+    </PoseFor.Provider>
   );
 }
 
@@ -232,6 +245,7 @@ function Detail({ card, onJump, cli, bare, onSwap }: { card: Card; onJump?: OnJu
       <LimitBar card={card} />
       <FindingDetail rows={head ? [fix, ...instead] : [...figures, ...instead, fix]} />
       {showBody && <p className="finding-body">{shown(card.body!)}</p>}
+      <ShowPose quantity={card.quantity} />
       {servo && <ServoActions joint={servo.joint} edit={servo.edit} onSwap={onSwap} />}
       <Disclosure summary="Show the exact finding" open={exact || undefined}>
         {head && <FindingDetail rows={figures} />}
@@ -262,6 +276,34 @@ export function barOf(card: Pick<Card, "observed" | "expected"> & { raw?: string
   return { ratio, good, fill, words: words.trim(), over: floor ? "short by " : "over by ", pct: Math.round(floor ? (1 - 1 / ratio) * 100 : (ratio - 1) * 100) };
 }
 
+/** SHOW-POSE: the degrees the engine found a joint's worst torque at, for a finding on that joint's effort or standing torque (null for any other). */
+export function worstPose(forces: Pick<ForceDocument, "joint_torques" | "standing"> | null | undefined, quantity: string): Record<string, number> | null {
+  const m = /^model\/joints\/(.+)\/(limits\/effort|standing_torque|standing\/([^/]+))$/.exec(quantity);
+  if (!m || !forces) return null;
+  if (m[2] === "limits/effort") return forces.joint_torques?.find((r) => r.joint === m[1])?.pose_deg ?? null;
+  const rows = (forces.standing ?? []).filter((r) => r.joint === m[1] && (!m[3] || r.case === m[3]));
+  return rows.sort((a, b) => b.share - a.share)[0]?.peak_pose_deg ?? null;
+}
+
+/** The numbers the Show-this-pose control reads, and the joints the 3D view can pose (none when it has no body to draw). */
+const PoseFor = createContext<{ forces: Pick<ForceDocument, "joint_torques" | "standing"> | null; joints: RobotJoint[] }>({ forces: null, joints: [] });
+
+/** "Show this pose": the 3D robot eases to the pose where this finding's joint is worst, and back. Hidden when the view cannot pose it. View only. */
+function ShowPose({ quantity }: { quantity: string | null | undefined }) {
+  const { forces, joints } = useContext(PoseFor);
+  const view = useViewState();
+  const deg = quantity ? worstPose(forces, quantity) : null;
+  const target = deg ? poseTarget(deg, joints, view.pose) : {};
+  if (!quantity || !Object.keys(target).length) return null;
+  const on = view.shown?.key === quantity;
+  return (
+    <div className="check-verdict-actions">
+      <Button variant="quiet" onClick={() => (on ? backToDrawn() : showPose(quantity, target))}>{on ? "Back to drawn pose" : "Show this pose"}</Button>
+      {on && <p className="check-note">Posed for viewing only. Not saved.</p>}
+    </div>
+  );
+}
+
 /** The passed torque comparisons in the page payload, each the engine's `--all` line word for word. */
 export const torqueRows = (rows: AddsUpRow[] = []) => rows.filter((r) => /^model\/joints\/.+\/(?:limits\/effort|standing\/[^/\n]+)\n/.test(r.raw));
 
@@ -281,6 +323,7 @@ function passedItem(r: AddsUpRow, i: number): FindingItem {
     detail: (
       <div className="check-detail">
         <LimitBar card={{ observed: read("observed"), expected: read("expected") } as Pick<Card, "observed" | "expected">} words={r.margin} />
+        <ShowPose quantity={r.raw.split("\n")[0]} />
         <Disclosure summary="Show the exact finding"><pre className="finding-raw">{r.raw}</pre></Disclosure>
       </div>
     ),

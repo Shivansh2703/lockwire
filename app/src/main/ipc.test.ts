@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -7,6 +7,8 @@ import type { IpcMainInvokeEvent } from "electron";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { CheckPayload, PagePayload, WhatIfPayload } from "../shared/api.gen";
+import servedCheck from "./served-check.fixture.json"; // recorded real served `check` replies
+import { validateCheckPayload } from "./pagePayload";
 
 const handlers = new Map<string, (event: unknown, ...args: unknown[]) => unknown>();
 let mockIsPackaged = false;
@@ -50,6 +52,7 @@ vi.mock("./sidecar", () => ({
 
 import {
   __resetSidecarRestartRateLimitForTests,
+  copyBeside,
   dispatch,
   isPermittedCommand,
   isTrustedSender,
@@ -59,7 +62,12 @@ import {
   stepFromMenu,
 } from "./ipc";
 vi.mock("./menuState", async (orig) => { const m = await orig<typeof import("./menuState")>(); return { ...m, noteOpened: vi.fn(m.noteOpened) }; });
-import { closeRobot, currentRobot, noteOpened } from "./menuState";
+import { closeRobot, currentRobot, noteOpened, setCurrentRobot } from "./menuState";
+let insideRuns = -1; // engine calls made while an ownWrite callback ran: each write door must hold its engine call inside the bracket
+vi.mock("./outsideEdit", async (orig) => { const m = await orig<typeof import("./outsideEdit")>(); return { ...m, watchIncluded: vi.fn(), ownWrite: vi.fn((f: () => Promise<unknown>) => m.ownWrite(async () => { const n = callSidecarMock.mock.calls.length; try { return await f(); } finally { insideRuns = callSidecarMock.mock.calls.length - n; } })) }; });
+import { ownWrite, watchIncluded } from "./outsideEdit";
+import recordedPage from "./page-with-include.recorded.json"; // the engine's own page reply for a xacro model with one include, recorded whole
+import recordedTurned from "./page-rotated-link.recorded.json"; // the engine's own page reply for an arm whose forearm is turned 90 degrees, recorded whole
 
 const TRUSTED_FRAME = { url: "http://localhost:5173/" } as IpcMainInvokeEvent["senderFrame"];
 const TRUSTED_EVENT = { senderFrame: TRUSTED_FRAME } as IpcMainInvokeEvent;
@@ -214,6 +222,8 @@ describe("dispatch: the permission contract's negative case", () => {
     expect(isPermittedCommand("contract:declare-form")).toBe(true);
     expect(isPermittedCommand("contract:what-if")).toBe(true);
     expect(isPermittedCommand("contract:plan")).toBe(true);
+    expect(isPermittedCommand("contract:plan-start")).toBe(true);
+    expect(isPermittedCommand("contract:upgrade-copy")).toBe(true);
     expect(isPermittedCommand("contract:diff")).toBe(true);
     expect(isPermittedCommand("contract:history")).toBe(true);
     expect(isPermittedCommand("robot:command")).toBe(true);
@@ -417,6 +427,27 @@ describe("dispatch: contract writes and undo", () => {
     expect(callSidecarMock).not.toHaveBeenCalled();
   });
 
+  it("accepts the plan's removes_lock and blocked flags, and refuses a malformed one", async () => {
+    const args = { contract: "/tmp/lockwire.yaml", apply: false, expected_revision: "revision" };
+    const plan = { kind: "revert", argv: ["revert"], scope: ["lockwire.yaml"], repo: "/tmp", sentence: "x" };
+    callSidecarMock.mockResolvedValueOnce({ json: () => Promise.resolve(runReply({ ...plan, removes_lock: true, blocked: true }, "lockwire undo")) });
+    await expect(dispatch(TRUSTED_EVENT, "contract:undo", args)).resolves.toBeTruthy();
+    callSidecarMock.mockResolvedValueOnce({ json: () => Promise.resolve(runReply({ ...plan, removes_lock: "yes" }, "lockwire undo")) });
+    await expect(dispatch(TRUSTED_EVENT, "contract:undo", args)).rejects.toThrow("contract:undo: invalid payload");
+  });
+
+  it("passes the optional undo mode through, and refuses an unknown one", async () => {
+    const args = { contract: "/tmp/lockwire.yaml", source: "abc", mode: "version", apply: false, expected_revision: "revision" };
+    const reply = runReply(
+      { kind: "restore", argv: ["restore"], scope: ["lockwire.yaml"], repo: "/tmp", sentence: "restore" },
+      "lockwire undo",
+    );
+    callSidecarMock.mockResolvedValueOnce({ json: () => Promise.resolve(reply) });
+    await expect(dispatch(TRUSTED_EVENT, "contract:undo", args)).resolves.toEqual(reply);
+    expect(JSON.parse(callSidecarMock.mock.calls.at(-1)![1].body).args.mode).toBe("version");
+    await expect(dispatch(TRUSTED_EVENT, "contract:undo", { ...args, mode: "force" })).rejects.toThrow("contract:undo: invalid arguments");
+  });
+
   it("wraps typed undo arguments in the undo sidecar command", async () => {
     const args = { contract: "/tmp/lockwire.yaml", source: "HEAD~1", apply: true, expected_revision: "revision" };
     const reply = runReply(
@@ -498,6 +529,13 @@ describe("dispatch: contract history", () => {
     }));
   });
 
+  it("hands the engine's refusal line back as a reply, not a thrown failure", async () => {
+    callSidecarMock.mockResolvedValueOnce({ json: () => Promise.resolve({ ...runReply(null, "lockwire log c"), exit_code: 2, refusal: "the model file x500.urdf is missing, so there is no verdict; put it back, or re-lock" }) });
+    await expect(dispatch(TRUSTED_EVENT, "contract:history", { contract: "c" })).resolves.toEqual({ refusal: "the model file x500.urdf is missing, so there is no verdict; put it back, or re-lock" });
+    callSidecarMock.mockResolvedValueOnce({ json: () => Promise.resolve(runReply(null, "lockwire log c")) });
+    await expect(dispatch(TRUSTED_EVENT, "contract:history", { contract: "c" })).rejects.toThrow("the engine returned no history");
+  });
+
   it("refuses malformed requests and unvalidated rows", async () => {
     await expect(dispatch(TRUSTED_EVENT, "contract:history", { contract: "c", path: "invented" })).rejects.toThrow("invalid arguments");
     callSidecarMock.mockResolvedValueOnce({ json: () => Promise.resolve(runReply([{ sha: "missing-fields" }])) });
@@ -517,6 +555,25 @@ describe("dispatch: contract:page", () => {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ command: "page", args: { contract: "c" } }),
     });
+  });
+
+  it("the engine's real page reply for a robot with a turned link opens whole with that link's rotation, and the same reply without any rotation still opens", async () => {
+    callSidecarMock.mockResolvedValueOnce({ json: () => Promise.resolve(runReply(recordedTurned)) });
+    const page = await dispatch(TRUSTED_EVENT, "contract:page", { contract: "/a/lock.yaml" });
+    expect(page).toEqual(recordedTurned);
+    expect((page as PagePayload).links.find((l) => l.name === "forearm")?.rotation).toHaveLength(9);
+    const older = { ...recordedTurned, links: recordedTurned.links.map(({ rotation: _r, ...rest }) => rest) };
+    callSidecarMock.mockResolvedValueOnce({ json: () => Promise.resolve(runReply(older)) });
+    await expect(dispatch(TRUSTED_EVENT, "contract:page", { contract: "/a/lock.yaml" })).resolves.toEqual(older);
+  });
+
+  it("the engine's real page reply, whole, opens, and its included files go to the outside-edit watch for that robot only", async () => {
+    vi.mocked(watchIncluded).mockClear();
+    callSidecarMock.mockResolvedValueOnce({ json: () => Promise.resolve(runReply(recordedPage)) });
+    await expect(dispatch(TRUSTED_EVENT, "contract:page", { contract: "/a/lock.yaml" })).resolves.toEqual(recordedPage);
+    callSidecarMock.mockResolvedValueOnce({ json: () => Promise.resolve(runReply(PAGE_PAYLOAD)) }); // robot B: no includes
+    await dispatch(TRUSTED_EVENT, "contract:page", { contract: "/b/lock.yaml" });
+    expect(vi.mocked(watchIncluded).mock.calls).toEqual([["/a/lock.yaml", ["/work/robot/i.xacro"]], ["/b/lock.yaml", undefined]]);
   });
 
   it("refuses an incomplete sidecar page reply before the renderer", async () => {
@@ -610,10 +667,10 @@ describe("dispatch: contract:what-if", () => {
 
   it("surfaces the sidecar stale refusal without a write fallback", async () => {
     callSidecarMock.mockResolvedValueOnce({
-      json: () => Promise.resolve({ version: "0.1.0", cli_line: "lockwire what-if c", exit_code: 2, verdict: null, payload: null, refusal: "contract changed since it was opened; reload before comparing" }),
+      json: () => Promise.resolve({ version: "0.1.0", cli_line: "lockwire what-if c", exit_code: 2, verdict: null, payload: null, refusal: "lockfile changed since it was opened; reload before comparing" }),
     });
     await expect(dispatch(TRUSTED_EVENT, "contract:what-if", request)).rejects.toThrow(
-      "contract changed since it was opened; reload before comparing",
+      "lockfile changed since it was opened; reload before comparing",
     );
     expect(callSidecarMock).toHaveBeenCalledOnce();
   });
@@ -650,6 +707,120 @@ describe("dispatch: plan", () => {
   ])("refuses an invalid %s payload before the renderer", async (command, request) => {
     callSidecarMock.mockResolvedValueOnce({ json: () => Promise.resolve(runReply({ robot: "X500" })) });
     await expect(dispatch(TRUSTED_EVENT, command, request)).rejects.toThrow("invalid payload");
+  });
+});
+
+describe("dispatch: plan-start (the starter plan write)", () => {
+  const OPEN = "/robots/arm/lockwire.yaml";
+  const wrote = (payload: unknown) => callSidecarMock.mockResolvedValueOnce({ json: () => Promise.resolve(runReply(payload, "lockwire plan-start")) });
+
+  it("asks the engine to write beside the open robot and returns its reply", async () => {
+    setCurrentRobot(OPEN);
+    wrote({ path: "/robots/arm/lockwire.plan.yaml", written: true });
+    await expect(dispatch(TRUSTED_EVENT, "contract:plan-start", { contract: OPEN })).resolves.toEqual({ path: "/robots/arm/lockwire.plan.yaml", written: true });
+    expect(callSidecarMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses a contract that is not the open robot, and the engine is never asked", async () => {
+    setCurrentRobot(OPEN);
+    callSidecarMock.mockClear();
+    await expect(dispatch(TRUSTED_EVENT, "contract:plan-start", { contract: "/elsewhere/lockwire.yaml" })).rejects.toThrow("not the open robot");
+    closeRobot();
+    await expect(dispatch(TRUSTED_EVENT, "contract:plan-start", { contract: OPEN })).rejects.toThrow("not the open robot");
+    expect(callSidecarMock).not.toHaveBeenCalled();
+  });
+
+  it("refuses extra arguments", async () => {
+    setCurrentRobot(OPEN);
+    await expect(dispatch(TRUSTED_EVENT, "contract:plan-start", { contract: OPEN, out: "/x" })).rejects.toThrow("invalid arguments");
+  });
+
+  it.each([[{ path: "/p" }], [{ path: "/p", written: "yes" }], [{ written: true }]])("refuses a reply with no path or no boolean written: %j", async (reply) => {
+    setCurrentRobot(OPEN);
+    wrote(reply);
+    await expect(dispatch(TRUSTED_EVENT, "contract:plan-start", { contract: OPEN })).rejects.toThrow("the engine returned no plan file");
+  });
+});
+
+const PLAIN_NOT_OPEN = "This robot is no longer the open one. Nothing was saved.";
+describe("dispatch: upgrade-copy (the old-format refusal's action)", () => {
+  const OPEN = "/robots/arm/lockwire.yaml";
+  const REV = "a".repeat(64);
+  const wrote = (payload: unknown) => callSidecarMock.mockResolvedValueOnce({ json: () => Promise.resolve(runReply(payload, "lockwire upgrade")) });
+  const sent = () => JSON.parse(callSidecarMock.mock.calls.at(-1)![1].body);
+
+  it("asks the engine to upgrade the open lock into a copy beside it, with the revision", async () => {
+    setCurrentRobot(OPEN);
+    callSidecarMock.mockClear();
+    wrote({ path: "/robots/arm/lockwire.0.8.yaml", written: true, notes: ["j read as 0 0 1"] });
+    await expect(dispatch(TRUSTED_EVENT, "contract:upgrade-copy", { contract: OPEN, expected_revision: REV })).resolves.toEqual({ path: "/robots/arm/lockwire.0.8.yaml", notes: ["j read as 0 0 1"] });
+    expect(sent()).toEqual({ command: "upgrade", args: { contract: OPEN, out: "/robots/arm/lockwire.0.8.yaml", expected_revision: REV } });
+  });
+
+  it("puts the copy beside the real file when the open lock is a link", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lw-link-"));
+    mkdirSync(join(dir, "real")); mkdirSync(join(dir, "shown"));
+    writeFileSync(join(dir, "real", "lockwire.yaml"), "x");
+    symlinkSync(join(dir, "real", "lockwire.yaml"), join(dir, "shown", "lockwire.yaml"));
+    const link = join(dir, "shown", "lockwire.yaml");
+    setCurrentRobot(link);
+    callSidecarMock.mockClear();
+    const out = join(realpathSync(dir), "real", "lockwire.0.8.yaml");
+    wrote({ path: out, written: true, notes: [] });
+    await expect(dispatch(TRUSTED_EVENT, "contract:upgrade-copy", { contract: link, expected_revision: REV })).resolves.toEqual({ path: out, notes: [] });
+    expect(sent().args.out).toBe(out);
+    rmSync(dir, { recursive: true });
+  });
+
+  it("picks the next free name and never one that is taken", () => {
+    expect(copyBeside(OPEN, () => false)).toBe("/robots/arm/lockwire.0.8.yaml");
+    expect(copyBeside(OPEN, (p) => p.endsWith("0.8.yaml"))).toBe("/robots/arm/lockwire.0.8.2.yaml");
+    expect(copyBeside(OPEN, (p) => p.endsWith("0.8.yaml") || p.endsWith("0.8.2.yaml"))).toBe("/robots/arm/lockwire.0.8.3.yaml");
+  });
+
+  it("refuses a contract that is not the open robot, and the engine is never asked", async () => {
+    setCurrentRobot(OPEN);
+    callSidecarMock.mockClear();
+    await expect(dispatch(TRUSTED_EVENT, "contract:upgrade-copy", { contract: "/elsewhere/lockwire.yaml", expected_revision: REV })).rejects.toThrow(PLAIN_NOT_OPEN);
+    closeRobot();
+    await expect(dispatch(TRUSTED_EVENT, "contract:upgrade-copy", { contract: OPEN, expected_revision: REV })).rejects.toThrow(PLAIN_NOT_OPEN);
+    expect(callSidecarMock).not.toHaveBeenCalled();
+  });
+
+  it.each([[{ contract: OPEN, expected_revision: REV, out: "/x.yaml" }], [{ contract: OPEN }], [{ contract: OPEN, expected_revision: "abc" }]])("refuses a request the renderer may not make: %j", async (request) => {
+    setCurrentRobot(OPEN);
+    callSidecarMock.mockClear();
+    await expect(dispatch(TRUSTED_EVENT, "contract:upgrade-copy", request)).rejects.toThrow("This robot's file could not be checked. Nothing was saved.");
+    expect(callSidecarMock).not.toHaveBeenCalled();
+  });
+
+  it("the person never reads a channel name from this action's own throws", async () => {
+    setCurrentRobot(OPEN);
+    for (const request of [{ contract: OPEN }, { contract: "/else/lockwire.yaml", expected_revision: REV }]) {
+      await expect(dispatch(TRUSTED_EVENT, "contract:upgrade-copy", request)).rejects.toThrow(/^(?!.*(contract:|upgrade-copy|invalid arguments))/);
+    }
+  });
+
+  it("says a copy may exist when the engine wrote it somewhere unexpected", async () => {
+    setCurrentRobot(OPEN);
+    wrote({ path: "/elsewhere/lockwire.0.8.yaml", written: true, notes: [] });
+    await expect(dispatch(TRUSTED_EVENT, "contract:upgrade-copy", { contract: OPEN, expected_revision: REV })).rejects.toThrow("The copy may have been saved in an unexpected place. This robot's file is unchanged.");
+  });
+
+  it.each([
+    [{ path: "/robots/arm/lockwire.0.8.yaml", written: false, notes: [] }],
+    [{ path: "/robots/arm/lockwire.0.8.yaml", written: true }],
+    [{ written: true, notes: [] }],
+  ])("says nothing was saved for a reply that wrote no copy: %j", async (reply) => {
+    setCurrentRobot(OPEN);
+    wrote(reply);
+    await expect(dispatch(TRUSTED_EVENT, "contract:upgrade-copy", { contract: OPEN, expected_revision: REV })).rejects.toThrow("The copy was not saved. Nothing changed.");
+  });
+
+  it("passes the engine's refusal on as given", async () => {
+    setCurrentRobot(OPEN);
+    callSidecarMock.mockResolvedValueOnce({ json: () => Promise.resolve({ ...runReply(null, "lockwire upgrade"), exit_code: 2, payload: null, refusal: "legacy lockfile changed since its revision was selected" }) });
+    await expect(dispatch(TRUSTED_EVENT, "contract:upgrade-copy", { contract: OPEN, expected_revision: REV })).rejects.toThrow("changed since its revision was selected");
   });
 });
 
@@ -726,6 +897,10 @@ describe("dispatch: file:open asks the sidecar for a real check, never a fixture
     callSidecarMock.mockResolvedValueOnce({ json: async () => runReply(checkPayload("GO", 0)) });
     expect(await dispatch(TRUSTED_EVENT, "file:start-urdf", undefined)).toMatchObject({ started: false, opened: { opened: true, path: "/tmp/robot/lockwire.yaml" } });
     await expect(dispatch(TRUSTED_EVENT, "file:start-urdf", { urdf: "/other.urdf", expected_revision: "a".repeat(64) })).rejects.toThrow("invalid overwrite");
+    pickRobotMock.mockResolvedValueOnce("/tmp/robot.urdf"); // opening the lockfile above forgot the model: pick it again
+    callSidecarMock.mockResolvedValueOnce({ json: async () => runReply({ path: "/tmp/lockwire.yaml", written: false, revision: "a".repeat(64) }) });
+    callSidecarMock.mockResolvedValueOnce({ json: async () => runReply(checkPayload("GO", 0)) });
+    await dispatch(TRUSTED_EVENT, "file:start-urdf", undefined);
     callSidecarMock.mockResolvedValueOnce({ json: async () => ({ ...runReply(null), exit_code: 2, refusal: "lockfile changed since it was opened" }) });
     await expect(dispatch(TRUSTED_EVENT, "file:start-urdf", { urdf: "/tmp/robot.urdf", expected_revision: "a".repeat(64) })).rejects.toThrow("changed since");
   });
@@ -782,7 +957,9 @@ describe("dispatch: file:open asks the sidecar for a real check, never a fixture
     callSidecarMock.mockResolvedValueOnce({ json: async () => runReply({ path: beside, written: true, revision: "a".repeat(64), mesh_gap: { missing: 1, total: 1, example: "package://tb3_description/meshes/b.stl" } }) })
       .mockResolvedValueOnce({ json: async () => runReply({ path: join(ws, "lockwire.yaml"), written: true, revision: "b".repeat(64) }) })
       .mockResolvedValueOnce({ json: async () => runReply(checkPayload("GO", 0)) });
-    expect(await dispatch(TRUSTED_EVENT, "file:start-urdf", undefined)).not.toHaveProperty("removed");
+    const placed = await dispatch(TRUSTED_EVENT, "file:start-urdf", undefined);
+    expect(placed).not.toHaveProperty("removed");
+    expect(placed).toMatchObject({ beside: false }); // the lock went above the model: the renderer says so
     expect(JSON.parse(callSidecarMock.mock.calls[1]?.[1].body).args.out).toBe(join(ws, "lockwire.yaml"));
     expect(showOpenDialog).not.toHaveBeenCalled();
     expect(existsSync(beside)).toBe(true);
@@ -821,6 +998,15 @@ describe("dispatch: file:open asks the sidecar for a real check, never a fixture
     expect(callSidecarMock.mock.calls[0]?.[1].body).toBe(JSON.stringify({ command: "start", args: { urdf, out: home } }));
     expect([existsSync(beside), existsSync(home)]).toEqual([false, true]);
   });
+  it("a robot opens when the engine's real served check carries the printed mass (observed_shown), whole as recorded", async () => {
+    const reply = servedCheck.before;
+    expect(JSON.stringify(reply.payload)).toContain("observed_shown"); // the recorded reply has it
+    expect(() => validateCheckPayload(reply.payload)).not.toThrow();
+    callSidecarMock.mockResolvedValueOnce({ json: async () => reply });
+    const opened = await dispatch(TRUSTED_EVENT, "file:open", { contract: "/tmp/mass-robot/lockwire.yaml" }) as { error?: string; payload: { robot: string } };
+    expect(opened.error).toBeUndefined();
+    expect(opened.payload.robot).toBe(reply.payload.robot);
+  });
   it("an opened lockfile is remembered under the robot name the start screen shows", async () => {
     callSidecarMock.mockResolvedValueOnce({ json: async () => runReply(checkPayload("GO", 0)) });
     const lock = "/tmp/named-robot/lockwire.yaml";
@@ -838,6 +1024,182 @@ describe("dispatch: file:open asks the sidecar for a real check, never a fixture
     expect(await dispatch(TRUSTED_EVENT, "file:open", { contract: lock })).toMatchObject({ model: urdf });
     await dispatch(TRUSTED_EVENT, "file:start-urdf", { urdf, expected_revision: "a".repeat(64) });
     expect(callSidecarMock.mock.calls[1]?.[1].body).toBe(JSON.stringify({ command: "start", args: { urdf, overwrite: true, expected_revision: "a".repeat(64) } }));
+  });
+  it("Update from model file is the app's own write: the outside-edit watcher is re-armed, so it does not reload the page over the result", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lw-rebase-"));
+    const [urdf, lock] = [join(dir, "arm.urdf"), join(dir, "lockwire.yaml")];
+    [writeFileSync(urdf, "<robot/>"), writeFileSync(lock, "model:\n  source: arm.urdf\n")];
+    callSidecarMock.mockResolvedValueOnce({ json: async () => runReply(checkPayload("GO", 0)) })
+      .mockResolvedValueOnce({ json: async () => runReply({ path: lock, written: true, revision: "b".repeat(64) }) })
+      .mockResolvedValueOnce({ json: async () => runReply(checkPayload("GO", 0)) });
+    await dispatch(TRUSTED_EVENT, "file:open", { contract: lock });
+    vi.mocked(ownWrite).mockClear();
+    await dispatch(TRUSTED_EVENT, "file:start-urdf", { urdf, expected_revision: "a".repeat(64) });
+    expect(ownWrite).toHaveBeenCalledTimes(1);
+  });
+  it("each write door runs its one engine call inside the ownWrite bracket (a bare re-arm after it would leave a push window)", async () => {
+    const door = async (go: () => Promise<unknown>, payload: unknown) => {
+      callSidecarMock.mockResolvedValueOnce({ json: () => Promise.resolve(runReply(payload, "lockwire write")) });
+      vi.mocked(ownWrite).mockClear(); insideRuns = -1;
+      await go();
+      return [vi.mocked(ownWrite).mock.calls.length, insideRuns];
+    };
+    const win = { isDestroyed: () => false, webContents: { send: vi.fn() } } as never;
+    setCurrentRobot("/tmp/lock-pin/lockwire.yaml");
+    expect(await door(() => dispatch(TRUSTED_EVENT, "contract:write", { command: "move", args: { contract: "c", expected_revision: "r", witness: "", target: "t", offset: [0, 0, 0], unit: "mm", source: "s" } }), EDIT_PAYLOAD)).toEqual([1, 1]);
+    expect(await door(() => dispatch(TRUSTED_EVENT, "contract:undo", { contract: "/tmp/lockwire.yaml", apply: false, expected_revision: "revision" }), { kind: "revert", argv: ["revert"], scope: ["lockwire.yaml"], repo: "/tmp", sentence: "x" })).toEqual([1, 1]);
+    expect(await door(() => stepFromMenu(win, "undo-edit"), { undone: true })).toEqual([1, 1]);
+    expect(await door(() => stepFromMenu(win, "redo-edit"), { redone: true })).toEqual([1, 1]);
+    closeRobot();
+  });
+  it("opening a lockfile with no model after one with a model forgets the first model", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lw-forget-"));
+    const [urdf, lock, other] = [join(dir, "arm.urdf"), join(dir, "lockwire.yaml"), join(dir, "other.yaml")];
+    [writeFileSync(urdf, "<robot/>"), writeFileSync(lock, "model:\n  source: arm.urdf\n"), writeFileSync(other, "robot: x\n")];
+    callSidecarMock.mockResolvedValue({ json: async () => runReply(checkPayload("GO", 0)) });
+    expect(await dispatch(TRUSTED_EVENT, "file:open", { contract: lock })).toMatchObject({ model: urdf });
+    expect(await dispatch(TRUSTED_EVENT, "file:open", { contract: other })).not.toHaveProperty("model");
+    await expect(dispatch(TRUSTED_EVENT, "file:start-urdf", { urdf, expected_revision: "a".repeat(64) })).rejects.toThrow("invalid overwrite");
+  });
+  it("a lockfile whose check is refused after one with a model forgets the first model", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lw-refused-"));
+    const [urdf, lock, other] = [join(dir, "arm.urdf"), join(dir, "lockwire.yaml"), join(dir, "other.yaml")];
+    [writeFileSync(urdf, "<robot/>"), writeFileSync(lock, "model:\n  source: arm.urdf\n"), writeFileSync(other, "robot: x\n")];
+    callSidecarMock.mockResolvedValueOnce({ json: async () => runReply(checkPayload("GO", 0)) })
+      .mockResolvedValueOnce({ json: async () => ({ ...runReply(null, "x"), exit_code: 2, refusal: "cannot read this lockfile" }) });
+    expect(await dispatch(TRUSTED_EVENT, "file:open", { contract: lock })).toMatchObject({ model: urdf });
+    expect(await dispatch(TRUSTED_EVENT, "file:open", { contract: other })).toMatchObject({ error: "cannot read this lockfile" });
+    await expect(dispatch(TRUSTED_EVENT, "file:start-urdf", { urdf, expected_revision: "a".repeat(64) })).rejects.toThrow("invalid overwrite");
+  });
+  describe("a picked model whose folder already holds a lockfile", () => {
+    const request = { expected_revision: "a".repeat(64) };
+    // Pick x.urdf; the engine says the lockfile exists (written: false); then ask to overwrite with x.urdf.
+    async function pickThenOverwrite(lockText: string) {
+      const dir = mkdtempSync(join(tmpdir(), "lw-exist-"));
+      const [x, lock] = [join(dir, "x.urdf"), join(dir, "lockwire.yaml")];
+      [writeFileSync(x, "<robot/>"), writeFileSync(join(dir, "b1.urdf"), "<robot/>"), writeFileSync(lock, lockText)];
+      pickRobotMock.mockResolvedValueOnce(x);
+      callSidecarMock.mockResolvedValueOnce({ json: async () => runReply({ path: lock, written: false, revision: "a".repeat(64) }) })
+        .mockResolvedValueOnce({ json: async () => runReply(checkPayload("GO", 0)) });
+      await dispatch(TRUSTED_EVENT, "file:start-urdf", undefined);
+      callSidecarMock.mockResolvedValueOnce({ json: async () => runReply({ path: lock, written: true, revision: "b".repeat(64) }) })
+        .mockResolvedValueOnce({ json: async () => runReply(checkPayload("GO", 0)) });
+      return { x, overwrite: () => dispatch(TRUSTED_EVENT, "file:start-urdf", { urdf: x, ...request }) };
+    }
+    it("refuses to overwrite a lockfile that names a different model", async () => {
+      const { overwrite } = await pickThenOverwrite("model:\n  source: b1.urdf\n");
+      await expect(overwrite()).rejects.toThrow("invalid overwrite");
+    });
+    it("overwrites a lockfile that names the picked model", async () => {
+      const { x, overwrite } = await pickThenOverwrite("model:\n  source: x.urdf\n");
+      await overwrite();
+      expect(callSidecarMock.mock.calls[2]?.[1].body).toBe(JSON.stringify({ command: "start", args: { urdf: x, overwrite: true, expected_revision: request.expected_revision } }));
+    });
+    it("overwrites a lockfile that names no model, as before", async () => {
+      const { overwrite } = await pickThenOverwrite("robot: x\n");
+      await overwrite();
+      expect(callSidecarMock).toHaveBeenCalledTimes(4);
+    });
+  });
+  describe("pinned: which model may overwrite a lockfile that was already there", () => {
+    const rev = "a".repeat(64);
+    const gap = { missing: 1, total: 1, example: "package://p/m.stl" };
+    const startReply = (path: string, written: boolean, extra = {}) => ({ json: async () => runReply({ path, written, revision: rev, ...extra }) });
+    const checkReply = () => ({ json: async () => runReply(checkPayload("GO", 0)) });
+    // x.urdf was started without its meshes (so Choose folder applies); the chosen folder holds `lockText` (or no lockfile).
+    async function chooseFolder(lockText: string | null) {
+      const dir = mkdtempSync(join(tmpdir(), "lw-choose-"));
+      const [x, lock] = [join(dir, "x.urdf"), join(dir, "lockwire.yaml")];
+      [writeFileSync(x, "<robot/>"), writeFileSync(join(dir, "b1.urdf"), "<robot/>"), writeFileSync(join(dir, "first.yaml"), "robot: {}\n")];
+      if (lockText !== null) writeFileSync(lock, lockText);
+      pickRobotMock.mockResolvedValueOnce(x);
+      callSidecarMock.mockResolvedValueOnce(startReply(join(dir, "first.yaml"), true, { mesh_gap: gap })).mockResolvedValueOnce(checkReply());
+      await dispatch(TRUSTED_EVENT, "file:start-urdf", undefined);
+      showOpenDialog.mockResolvedValueOnce({ canceled: false, filePaths: [dir] });
+      callSidecarMock.mockResolvedValueOnce(startReply(lock, false)).mockResolvedValueOnce(checkReply());
+      await dispatch(TRUSTED_EVENT, "file:choose-package-folder", undefined);
+      callSidecarMock.mockResolvedValueOnce(startReply(lock, true)).mockResolvedValueOnce(checkReply());
+      return { x, calls: callSidecarMock.mock.calls.length, overwrite: () => dispatch(TRUSTED_EVENT, "file:start-urdf", { urdf: x, expected_revision: rev }) };
+    }
+    const sentOverwrite = (x: string) => JSON.stringify({ command: "start", args: { urdf: x, overwrite: true, expected_revision: rev } });
+    it.each([
+      ["names no model", "robot: {}\n", true],
+      ["names the same model", "model:\n  source: x.urdf\n", true],
+      ["names another model", "model:\n  source: b1.urdf\n", false],
+    ])("Choose folder into a folder whose lockfile %s: overwrite of the restarted robot accepted is %s", async (_name, text, accepted) => {
+      const { x, calls, overwrite } = await chooseFolder(text);
+      if (!accepted) return void (await expect(overwrite()).rejects.toThrow("invalid overwrite"));
+      await overwrite();
+      expect(callSidecarMock.mock.calls[calls]?.[1].body).toContain(sentOverwrite(x).slice(0, -2));
+    });
+    it("Choose folder into a folder with no lockfile: the overwrite of the restarted robot is accepted", async () => {
+      const { x, calls, overwrite } = await chooseFolder(null);
+      await overwrite();
+      expect(callSidecarMock.mock.calls[calls]?.[1].body).toContain(sentOverwrite(x).slice(0, -2));
+    });
+    it("a start still in flight whose lockfile names no model: another lockfile opened meanwhile is not overwritable, the started robot is", async () => {
+      const dir = mkdtempSync(join(tmpdir(), "lw-flight-"));
+      const [w, wLock, o, oLock] = [join(dir, "w", "w.urdf"), join(dir, "w", "lockwire.yaml"), join(dir, "o", "o.urdf"), join(dir, "o", "lockwire.yaml")];
+      for (const d of ["w", "o"]) mkdirSync(join(dir, d));
+      [writeFileSync(w, "<robot/>"), writeFileSync(wLock, "robot: {}\n"), writeFileSync(o, "<robot/>"), writeFileSync(oLock, "model:\n  source: o.urdf\n")];
+      let finish!: (v: unknown) => void;
+      pickRobotMock.mockResolvedValueOnce(w);
+      callSidecarMock.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; })).mockResolvedValueOnce(checkReply()).mockResolvedValueOnce(checkReply());
+      const flight = dispatch(TRUSTED_EVENT, "file:start-urdf", undefined);
+      await vi.waitFor(() => expect(callSidecarMock).toHaveBeenCalledTimes(1));
+      await dispatch(TRUSTED_EVENT, "file:open", { contract: oLock });
+      finish(startReply(wLock, false));
+      await flight;
+      await expect(dispatch(TRUSTED_EVENT, "file:start-urdf", { urdf: o, expected_revision: rev })).rejects.toThrow("invalid overwrite");
+      callSidecarMock.mockResolvedValueOnce(startReply(wLock, true)).mockResolvedValueOnce(checkReply());
+      await dispatch(TRUSTED_EVENT, "file:start-urdf", { urdf: w, expected_revision: rev });
+      expect(callSidecarMock.mock.calls[3]?.[1].body).toBe(sentOverwrite(w));
+    });
+  });
+  describe("linked folder", () => {
+    // The real engine answers with the resolved real path of the lockfile, not the linked path it was given.
+    function linked() {
+      const real = realpathSync(mkdtempSync(join(tmpdir(), "lw-real-")));
+      const link = join(realpathSync(mkdtempSync(join(tmpdir(), "lw-link-"))), "robot-link");
+      symlinkSync(real, link);
+      writeFileSync(join(real, "arm.urdf"), "<robot/>");
+      writeFileSync(join(real, "lockwire.yaml"), "model:\n  source: arm.urdf\n");
+      return { real, link };
+    }
+    const startReply = (path: string) => ({ json: async () => runReply({ path, written: true, revision: "b".repeat(64) }) });
+    const checkReply = () => ({ json: async () => runReply(checkPayload("GO", 0)) });
+    const request = { expected_revision: "a".repeat(64) };
+    it("a lockfile opened through a linked folder can update from its model file", async () => {
+      const { real, link } = linked();
+      callSidecarMock.mockResolvedValueOnce(checkReply()).mockResolvedValueOnce(startReply(join(real, "lockwire.yaml"))).mockResolvedValueOnce(checkReply());
+      expect(await dispatch(TRUSTED_EVENT, "file:open", { contract: join(link, "lockwire.yaml") })).toMatchObject({ model: join(link, "arm.urdf") });
+      expect(await dispatch(TRUSTED_EVENT, "file:start-urdf", { urdf: join(link, "arm.urdf"), ...request })).toMatchObject({ started: true, opened: { opened: true } });
+    });
+    it("a robot first started through a linked folder can update from its model file", async () => {
+      const { real, link } = linked();
+      pickRobotMock.mockResolvedValueOnce(join(link, "arm.urdf"));
+      callSidecarMock.mockResolvedValueOnce({ json: async () => runReply({ path: join(real, "lockwire.yaml"), written: false, revision: "a".repeat(64) }) }).mockResolvedValueOnce(checkReply());
+      const first = await dispatch(TRUSTED_EVENT, "file:start-urdf", undefined) as { urdf: string };
+      callSidecarMock.mockResolvedValueOnce(startReply(join(real, "lockwire.yaml"))).mockResolvedValueOnce(checkReply());
+      expect(await dispatch(TRUSTED_EVENT, "file:start-urdf", { urdf: first.urdf, ...request })).toMatchObject({ started: true, opened: { opened: true } });
+    });
+    it("the start result says the lock is beside its model when the engine's real path and the model's linked path name one folder", async () => {
+      const { real, link } = linked();
+      callSidecarMock.mockResolvedValueOnce(startReply(join(real, "lockwire.yaml"))).mockResolvedValueOnce(checkReply());
+      pickRobotMock.mockResolvedValueOnce(join(link, "arm.urdf"));
+      expect(await dispatch(TRUSTED_EVENT, "file:start-urdf", undefined)).toMatchObject({ started: true, beside: true });
+    });
+    it("a linked folder does not let a re-lock name a different model, even one reached through a link", async () => {
+      const { real, link } = linked();
+      writeFileSync(join(real, "other.urdf"), "<robot/>");
+      const elsewhere = join(realpathSync(mkdtempSync(join(tmpdir(), "lw-else-"))), "other-link");
+      symlinkSync(real, elsewhere);
+      callSidecarMock.mockResolvedValueOnce(checkReply());
+      await dispatch(TRUSTED_EVENT, "file:open", { contract: join(link, "lockwire.yaml") });
+      for (const urdf of [join(link, "other.urdf"), join(elsewhere, "other.urdf")]) {
+        await expect(dispatch(TRUSTED_EVENT, "file:start-urdf", { urdf, ...request })).rejects.toThrow("invalid overwrite");
+      }
+    });
   });
   it("a lockfile naming a model that would start into a different lockfile offers no model", async () => {
     const dir = mkdtempSync(join(tmpdir(), "lw-recent-"));
@@ -1074,7 +1436,7 @@ describe("dispatch: file:open asks the sidecar for a real check, never a fixture
           cli_line: "lockwire check /tmp/robot/lockwire.yaml",
           exit_code: 2,
           verdict: null,
-          refusal: "no contract at /tmp/robot/lockwire.yaml",
+          refusal: "no lockfile at /tmp/robot/lockwire.yaml",
           payload: null,
         }),
     });
@@ -1082,7 +1444,7 @@ describe("dispatch: file:open asks the sidecar for a real check, never a fixture
     await expect(dispatch(TRUSTED_EVENT, "file:open", OPEN_ARGS)).resolves.toEqual({
       opened: true,
       path: "/tmp/robot/lockwire.yaml",
-      error: "no contract at /tmp/robot/lockwire.yaml",
+      error: "no lockfile at /tmp/robot/lockwire.yaml",
     });
   });
 });

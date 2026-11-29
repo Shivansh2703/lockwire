@@ -1,0 +1,1 @@
+lockwire.yaml is in an older format (0.4) and its model has a joint with an empty axis (j), which newer Lockwire reads differently, so saving it in the new format would change this robot's check. Run `lockwire upgrade lockwire.yaml --out lockwire.0.8.yaml --expected-revision SHA` to see what changes, then make this edit.

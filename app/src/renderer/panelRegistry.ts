@@ -4,7 +4,7 @@ import type { PagePayload } from "../shared/api.gen";
 
 // The side-panel slot. A feature registers its panel by name here; SideDrawer shows a
 // tab for it only while `hasData(page)` is true, so nothing new appears until the robot has
-// something to show. Nothing is registered today. Power, Controls and Wiring are the planned names.
+// something to show. Parts, Power, Controls, Wiring and Overlaps register here; the free build shows them all, in registration order.
 export interface PanelEntry {
   id: string;
   label: string;

@@ -21,40 +21,66 @@ robot:
   name: Arm
   id: so101
 model:
-  source: https://raw.githubusercontent.com/TheRobotStudio/SO-ARM100/a758567c3978dfeefe282ede0500085a48fe8f78/Simulation/SO101/so101_new_calib.urdf
+  source: so101_new_calib.urdf
   source_sha256: 3a65d2d35e68a8d2f0c2cc176d19b884506543c93ba72980145b80abe276022c
   structure_hash: ac5360cbadbcc175af747c871b521bea88aa280b43d9362902fb234f281b550c
+  mesh_refs:
+  - {link: base_link, uri: assets/base_motor_holder_so101_v1.stl, scale: '1 1 1'}
+  - {link: base_link, uri: assets/base_so101_v2.stl, scale: '1 1 1'}
+  - {link: base_link, uri: assets/sts3215_03a_v1.stl, scale: '1 1 1'}
+  - {link: base_link, uri: assets/waveshare_mounting_plate_so101_v2.stl, scale: '1 1 1'}
+  - {link: gripper_link, uri: assets/sts3215_03a_v1.stl, scale: '1 1 1'}
+  - {link: gripper_link, uri: assets/wrist_roll_follower_so101_v1.stl, scale: '1 1 1'}
+  - {link: lower_arm_link, uri: assets/motor_holder_so101_wrist_v1.stl, scale: '1 1 1'}
+  - {link: lower_arm_link, uri: assets/sts3215_03a_v1.stl, scale: '1 1 1'}
+  - {link: lower_arm_link, uri: assets/under_arm_so101_v1.stl, scale: '1 1 1'}
+  - {link: moving_jaw_so101_v1_link, uri: assets/moving_jaw_so101_v1.stl, scale: '1 1 1'}
+  - {link: shoulder_link, uri: assets/motor_holder_so101_base_v1.stl, scale: '1 1 1'}
+  - {link: shoulder_link, uri: assets/rotation_pitch_so101_v1.stl, scale: '1 1 1'}
+  - {link: shoulder_link, uri: assets/sts3215_03a_v1.stl, scale: '1 1 1'}
+  - {link: upper_arm_link, uri: assets/sts3215_03a_v1.stl, scale: '1 1 1'}
+  - {link: upper_arm_link, uri: assets/upper_arm_so101_v1.stl, scale: '1 1 1'}
+  - {link: wrist_link, uri: assets/sts3215_03a_no_horn_v1.stl, scale: '1 1 1'}
+  - {link: wrist_link, uri: assets/wrist_roll_pitch_so101_v2.stl, scale: '1 1 1'}
   links:
   - name: base_link
     mass: {value: 0.147, unit: kg}
     com: [0.0137179, -5.19711e-05, 0.0334843]
     frame: base_link
+    inertia: {moments_kgm2: [0.0001132328432002171, 0.00013180727904032427, 0.00013612687775945865], axes: [[0.9601443949805495, 0.020479147103396537, -0.2787531978674898], [-0.2786454854891127, -0.007994946518543915, -0.9603607521378111], [-0.021895986024182416, 0.9997583134758538, -0.0019698812009202307]]}
   - name: shoulder_link
     mass: {value: 0.100006, unit: kg}
     com: [-0.0307604, -1.66727e-05, -0.0252713]
     frame: shoulder_link
+    inertia: {moments_kgm2: [2.395523983503068e-05, 8.103880894259969e-05, 8.37835512223696e-05], axes: [[-0.019453661163777062, 0.0027345670726426053, -0.9998070199844821], [-0.026376014308117007, 0.9996468179638253, 0.003247337989212737], [-0.9994627861689216, -0.026434096877392923, 0.01937466349988164]]}
   - name: upper_arm_link
     mass: {value: 0.103, unit: kg}
     com: [-0.0898471, -0.00838224, 0.0184089]
     frame: upper_arm_link
+    inertia: {moments_kgm2: [3.724505629277975e-05, 0.00014248698340212697, 0.00015087316030509344], axes: [[0.984231914349133, 0.17688246906090635, 0.00036182255091127773], [1.9476590297963136e-05, 0.0019371755268383845, -0.9999981234840597], [-0.17688283805192423, 0.9842300744693268, 0.001903184909829642]]}
   - name: lower_arm_link
     mass: {value: 0.104, unit: kg}
     com: [-0.0980701, 0.00324376, 0.0182831]
     frame: lower_arm_link
+    inertia: {moments_kgm2: [2.8312456912253552e-05, 0.00014530364353121692, 0.00016026169955652946], axes: [[0.9983576440929137, -0.05625933877373969, -0.01081208962175049], [-0.010711520008114567, 0.0020888596501802913, -0.9999404482290323], [0.05627857336822725, 0.9984140040414616, 0.0014828059662765113]]}
   - name: wrist_link
     mass: {value: 0.079, unit: kg}
     com: [-0.000103312, -0.0386143, 0.0281156]
     frame: wrist_link
+    inertia: {moments_kgm2: [1.8943443443779335e-05, 2.744737720897245e-05, 3.6826479347248204e-05], axes: [[-0.00306352972842115, 0.4917470318856959, -0.8707327209983623], [0.0011078429524318384, 0.8707379416547123, 0.4917460824926906], [-0.9999946937207195, -0.0005418436341411632, 0.0032123100535772935]]}
   - name: gripper_link
     mass: {value: 0.087, unit: kg}
     com: [0.000213627, 0.000245138, -0.025187]
     frame: gripper_link
+    inertia: {moments_kgm2: [2.428392179330236e-05, 3.772288516824972e-05, 4.337349303844791e-05], axes: [[0.8719527253989322, 0.016646924387665546, 0.4893069839863372], [-0.4889607905355105, -0.02104636878512073, 0.8720518308448468], [0.024815116124311115, -0.9996399002987985, -0.010211745313359062]]}
   - name: gripper_frame_link
     frame: gripper_frame_link
+    inertia: {moments_kgm2: [0.0, 0.0, 0.0], axes: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]}
   - name: moving_jaw_so101_v1_link
     mass: {value: 0.012, unit: kg}
     com: [-0.00157495, -0.0300244, 0.0192755]
     frame: moving_jaw_so101_v1_link
+    inertia: {moments_kgm2: [1.8652259035967692e-06, 5.290920121455262e-06, 6.63582397494797e-06], axes: [[0.06719423990569463, 0.9972216627324181, 0.03215415215314544], [-0.0032733480112750895, -0.032006480653228433, 0.999482301188466], [-0.9977345435115961, 0.06726470525755812, -0.001113602406955597]]}
   joints:
   - name: gripper_frame_joint
     type: fixed
@@ -120,9 +146,9 @@ model:
     limits: {lower: -1.91986, upper: 1.91986, effort: 10.0, velocity: 10.0}
   provenance:
     witness: w0
-    source: https://raw.githubusercontent.com/TheRobotStudio/SO-ARM100/a758567c3978dfeefe282ede0500085a48fe8f78/Simulation/SO101/so101_new_calib.urdf
+    source: so101_new_calib.urdf
     locked_at: 2026-10-15
-    note: "Link masses are the <mass> values of Simulation/SO101/so101_new_calib.urdf at TheRobotStudio/SO-ARM100@a758567, read 2026-10-15. Links and joints are lockwire's own URDF import (lockwire start) of that file, with inertia and centre-of-mass columns dropped; gripper_frame_link is the tool-centre frame (no mesh), so its URDF placeholder mass of 1e-9 kg is left out; structure_hash and source_sha256 are of that file. Each servo mounts on the link whose URDF mesh carries its STS3215; the Waveshare board on base_link (scripts/starters/arm_scene.py)."
+    note: "The model file is shipped beside this lock, byte for byte as fetched from https://raw.githubusercontent.com/TheRobotStudio/SO-ARM100/a758567c3978dfeefe282ede0500085a48fe8f78/Simulation/SO101/so101_new_calib.urdf (licence notice in so101_new_calib.urdf.NOTICE). Link masses are the <mass> values of Simulation/SO101/so101_new_calib.urdf at TheRobotStudio/SO-ARM100@a758567, read 2026-10-15. Links and joints are lockwire's own URDF import (lockwire start) of that file, with inertia and centre-of-mass columns dropped; gripper_frame_link is the tool-centre frame (no mesh), so its URDF placeholder mass of 1e-9 kg is left out; structure_hash and source_sha256 are of that file. Each servo mounts on the link whose URDF mesh carries its STS3215; the Waveshare board on base_link (scripts/starters/arm_scene.py)."
 
 families:
 - id: fam.servo.bus

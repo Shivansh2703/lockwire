@@ -190,6 +190,34 @@ describe("PlanInput", () => {
     expect(container.querySelector(".titlebar, .mode-tabs")).toBeNull();
   });
 
+  it("with no plan the empty state says what a plan is and offers Start a plan; pressing it asks the engine once and the page shows the plan", async () => {
+    const onPlan = vi.fn();
+    const onStartPlan = vi.fn().mockResolvedValue({ path: "/r/lockwire.plan.yaml", payload: PAYLOAD, written: true });
+    act(() => root.render(<PlanInput onChoosePlan={async () => null} onStartPlan={onStartPlan} payload={null} onPlan={onPlan} />));
+    expect(container.querySelector(".kit-empty")?.textContent).toContain("A plan is a file listing the moves you want");
+    const start = [...container.querySelectorAll("button")].find((b) => b.textContent === "Start a plan")!;
+    await act(async () => start.click());
+    expect(onStartPlan).toHaveBeenCalledTimes(1);
+    expect(onPlan).toHaveBeenCalledWith(PAYLOAD);
+    expect(container.querySelector(".kit-filepick .kit-cli-text")?.textContent).toBe("lockwire plan");
+    expect(container.textContent).not.toContain("already beside");
+    expect(container.querySelector("[role=status].plan-total")?.textContent).toBe("Started with one example step. Edit it to match the moves you want.");
+  });
+
+  it("a plan file that was already there is opened and the page says so", async () => {
+    const onStartPlan = vi.fn().mockResolvedValue({ path: "/r/lockwire.plan.yaml", payload: PAYLOAD, written: false });
+    act(() => root.render(<PlanInput onChoosePlan={async () => null} onStartPlan={onStartPlan} payload={null} onPlan={vi.fn()} />));
+    await act(async () => [...container.querySelectorAll("button")].find((b) => b.textContent === "Start a plan")!.click());
+    expect(container.textContent).toContain("Opened the plan that was already beside this robot.");
+    expect(container.textContent).not.toContain("Started with one example step");
+  });
+
+  it("a plan with no steps says so in one line", () => {
+    const empty = { ...PAYLOAD, steps: [], findings: [{ ...FINDING, quantity: "plan/steps", severity: "not_scored" }] } as never;
+    act(() => root.render(<PlanInput onChoosePlan={async () => null} payload={empty} onPlan={vi.fn()} />));
+    expect(container.textContent).toContain("This plan has no steps yet. Add a step to check it.");
+  });
+
   it("a GO with a not-scored step says so next to the verdict", () => {
     act(() => root.render(<PlanInput onChoosePlan={async () => null} payload={{ ...PAYLOAD, verdict: "GO" }} onPlan={vi.fn()} />));
     expect(container.querySelector(".verdict-word")?.textContent).toContain("1 step not scored");
@@ -272,5 +300,11 @@ describe("PlanFace motion preview", () => {
     expect(nowOf()[2]).not.toBe(before);
     render(PAYLOAD);
     expect(container.querySelector(".plan-motion")).toBeNull();
+  });
+});
+
+describe("planName", () => {
+  it("drops the .plan the starter's file name carries", () => {
+    expect([planName("/r/arm.plan.yaml"), planName("/r/lockwire.plan.yaml"), planName("plan-x500.yaml")]).toEqual(["arm plan", "lockwire plan", "x500 plan"]);
   });
 });

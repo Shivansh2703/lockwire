@@ -1,4 +1,6 @@
 import { explainOpenError } from "./openError";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -12,6 +14,9 @@ import { pro } from "./proRegistry";
 import { readRecents } from "./recents";
 import { applyHighlight } from "./scene/robotScene";
 import { getSelectedPartId, setSelectedPartId } from "./scene/selectionStore";
+import { posed } from "./scene/collide";
+import { getViewState, setJointPose, showPose, viewAction, zeroPose } from "./scene/viewState";
+import fivebarPage from "./fivebar.page.recorded.json"; // the engine's whole page reply for the five-bar example (tests/fixtures/fivebar.sdf)
 
 const canvasProps = vi.hoisted(() => ({ onDropPart: undefined as undefined | ((d: string, hit: null) => void), skeleton: undefined as unknown, parts: [] as unknown[] }));
 vi.mock("./scene/Canvas", () => ({
@@ -36,8 +41,15 @@ beforeEach(() => {
   document.body.appendChild(container);
 });
 
+/** What a person reads in the error notice: its message without the collapsed Details fold. */
+const shownError = () => {
+  const s = container.querySelector(".open-face-error .kit-notice > span")?.cloneNode(true) as HTMLElement | undefined;
+  s?.querySelectorAll("details").forEach((d) => d.remove());
+  return s?.textContent;
+};
+const errorButtons = () => [...container.querySelectorAll(".open-face-error button")].map((b) => b.textContent);
 afterEach(() => {
-  act(() => root.unmount());
+  act(() => { root.unmount(); zeroPose(); });
   container.remove();
   Reflect.deleteProperty(window, "lockwire");
 });
@@ -76,6 +88,57 @@ describe("App mounts OpenFace first, then CheckFace from the real preload reply"
     expect(startFromUrdf).toHaveBeenLastCalledWith({ urdf: "/tmp/robot.urdf", expected_revision: "a".repeat(64) });
   });
 
+  it("update keeps: every line of the engine's note is shown on its own line, the check is fresh, and the request is unchanged", async () => {
+    const note = ["kept the robot name 'my bot' from the lock; the model file names it 'filebot'", "link arm is no longer in the model; its declared payload, mass override went with it", "removed the structural inputs: they belong to the old model; run them again for this one"];
+    const opened = { opened: true, path: "/tmp/lockwire.yaml", payload: X500_CHECK_PAYLOAD, checkPayload: X500_CHECK_PAYLOAD };
+    const startFromUrdf = vi.fn().mockResolvedValueOnce({ started: false }).mockResolvedValueOnce({
+      started: true, urdf: "/tmp/robot.urdf", start: { path: "/tmp/lockwire.yaml", revision: "a".repeat(64), written: false }, opened,
+    }).mockResolvedValue({
+      started: true, urdf: "/tmp/robot.urdf", start: { path: "/pkg/lockwire.yaml", revision: "b".repeat(64), written: true, note: note.join("\n") }, beside: false, opened,
+    });
+    Object.assign(window, { lockwire: { startFromUrdf, openLockfile: vi.fn().mockResolvedValue(opened), getDeclareForm: vi.fn().mockResolvedValue(DECLARE_FORM), getHistory: vi.fn().mockResolvedValue([]),
+      getContractPage: vi.fn().mockResolvedValueOnce({ ...PAGE, revision: "a".repeat(64) }).mockResolvedValue({ ...PAGE, revision: "a".repeat(64), model_changed: true }) } });
+    root = createRoot(container);
+    act(() => root.render(<App />));
+    const click = (label: string) => [...container.querySelectorAll("button")].find(b => b.textContent === label)!.click();
+    await act(async () => click("Open robot"));
+    await act(async () => click("Open robot"));
+    await act(async () => click("Re-check"));
+    await act(async () => click("Update from model file"));
+    expect(startFromUrdf).toHaveBeenLastCalledWith({ urdf: "/tmp/robot.urdf", expected_revision: "a".repeat(64) });
+    expect(container.querySelector(".start-note")?.textContent).toBe(["Saved lockwire.yaml in the robot's package folder, /pkg.", ...note].join("\n"));
+    expect(readFileSync("src/renderer/theme.css", "utf8")).toMatch(/\.start-note \{ white-space: pre-line; \}/); // jsdom draws no CSS: the rule is what keeps the lines apart
+    expect(container.querySelector(".check-headline")).not.toBeNull();
+  });
+
+  it("update keeps: the button's hint says what you declared is kept", async () => {
+    const opened = { opened: true, path: "/tmp/lockwire.yaml", payload: X500_CHECK_PAYLOAD, checkPayload: X500_CHECK_PAYLOAD };
+    Object.assign(window, { lockwire: { startFromUrdf: vi.fn().mockResolvedValueOnce({ started: false }).mockResolvedValue({
+      started: true, urdf: "/tmp/robot.urdf", start: { path: "/tmp/lockwire.yaml", revision: "a".repeat(64), written: false }, opened }),
+      openLockfile: vi.fn().mockResolvedValue(opened), getDeclareForm: vi.fn().mockResolvedValue(DECLARE_FORM), getHistory: vi.fn().mockResolvedValue([]),
+      getContractPage: vi.fn().mockResolvedValue({ ...PAGE, revision: "a".repeat(64), model_changed: true }) } });
+    root = createRoot(container);
+    act(() => root.render(<App />));
+    const click = (label: string) => [...container.querySelectorAll("button")].find(b => b.textContent === label)!.click();
+    await act(async () => click("Open robot"));
+    await act(async () => click("Open robot"));
+    await act(async () => click("Re-check"));
+    expect(container.querySelector(".overwrite-from-model")?.getAttribute("title")).toBe("The model file changed since it was locked. Update the lock from the file; what you declared is kept.");
+  });
+
+  it.each([[true, false], [false, true]])("the package-folder sentence follows main's beside flag, not the folder text (beside %s)", async (beside, says) => {
+    const startFromUrdf = vi.fn().mockResolvedValue({ // lock path text differs from the model's folder either way
+      started: true, beside, urdf: "/tmp/robot.urdf", start: { path: "/private/tmp/lockwire.yaml", revision: "a".repeat(64), written: true },
+      opened: { opened: true, path: "/private/tmp/lockwire.yaml", payload: X500_CHECK_PAYLOAD, checkPayload: X500_CHECK_PAYLOAD },
+    });
+    Object.assign(window, { lockwire: { startFromUrdf, getContractPage: vi.fn().mockResolvedValue({ ...PAGE, revision: "a".repeat(64) }),
+      getDeclareForm: vi.fn().mockResolvedValue(DECLARE_FORM), getHistory: vi.fn().mockResolvedValue([]) } });
+    root = createRoot(container);
+    act(() => root.render(<App />));
+    await act(async () => [...container.querySelectorAll("button")].find(b => b.textContent === "Open robot")!.click());
+    expect(container.querySelector(".start-note")?.textContent ?? "").toBe(says ? "Saved lockwire.yaml in the robot's package folder, /private/tmp." : "");
+  });
+
   it.each([["/tmp/robot.wbt", true], ["/tmp/robot.xml", false]])("a Webots file says there is no 3D view, other types do not (%s)", async (urdf, says) => {
     const startFromUrdf = vi.fn().mockResolvedValue({
       started: true, urdf, start: { path: "/tmp/lockwire.yaml", revision: "a".repeat(64), written: true },
@@ -108,10 +171,26 @@ describe("App mounts OpenFace first, then CheckFace from the real preload reply"
     expect(view()).toEqual([true, 1]); // File > Open Robot on an existing URDF lockfile: its parts and orbit hint are back
   });
 
+  it("says why there is no 3D view when the check reply refused the scene beside the lockfile", async () => {
+    const scene_note = "3D view: robot.xacro changed since the lockfile was made, so its meshes are not drawn; showing the shapes from the lockfile.";
+    const checked = { ...X500_CHECK_PAYLOAD, scene_note };
+    const startFromUrdf = vi.fn().mockResolvedValue({
+      started: true, urdf: "/tmp/robot.urdf", start: { path: "/tmp/lockwire.yaml", revision: "a".repeat(64), written: false },
+      opened: { opened: true, path: "/tmp/lockwire.yaml", payload: checked, checkPayload: checked },
+    });
+    Object.assign(window, { lockwire: { startFromUrdf, getContractPage: vi.fn().mockResolvedValue({ ...PAGE, revision: "a".repeat(64) }),
+      getDeclareForm: vi.fn().mockResolvedValue(DECLARE_FORM), getHistory: vi.fn().mockResolvedValue([]) } });
+    root = createRoot(container);
+    act(() => root.render(<App />));
+    await act(async () => [...container.querySelectorAll("button")].find(b => b.textContent === "Open robot")!.click());
+    expect(container.querySelector(".start-note")?.textContent).toBe(scene_note);
+    expect(container.querySelector(".check-headline")).not.toBeNull(); // the verdict is still there
+  });
+
   it("shows the Start reply's note, so missing meshes are not silent", async () => {
     const note = "5 of 5 mesh files not found inside the robot's package folder; the 3D model is not recorded.";
     const startFromUrdf = vi.fn().mockResolvedValue({
-      started: true, urdf: "/tmp/robot.urdf", start: { path: "/tmp/lockwire.yaml", revision: "a".repeat(64), written: true, note },
+      started: true, beside: true, urdf: "/tmp/robot.urdf", start: { path: "/tmp/lockwire.yaml", revision: "a".repeat(64), written: true, note },
       opened: { opened: true, path: "/tmp/lockwire.yaml", payload: X500_CHECK_PAYLOAD, checkPayload: X500_CHECK_PAYLOAD },
     });
     Object.assign(window, { lockwire: { startFromUrdf, getContractPage: vi.fn().mockResolvedValue({ ...PAGE, revision: "a".repeat(64) }),
@@ -125,9 +204,9 @@ describe("App mounts OpenFace first, then CheckFace from the real preload reply"
 
   it("missing meshes mount the folder fixer; Choose folder re-starts there and re-checks, and the panel goes", async () => {
     const opened = (path: string) => ({ opened: true, path, payload: X500_CHECK_PAYLOAD, checkPayload: X500_CHECK_PAYLOAD });
-    const startFromUrdf = vi.fn().mockResolvedValue({ started: true, urdf: "/r/urdf/a.urdf", opened: opened("/r/urdf/lockwire.yaml"),
+    const startFromUrdf = vi.fn().mockResolvedValue({ started: true, beside: true, urdf: "/r/urdf/a.urdf", opened: opened("/r/urdf/lockwire.yaml"),
       start: { path: "/r/urdf/lockwire.yaml", revision: "a".repeat(64), written: true, note: "4 of 4 mesh files not found (e.g. package://p/meshes/b.stl).", mesh_gap: { missing: 4, total: 4, example: "package://p/meshes/b.stl" } } });
-    const choosePackageFolder = vi.fn().mockResolvedValue({ started: true, urdf: "/r/urdf/a.urdf", opened: opened("/r/lockwire.yaml"), removed: "/r/urdf/lockwire.yaml", start: { path: "/r/lockwire.yaml", revision: "b".repeat(64), written: true } });
+    const choosePackageFolder = vi.fn().mockResolvedValue({ started: true, beside: false, urdf: "/r/urdf/a.urdf", opened: opened("/r/lockwire.yaml"), removed: "/r/urdf/lockwire.yaml", start: { path: "/r/lockwire.yaml", revision: "b".repeat(64), written: true } });
     Object.assign(window, { lockwire: { startFromUrdf, choosePackageFolder, getContractPage: vi.fn().mockResolvedValue({ ...PAGE, revision: "a".repeat(64) }),
       getDeclareForm: vi.fn().mockResolvedValue(DECLARE_FORM), getHistory: vi.fn().mockResolvedValue([]) } });
     root = createRoot(container);
@@ -155,6 +234,21 @@ describe("App mounts OpenFace first, then CheckFace from the real preload reply"
     expect(container.querySelector(".start-note")?.textContent).toBe(notice + label);
     await act(async () => [...container.querySelectorAll("button")].find((b) => b.textContent === label)!.click());
     expect(newRobot.mock.calls).toEqual([[starter, undefined], [starter, true]]);
+  });
+
+  it.each([
+    ["Servo bench · built to fail", "servo-bench", "Servo bench", "NO-GO"],
+    ["Rover ·", "rover", "Rover", "GO"],
+  ])("opening the starter %s lands on Check reading %s", async (button, name, title, verdict) => {
+    const payload = { ...X500_CHECK_PAYLOAD, verdict: verdict as "GO" | "NO-GO" };
+    const newRobot = vi.fn().mockResolvedValue({ started: false, example: `/ud/examples/${name}`, opened: { opened: true, path: "/ud/examples/x/lockwire.yaml", payload, checkPayload: payload } });
+    Object.assign(window, { lockwire: { newRobot, getSidecarState: vi.fn().mockResolvedValue({ phase: "ready" }), onSidecarState: vi.fn().mockReturnValue(() => undefined), getStarters: vi.fn().mockResolvedValue([{ name, title, based_on: "x" }]), getContractPage: vi.fn().mockResolvedValue({ ...PAGE, revision: "a".repeat(64) }),
+      getDeclareForm: vi.fn().mockResolvedValue(DECLARE_FORM), getHistory: vi.fn().mockResolvedValue([]) } });
+    root = createRoot(container);
+    await act(async () => root.render(<App />));
+    await act(async () => [...container.querySelectorAll<HTMLButtonElement>(".open-face-new button")].find((b) => b.textContent!.startsWith(button))!.click());
+    expect(newRobot.mock.calls).toEqual([[name, undefined]]);
+    expect(container.querySelector(".check-verdict-word")?.textContent).toBe(verdict);
   });
 
   it("with no robot open there is one assistant entry; it opens a blank robot and the assistant panel", async () => {
@@ -221,9 +315,9 @@ describe("App mounts OpenFace first, then CheckFace from the real preload reply"
     expect(startFromUrdf).not.toHaveBeenCalled();
   });
 
-  it("a recent whose lockfile is gone leaves the list with one line, not an error and a Retry", async () => {
+  it.each(["lockfile", "contract"])("a recent whose lockfile is gone leaves the list with one line, not an error and a Retry (engine says %s)", async (word) => {
     localStorage.setItem("lockwire.recent", JSON.stringify([{ path: "/gone/lockwire.yaml", name: "Gone arm" }]));
-    const openLockfile = vi.fn().mockResolvedValue({ opened: true, path: "/gone/lockwire.yaml", error: "no contract at /gone/lockwire.yaml — run `lockwire start <urdf>` first" });
+    const openLockfile = vi.fn().mockResolvedValue({ opened: true, path: "/gone/lockwire.yaml", error: `no ${word} at /gone/lockwire.yaml — run \`lockwire start <urdf>\` first` });
     Object.assign(window, { lockwire: { openLockfile } });
     root = createRoot(container);
     act(() => root.render(<App />));
@@ -232,6 +326,36 @@ describe("App mounts OpenFace first, then CheckFace from the real preload reply"
     expect(container.querySelector(".open-face-error")).toBeNull();
     expect(readRecents()).toEqual([]);
     expect(container.textContent).toContain("No recent robots");
+  });
+
+  describe("an open that fails after the person opened another robot", () => {
+    const bOk = { opened: true, path: "/b/lockwire.yaml", payload: X500_CHECK_PAYLOAD, checkPayload: X500_CHECK_PAYLOAD };
+    async function openAThenB(a: ReturnType<typeof deferred<any>>) {
+      localStorage.setItem("lockwire.recent", JSON.stringify([{ path: "/a/lockwire.yaml", name: "Arm A" }, { path: "/b/lockwire.yaml", name: "Arm B" }]));
+      const openLockfile = vi.fn(({ contract }: { contract: string }) => (contract === "/a/lockwire.yaml" ? a.promise.then((v) => { if (v instanceof Error) throw v; return v; }) : Promise.resolve(bOk)));
+      Object.assign(window, { lockwire: { openLockfile, getContractPage: vi.fn().mockResolvedValue(PAGE), getDeclareForm: vi.fn().mockResolvedValue(DECLARE_FORM), getHistory: vi.fn().mockResolvedValue([]) } });
+      root = createRoot(container); act(() => root.render(<App />));
+      const recent = (name: string) => [...container.querySelectorAll<HTMLButtonElement>(".open-face-recents button")].find((b) => b.textContent?.includes(name))!;
+      await act(async () => recent("Arm A").click()); // A is still being opened
+      await act(async () => recent("Arm B").click());
+      expect(container.querySelector(".check-verdict-word")).not.toBeNull();
+    }
+    it("a late throw shows no error line over the robot on screen", async () => {
+      const a = deferred<any>();
+      await openAThenB(a);
+      await act(async () => a.resolve(new Error("the engine stopped")) /* an Error value makes the open throw */);
+      expect(container.textContent).not.toContain("the engine stopped");
+      expect(container.querySelector(".open-face-error")).toBeNull();
+      expect(container.querySelector(".check-verdict-word")).not.toBeNull();
+    });
+    it("a late 'no lockfile' draws no note over the robot on screen, and the missing robot still leaves Recent", async () => {
+      const a = deferred<any>();
+      await openAThenB(a);
+      await act(async () => a.resolve({ opened: true, path: "/a/lockwire.yaml", error: "no lockfile at /a/lockwire.yaml — run `lockwire start <urdf>` first" }));
+      expect(container.textContent).not.toContain("removed from Recent");
+      expect(container.querySelector(".check-verdict-word")).not.toBeNull();
+      expect(readRecents().map((r) => r.path)).toEqual(["/b/lockwire.yaml"]);
+    });
   });
 
   it("a slow re-check does not wipe the refusal from an overwrite clicked meanwhile", async () => {
@@ -254,16 +378,53 @@ describe("App mounts OpenFace first, then CheckFace from the real preload reply"
   });
 
   it("catches initial open rejection and retries the opening operation", async () => {
-    const startFromUrdf = vi.fn().mockRejectedValueOnce(new Error("the sidecar stopped")).mockResolvedValue({ started: false });
+    const startFromUrdf = vi.fn().mockRejectedValueOnce(new Error("the engine stopped")).mockResolvedValue({ started: false });
     Object.assign(window, { lockwire: { startFromUrdf } });
     root = createRoot(container);
     act(() => root.render(<App />));
     clickOpenRobot();
     await act(async () => {});
-    expect(container.querySelector("[role=alert]")?.textContent).toContain("the sidecar stopped");
+    expect(container.querySelector("[role=alert]")?.textContent).toContain("the engine stopped");
     await act(async () => [...container.querySelectorAll("button")].find(b => b.textContent === "Retry opening")!.click());
     expect(startFromUrdf).toHaveBeenCalledTimes(2);
     expect(container.querySelector("[role=alert]")).toBeNull();
+  });
+
+  it("the engine's stopped line is plain words and goes away once the engine is ready again", async () => {
+    const opened = { opened: true, path: "/tmp/lockwire.yaml", payload: X500_CHECK_PAYLOAD, checkPayload: X500_CHECK_PAYLOAD };
+    const startFromUrdf = vi.fn().mockResolvedValueOnce({
+      started: true, urdf: "/tmp/robot.urdf", start: { path: "/tmp/lockwire.yaml", revision: "a".repeat(64), written: false }, opened,
+    });
+    let push: (s: { phase: string }) => void = () => undefined;
+    Object.assign(window, { lockwire: { startFromUrdf, openLockfile: vi.fn().mockRejectedValue(new Error("the engine is not ready (stopped)")),
+      getSidecarState: vi.fn().mockResolvedValue({ phase: "ready" }), onSidecarState: vi.fn((cb) => { push = cb; return () => undefined; }),
+      getContractPage: vi.fn().mockResolvedValue({ ...PAGE, revision: "a".repeat(64), model_changed: true }), getDeclareForm: vi.fn().mockResolvedValue(DECLARE_FORM), getHistory: vi.fn().mockResolvedValue([]) } });
+    root = createRoot(container);
+    act(() => root.render(<App />));
+    const click = (label: string) => [...container.querySelectorAll("button")].find(b => b.textContent === label)!.click();
+    await act(async () => {}); // the engine state arrives: ready
+    await act(async () => click("Open robot"));
+    await act(async () => click("Re-check"));
+    await act(async () => push({ phase: "stopped" }));
+    expect(container.querySelector(".open-face-error")?.textContent).toContain("Lockwire's engine is not running. Restart it, then check again.");
+    await act(async () => push({ phase: "ready" }));
+    expect(container.querySelector(".open-face-error")).toBeNull();
+  });
+
+  it("the engine pill follows the engine: starting is muted, stopped is red, ready is running", async () => {
+    let push: (s: { phase: string }) => void = () => undefined;
+    Object.assign(window, { lockwire: { getSidecarState: vi.fn().mockResolvedValue({ phase: "starting" }), onSidecarState: vi.fn((cb) => { push = cb; return () => undefined; }) } });
+    root = createRoot(container);
+    act(() => root.render(<App />));
+    const pill = () => container.querySelector(".kit-slot-bottomLeft .kit-pill")!;
+    await act(async () => {});
+    expect([pill().textContent, pill().classList.contains("kit-s-bad")]).toEqual(["Engine starting", false]);
+    await act(async () => push({ phase: "ready" }));
+    expect(container.querySelector(".kit-slot-bottomLeft")).toBeNull(); // no robot open yet: a running engine shows no pill (unchanged)
+    await act(async () => push({ phase: "starting" })); // a restart
+    expect(pill().textContent).toBe("Engine starting");
+    await act(async () => push({ phase: "stopped" }));
+    expect([pill().textContent, pill().classList.contains("kit-s-bad")]).toEqual(["Engine not running", true]);
   });
 
   it("a file the engine refuses offers opening a different robot, not a retry", async () => {
@@ -340,6 +501,7 @@ describe("App mounts OpenFace first, then CheckFace from the real preload reply"
 });
 
 describe("App owns the mode tab router", () => {
+  let menuOpen: (m: { result: ReturnType<typeof picked> }) => void = () => undefined; // the File menu's "open this robot"
   async function openToCheckFace(page: PagePayload = PAGE, form: unknown = DECLARE_FORM, sibling: PlanPayload | Error | null = null) {
     const writeContract = vi.fn().mockResolvedValue({ payload: { written: true }, refusal: null });
     const compareContractWhatIf = vi.fn().mockResolvedValue({
@@ -353,6 +515,7 @@ describe("App owns the mode tab router", () => {
       startFromUrdf: vi.fn().mockResolvedValue(picked({ opened: true, path: "/tmp/x500/lockwire.yaml", payload: X500_CHECK_PAYLOAD, checkPayload: X500_CHECK_PAYLOAD })),
       openLockfile: vi.fn().mockResolvedValue({ opened: true, path: "/tmp/x500/lockwire.yaml", payload: X500_CHECK_PAYLOAD, checkPayload: X500_CHECK_PAYLOAD }),
       getContractPage,
+      onOpenedFromMenu: (cb: typeof menuOpen) => { menuOpen = cb; return () => undefined; },
       getDeclareForm: vi.fn().mockResolvedValue(form),
       getHistory: vi.fn().mockResolvedValue(HISTORY),
       diffContract: vi.fn().mockResolvedValue(DIFF),
@@ -408,7 +571,17 @@ describe("App owns the mode tab router", () => {
   it("a drop that lands on nothing, or with no witness name, says so instead of doing nothing", async () => {
     await openToCheckFace(PAGE_WITH_SCENE);
     act(() => canvasProps.onDropPart!("dev.x", null));
-    expect(container.querySelector(".open-face-error")?.textContent).toContain("Drop on the robot's body");
+    expect(shownError()).toBe("Drop on the robot's body, or use Place on… in the part panel."); // the shown words, not the collapsed Details
+    expect(errorButtons()).toEqual(["Open a different robot"]); // what the existing refusal offers
+  });
+
+  it("a drop the engine refuses for an old lock offers Upgrade a copy, not the terminal command", async () => {
+    const old = readFileSync(join(__dirname, "../../../tests/fixtures/legacy_move_refusal.txt"), "utf8").trim().replace("SHA", "c".repeat(64));
+    const { writeContract } = await openToCheckFace({ ...PAGE_WITH_SCENE, links: [{ name: "base", position: [0, 0, 0] }] });
+    writeContract.mockResolvedValue({ payload: null, refusal: old });
+    await act(async () => (canvasProps.onDropPart as (d: string, h: unknown) => void)("dev.x", { id: "base", point: [0, 0, 0] }));
+    expect(errorButtons()).toEqual(["Upgrade a copy"]);
+    expect(container.querySelector(".open-face-error")!.textContent).not.toContain("lockwire upgrade");
   });
 
   it("a drop with no saved name sends the place request at once, with no name prompt", async () => {
@@ -424,6 +597,102 @@ describe("App owns the mode tab router", () => {
     const { openLockfile } = window.lockwire as unknown as { openLockfile: ReturnType<typeof vi.fn> };
     await act(async () => (canvasProps.onDropPart as (d: string, h: unknown) => void)("dev.x", { id: "base", point: [0, 0, 0] }));
     expect(openLockfile).toHaveBeenCalledWith({ contract: "/tmp/x500/lockwire.yaml" }); // writePlace's reload
+  });
+
+  // The five-bar: joint "a" turns crank_a about y at (0.02, 0, 0); the crank's frame is unrotated at rest.
+  const fivebar = fivebarPage as unknown as PagePayload;
+  const jointA = fivebar.joints.find((j) => j.name === "a")!;
+  const KNOWN = [0.05, 0.01, 0.03]; // a point on crank_a, in the crank's own axes
+  const dropOnCrank = (hit: [number, number, number]) => act(async () => (canvasProps.onDropPart as (d: string, h: unknown) => void)("dev.x", { id: "crank_a", point: hit }));
+
+  it("a drop with the view at zero stores the point in the link's axes", async () => {
+    const { writeContract } = await openToCheckFace(fivebar);
+    await dropOnCrank([0.02 + KNOWN[0]!, KNOWN[1]!, KNOWN[2]!]);
+    expect(writeContract).toHaveBeenLastCalledWith({ command: "place", args: { contract: "/tmp/x500/lockwire.yaml", expected_revision: expect.any(String), witness: "Maya", source: PLACED_SOURCE, target: "dev.x", on: "crank_a", offset: KNOWN, unit: "m" } });
+  });
+
+  it("a drop on a link while the view is posed writes nothing and says how to place the part; at zero it writes the point that was hit", async () => {
+    const { writeContract } = await openToCheckFace(fivebar);
+    const q = 0.5;
+    act(() => setJointPose(jointA, q));
+    const link = fivebar.links.find((l) => l.name === "crank_a")!;
+    const rest = link.position.map((c, i) => c + KNOWN[i]!); // the known point at rest (the frame is unrotated)
+    const hit = posed({ position: rest, rotation: link.rotation! }, jointA, q).position as [number, number, number]; // the 3D view's own posing function
+    await dropOnCrank(hit);
+    expect(writeContract).not.toHaveBeenCalled(); // on the base this wrote offset [0.0583, 0.01, 0.0024], 29 mm from the point that was hit
+    expect(shownError()).toBe("Back to zero to place a part, or use Place on… in the part panel.");
+    expect(errorButtons()).toEqual(["Back to zero"]); // not "Open a different robot"
+    await act(async () => [...container.querySelectorAll<HTMLButtonElement>(".open-face-error button")][0]!.click()); // the notice's own button
+    expect(getViewState().pose).toEqual({});
+    expect(container.querySelector(".open-face-error")).toBeNull(); // the line goes with its reason
+    act(() => setJointPose(jointA, q));
+    await dropOnCrank(hit);
+    expect(container.querySelector(".open-face-error")).not.toBeNull();
+    act(() => viewAction("showAll")); // Show everything is the other way out
+    expect(container.querySelector(".open-face-error")).toBeNull();
+    act(() => setJointPose(jointA, q));
+    await dropOnCrank(hit);
+    expect(container.querySelector(".open-face-error")).not.toBeNull();
+    await act(async () => menuOpen({ result: picked({ opened: true, path: "/tmp/other/lockwire.yaml", payload: X500_CHECK_PAYLOAD, checkPayload: X500_CHECK_PAYLOAD }) })); // opening another robot
+    expect(getViewState().pose).toEqual({});
+    expect(container.querySelector(".open-face-error")).toBeNull();
+    await dropOnCrank(rest as [number, number, number]);
+    expect((writeContract.mock.lastCall![0] as { args: { offset: number[] } }).args.offset).toEqual(KNOWN);
+  });
+
+  it("a drop while a finding's pose is only SHOWN says Back to drawn pose (sentence and button), and that button clears it", async () => {
+    const { writeContract } = await openToCheckFace(fivebar);
+    const prevMedia = window.matchMedia;
+    window.matchMedia = vi.fn().mockReturnValue({ matches: true }) as never; // reduced motion: the pose is drawn straight away, no timers
+    act(() => showPose("f1", { a: 0.5 }));
+    expect(getViewState().shown).not.toBeNull();
+    await dropOnCrank([0.07, 0.01, 0.03]);
+    expect(writeContract).not.toHaveBeenCalled();
+    expect(shownError()).toBe("Back to drawn pose to place a part, or use Place on… in the part panel.");
+    expect(errorButtons()).toEqual(["Back to drawn pose"]);
+    await act(async () => [...container.querySelectorAll<HTMLButtonElement>(".open-face-error button")][0]!.click());
+    expect(getViewState().shown).toBeNull();
+    window.matchMedia = prevMedia;
+    expect(container.querySelector(".open-face-error")).toBeNull();
+  });
+
+  const BACK_DRAWN = "Back to drawn pose to place a part, or use Place on… in the part panel.";
+  const BACK_ZERO = "Back to zero to place a part, or use Place on… in the part panel.";
+  const pressNotice = () => act(async () => [...container.querySelectorAll<HTMLButtonElement>(".open-face-error button")][0]!.click());
+
+  it("posed by the person AND a finding's pose shown: the notice follows the state, drawn pose first, then zero, then gone and the drop is allowed", async () => {
+    const { writeContract } = await openToCheckFace(fivebar);
+    const prevMedia = window.matchMedia;
+    window.matchMedia = vi.fn().mockReturnValue({ matches: true }) as never;
+    act(() => setJointPose(jointA, 0.5)); // the person's own pose
+    act(() => showPose("f1", { a: 0.9 })); // and a finding's, shown over it
+    await dropOnCrank([0.07, 0.01, 0.03]);
+    expect(shownError()).toBe(BACK_DRAWN);
+    expect(errorButtons()).toEqual(["Back to drawn pose"]);
+    await pressNotice();
+    expect(getViewState().shown).toBeNull();
+    expect(getViewState().pose).not.toEqual({}); // still posed by the person
+    expect(shownError()).toBe(BACK_ZERO); // the sentence is no longer false
+    expect(errorButtons()).toEqual(["Back to zero"]);
+    await pressNotice();
+    expect(getViewState().pose).toEqual({});
+    expect(container.querySelector(".open-face-error")).toBeNull();
+    await dropOnCrank([0.07, 0.01, 0.03]);
+    expect(writeContract).toHaveBeenCalledTimes(1); // allowed now
+    window.matchMedia = prevMedia;
+  });
+
+  it("a pose shown AFTER the notice appeared swaps it from Back to zero to Back to drawn pose", async () => {
+    await openToCheckFace(fivebar);
+    const prevMedia = window.matchMedia;
+    window.matchMedia = vi.fn().mockReturnValue({ matches: true }) as never;
+    act(() => setJointPose(jointA, 0.5));
+    await dropOnCrank([0.07, 0.01, 0.03]);
+    expect(shownError()).toBe(BACK_ZERO);
+    act(() => showPose("f1", { a: 0.9 }));
+    expect(shownError()).toBe(BACK_DRAWN);
+    expect(errorButtons()).toEqual(["Back to drawn pose"]);
+    window.matchMedia = prevMedia;
   });
 
   it("a drawn shape re-checks once every step is written", async () => {
@@ -564,6 +833,87 @@ describe("App owns the mode tab router", () => {
     Object.assign(window.lockwire, { openLockfile: vi.fn().mockResolvedValue({ opened: true, path: "/tmp/b.yaml", payload: X500_CHECK_PAYLOAD, checkPayload: X500_CHECK_PAYLOAD }) });
     await act(async () => [...container.querySelectorAll("button")].find((b) => b.textContent === "Re-check")!.click());
     expect(await showDiff()).toBeNull();
+  });
+
+  describe("a Declare draft survives leaving the tab", () => {
+    const type = (label: string, v: string) => {
+      const el = container.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!;
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(el, v);
+      act(() => el.dispatchEvent(new Event("input", { bubbles: true })));
+    };
+    const choose = (label: string) => act(() => [...container.querySelectorAll<HTMLInputElement>(".kit-seg input")].find((i) => i.parentElement!.textContent === label)!.click());
+    const field = (label: string) => container.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!;
+    const reopen = async (path: string) => {
+      clickTab("Check");
+      Object.assign(window.lockwire, { openLockfile: vi.fn().mockResolvedValue({ opened: true, path, payload: X500_CHECK_PAYLOAD, checkPayload: X500_CHECK_PAYLOAD }) });
+      await act(async () => [...container.querySelectorAll("button")].find((b) => b.textContent === "Re-check")!.click());
+    };
+
+    it("typed value and source are still there after Check and back", async () => {
+      await openToCheckFace();
+      clickTab("Declare");
+      type("value", "7");
+      type("source", "typed draft");
+      clickTab("Check");
+      clickTab("Declare");
+      expect(field("value").value).toBe("7 kg");
+      expect(field("source").value).toBe("typed draft");
+    });
+
+    it("a saved draft is gone: the saved value, an empty source", async () => {
+      await openToCheckFace();
+      clickTab("Declare");
+      type("value", "7");
+      type("source", "typed draft");
+      await act(async () => [...container.querySelectorAll("button")].find((b) => b.textContent === "Declare")!.click());
+      clickTab("Check");
+      clickTab("Declare");
+      expect(field("source").value).toBe("");
+    });
+
+    it("after a save the form still shows the typed source and the same status", async () => {
+      await openToCheckFace();
+      clickTab("Declare");
+      type("value", "7");
+      type("source", "typed draft");
+      await act(async () => [...container.querySelectorAll("button")].find((b) => b.textContent === "Declare")!.click());
+      expect(field("source").value).toBe("typed draft");
+      expect(container.querySelector(".kit-notice-info")?.textContent).toBe("Written");
+    });
+
+    it("typing again after a save is kept across Check and back", async () => {
+      await openToCheckFace();
+      clickTab("Declare");
+      type("value", "7");
+      type("source", "first");
+      await act(async () => [...container.querySelectorAll("button")].find((b) => b.textContent === "Declare")!.click());
+      type("source", "second");
+      clickTab("Check");
+      clickTab("Declare");
+      expect(field("source").value).toBe("second");
+    });
+
+    it("a review that was sent does not come back as a pending one", async () => {
+      await openToCheckFace();
+      clickTab("Declare");
+      choose("Approve");
+      await act(async () => [...container.querySelectorAll("button")].find((b) => b.textContent === "Record review")!.click());
+      clickTab("Check");
+      clickTab("Declare");
+      expect(container.querySelector<HTMLInputElement>(".kit-seg input:checked")).toBeNull();
+    });
+
+    it("another robot never shows it; coming back to the first within the session does, like its chat", async () => {
+      await openToCheckFace();
+      clickTab("Declare");
+      type("source", "robot A draft");
+      await reopen("/tmp/b.yaml");
+      clickTab("Declare");
+      expect(field("source").value).toBe("");
+      await reopen("/tmp/x500/lockwire.yaml");
+      clickTab("Declare");
+      expect(field("source").value).toBe("robot A draft");
+    });
   });
 
   it("a slow earlier open landing after a faster later one does not win", async () => {
@@ -969,7 +1319,7 @@ describe("App owns the mode tab router", () => {
       if (current) diskRevision = request.command === "declare" ? afterDeclare : afterCad;
       return {
         payload: { written: current, revision: diskRevision },
-        refusal: current ? null : "contract changed since it was opened; reload before applying this edit",
+        refusal: current ? null : "lockfile changed since it was opened; reload before applying this edit",
       };
     });
 
@@ -977,17 +1327,14 @@ describe("App owns the mode tab router", () => {
     act(() => container.querySelectorAll<HTMLButtonElement>('.kit-tree-chev[aria-expanded="false"]').forEach((c) => c.click()));
     act(() => container.querySelector<HTMLButtonElement>('[data-part-id="frame"]')!.click());
     clickTab("Docs");
-    act(() => [...container.querySelectorAll<HTMLInputElement>(".kit-seg-opt input")].find((i) => i.parentElement?.textContent === "History")!.click());
-    const message = container.querySelector<HTMLInputElement>('[aria-label="commit message"]')!;
-    const source = container.querySelector<HTMLInputElement>('[aria-label="undo source"]')!;
+    await act(async () => [...container.querySelectorAll<HTMLInputElement>(".kit-seg-opt input")].find((i) => i.parentElement?.textContent === "History")!.click());
+    const message = container.querySelector<HTMLInputElement>('[aria-label="version note"]')!;
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
     act(() => {
       setter.call(message, "pending witness note");
       message.dispatchEvent(new Event("input", { bubbles: true }));
-      setter.call(source, "HEAD~1");
-      source.dispatchEvent(new Event("input", { bubbles: true }));
     });
-    await act(async () => container.querySelector<HTMLButtonElement>(".history-undo-plan")!.click());
+    await act(async () => container.querySelector<HTMLButtonElement>(".history-undo-last")!.click());
     expect(getContractPage).toHaveBeenCalledOnce();
     expect(container.querySelector(".history-write-status")).toBeNull();
 
@@ -995,9 +1342,9 @@ describe("App owns the mode tab router", () => {
     expect(getContractPage).toHaveBeenLastCalledWith({ contract: "/tmp/x500/lockwire.yaml" });
     expect(getContractPage).toHaveBeenCalledTimes(2);
     expect(container.querySelector(".history-write-status")?.textContent).toBe("undo applied");
-    expect(container.querySelector<HTMLInputElement>('[aria-label="commit message"]')!.value).toBe("pending witness note");
-    expect(container.querySelector<HTMLInputElement>('[aria-label="undo source"]')!.value).toBe("HEAD~1");
-    expect(container.querySelector(".history-undo-plan-result")).not.toBeNull();
+    expect(container.querySelector<HTMLInputElement>('[aria-label="version note"]')!.value).toBe("pending witness note");
+    expect(undoContract).toHaveBeenCalledWith(expect.objectContaining({ source: "HEAD", apply: true }));
+    expect(container.querySelector(".history-undo-plan-result")).toBeNull(); // the revision moved, so the plan is gone
 
     clickTab("Declare");
     await act(async () => container.querySelector<HTMLButtonElement>(".declare-face button")!.click());
@@ -1024,32 +1371,31 @@ describe("App owns the mode tab router", () => {
   });
 
   it.each([
-    ["is refused", "contract changed since it was opened; reload before applying this edit", false],
+    ["is refused", "lockfile changed since it was opened; reload before applying this edit", false],
     ["request is rejected", "undo request cancelled", true],
   ])("does not reload or replace the raw revision when Undo %s", async (_case, undoFailure, rejects) => {
     const beforeUndo = "a".repeat(64);
     const { getContractPage, undoContract, writeContract } = await openToCheckFace({ ...PAGE, revision: beforeUndo });
-    undoContract.mockResolvedValueOnce({
-      refusal: null,
-      payload: { kind: "restore", scope: ["lockwire.yaml"], sentence: "restores the contract from HEAD" },
-    });
+    const aPlan = { refusal: null, payload: { kind: "restore", scope: ["lockwire.yaml"], sentence: "restores the contract from HEAD" } };
+    undoContract.mockResolvedValueOnce(aPlan); // the drawer's own look at what there is to undo
+    undoContract.mockResolvedValueOnce(aPlan);
     if (rejects) undoContract.mockRejectedValueOnce(new Error(undoFailure));
     else undoContract.mockResolvedValueOnce({ refusal: undoFailure, payload: null });
 
     clickTab("Docs");
-    act(() => [...container.querySelectorAll<HTMLInputElement>(".kit-seg-opt input")].find((i) => i.parentElement?.textContent === "History")!.click());
-    const message = container.querySelector<HTMLInputElement>('[aria-label="commit message"]')!;
+    await act(async () => [...container.querySelectorAll<HTMLInputElement>(".kit-seg-opt input")].find((i) => i.parentElement?.textContent === "History")!.click());
+    const message = container.querySelector<HTMLInputElement>('[aria-label="version note"]')!;
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
     act(() => {
       setter.call(message, "keep this proposal");
       message.dispatchEvent(new Event("input", { bubbles: true }));
     });
-    await act(async () => container.querySelector<HTMLButtonElement>(".history-undo-plan")!.click());
+    await act(async () => container.querySelector<HTMLButtonElement>(".history-undo-last")!.click());
     expect(getContractPage).toHaveBeenCalledOnce();
     await act(async () => container.querySelector<HTMLButtonElement>(".history-undo-apply")!.click());
     expect(getContractPage).toHaveBeenCalledOnce();
     expect(container.querySelector(".history-write-status")?.textContent).toBe(undoFailure);
-    expect(container.querySelector<HTMLInputElement>('[aria-label="commit message"]')!.value).toBe("keep this proposal");
+    expect(container.querySelector<HTMLInputElement>('[aria-label="version note"]')!.value).toBe("keep this proposal");
     expect(container.querySelector(".history-undo-plan-result")).not.toBeNull();
 
     clickTab("Declare");
@@ -1073,14 +1419,14 @@ describe("App owns the mode tab router", () => {
     getContractPage.mockImplementation(reload);
 
     clickTab("Docs");
-    act(() => [...container.querySelectorAll<HTMLInputElement>(".kit-seg-opt input")].find((i) => i.parentElement?.textContent === "History")!.click());
-    const message = container.querySelector<HTMLInputElement>('[aria-label="commit message"]')!;
+    await act(async () => [...container.querySelectorAll<HTMLInputElement>(".kit-seg-opt input")].find((i) => i.parentElement?.textContent === "History")!.click());
+    const message = container.querySelector<HTMLInputElement>('[aria-label="version note"]')!;
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
     act(() => {
       setter.call(message, "keep this proposal");
       message.dispatchEvent(new Event("input", { bubbles: true }));
     });
-    await act(async () => container.querySelector<HTMLButtonElement>(".history-undo-plan")!.click());
+    await act(async () => container.querySelector<HTMLButtonElement>(".history-undo-last")!.click());
     await act(async () => container.querySelector<HTMLButtonElement>(".history-undo-apply")!.click());
 
     expect(getContractPage).toHaveBeenCalledTimes(2);

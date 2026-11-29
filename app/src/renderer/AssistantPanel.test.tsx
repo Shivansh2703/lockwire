@@ -1,13 +1,18 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { App } from "./App";
-import { DECLARE_FORM, PAGE, goMode, mockMatchMedia, picked } from "./App.testkit";
+import { DECLARE_FORM, PAGE, deferred, goMode, mockMatchMedia, picked } from "./App.testkit";
 import { AssistantPanel, EMPTY_CHAT, type Chat } from "./AssistantPanel";
 import { X500_CHECK_PAYLOAD } from "./checkFace.fixture";
+import { UpgradeCopy } from "./RefusalNotice";
 import { setSelectedPartId } from "./scene/selectionStore";
 import { Shell } from "./Shell";
+import served from "../main/served-check.fixture.json"; // recorded real served `check` replies
 
 vi.mock("./scene/Canvas", () => ({ Canvas: ({ children }: { children?: React.ReactNode }) => <div data-testid="scene-canvas">{children}</div>, useScene: () => ({ meshes: [] }) }));
 vi.mock("./scene/robotScene", async (orig) => ({ ...(await orig<typeof import("./scene/robotScene")>()), applyHighlight: vi.fn(), applyDim: vi.fn(), focusCamera: vi.fn() }));
@@ -44,7 +49,7 @@ function bridge(over: Record<string, unknown> = {}) {
 // A stand-in for App's state, so the panel can be unmounted and remounted over the same chat.
 let chat: Chat;
 const panel = (witness = "Ada (default)", more: Partial<React.ComponentProps<typeof AssistantPanel>> = {}): React.ReactElement =>
-  <AssistantPanel contract="/r.yaml" revision="r" mode="Check" witness={witness} chat={chat} onChat={(f) => { chat = f(chat); void root.render(panel(witness, more)); }} onApplied={async () => {}} {...more} />;
+  <UpgradeCopy.Provider value={{ contract: "/r.yaml", revision: "c".repeat(64), openCopy: () => {} }}><AssistantPanel contract="/r.yaml" revision="r" mode="Check" witness={witness} chat={chat} onChat={(f) => { chat = f(chat); void root.render(panel(witness, more)); }} onApplied={async () => {}} {...more} /></UpgradeCopy.Provider>;
 const ASK = "Ask about this robot";
 const ask = async (text: string) => { await type(ASK, text); await tap("Send"); };
 const says = (api: ReturnType<typeof bridge>, t: object) => api.sendAssistant.mockResolvedValue({ ...turn, proposals: [], ...t });
@@ -83,6 +88,14 @@ describe("AssistantPanel", () => {
     expect(container.querySelector('button[aria-label="Send"]')?.getAttribute("title")).toBe("Send (Enter)");
   });
 
+  it("Cancel names this panel's robot", async () => {
+    const api = bridge({ sendAssistant: vi.fn(() => new Promise(() => {})) });
+    await mount(panel());
+    await ask("hi");
+    await tap("Cancel");
+    expect(api.cancelAssistant).toHaveBeenCalledWith("/r.yaml");
+  });
+
   it("a tool event from robot A's send does not mark robot B busy", async () => {
     let finish!: (t: typeof turn) => void;
     const live = new Set<(e: { type: "tool"; name: string }) => void>();
@@ -103,7 +116,7 @@ describe("AssistantPanel", () => {
   it("is closed by default: no settings call, no right slot", async () => {
     const api = bridge();
     window.matchMedia = vi.fn().mockReturnValue({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }) as never;
-    await mount(<Shell mode="Check" onModeChange={() => {}} connected assistant={{ open: false, onToggle: () => {} }} />);
+    await mount(<Shell mode="Check" onModeChange={() => {}} engine="ready" assistant={{ open: false, onToggle: () => {} }} />);
     expect(api.getAssistantSettings).not.toHaveBeenCalled();
     expect(container.querySelector(".kit-slot-right")).toBeNull();
   });
@@ -129,7 +142,7 @@ describe("AssistantPanel", () => {
     const api = bridge({ getAssistantSettings: vi.fn().mockResolvedValue({ hasKey: false, model: "", enabledRobots: [] }) });
     await mount(panel());
     expect(container.textContent).toContain("The Assistant can use this robot's check results."); // no file tools in the tool table: files are not promised
-    expect(container.textContent).toContain("Your robot's contract is sent to Anthropic with your key.");
+    expect(container.textContent).toContain("Your robot's lockfile is sent to Anthropic with your key.");
     expect(container.textContent).toContain("needs your own Anthropic key (get one at console.anthropic.com). The key is saved encrypted on this computer and sent only to Anthropic.");
     await type("Paste your Anthropic key", "sk-x");
     await tap("Save key and allow for this robot");
@@ -147,6 +160,16 @@ describe("AssistantPanel", () => {
     expect(container.querySelector('input[type="password"]')).toBeNull();
     await tap("Allow for this robot");
     expect(api.setAssistantSettings).toHaveBeenCalledWith({ enableRobot: "/r.yaml" });
+  });
+
+  it("an Apply the engine refuses for an old lock offers Upgrade a copy, not the terminal command", async () => {
+    const old = readFileSync(join(__dirname, "../../../tests/fixtures/legacy_move_refusal.txt"), "utf8").trim().replace("SHA", "c".repeat(64));
+    bridge({ applyAssistant: vi.fn().mockResolvedValue({ ok: false, error: old }) });
+    await mount(panel("Ada (default)"));
+    await ask("fix");
+    await tap("Apply");
+    expect([...container.querySelectorAll("button")].map((b) => b.textContent)).toContain("Upgrade a copy");
+    expect(container.textContent).not.toContain("lockwire upgrade");
   });
 
   it("apply uses the saved name: one press, the app's own name; with none saved the first Apply asks once, saves it where the app keeps it, then applies", async () => {
@@ -354,6 +377,17 @@ describe("AssistantPanel", () => {
     expect([...container.querySelectorAll("button")].filter((b) => b.textContent === "Apply").map((b) => b.disabled)).toEqual([false, false, false]);
   });
 
+  it("a datasheet mass reads with its unit in the Before and After lines, from the engine's own printed text", async () => {
+    const was = served.before.payload.findings.find((f) => f.quantity.startsWith("datasheet/"))!, now = served.after.payload.findings.find((f) => f.quantity.startsWith("datasheet/"))!;
+    const changed = { kind: "changed" as const, severity: now.severity, quantity: now.quantity, observed: now.observed, expected: now.expected, observedShown: now.observed_shown, was: was.observed, wasShown: was.observed_shown };
+    bridge({ sendAssistant: vi.fn().mockResolvedValue({ ...turn, proposals: [{ ...turn.proposals[0]!, comparison: { before: "NO-GO", after: "NO-GO", changes: [changed] } }] }) });
+    await mount(panel("Ada (default)", { check }));
+    await ask("fix");
+    const [before, after] = [...container.querySelectorAll(".assistant-side")].map((e) => e.textContent!);
+    expect(before).toContain("URDF sum of link masses: 1.554 kg");
+    expect(after).toContain("URDF sum of link masses: 1.654 kg, needs ");
+  });
+
   it("the verdict pill is the engine's: the turn's verdict field and its faults, never the model's words; before a question and after an Apply, the page's own check", async () => {
     const api = bridge();
     await mount(panel("Ada (default)", { check }));
@@ -404,6 +438,91 @@ describe("AssistantPanel", () => {
     expect(text('.assistant-turn[data-who="assistant"]:last-of-type .assistant-unverified')).toEqual(["GO (unverified)"]); // the GO inside NO-GO is not marked
   });
 
+  it("the answer draws bold, inline code, a dash list and a heading line; a dotted mark works inside each, and a verified number gets none", async () => {
+    const answer = "## Why\nThe **wrist stalls at 9 kg** with `rail.5v` on 4.9 V.\n- first 7 A\n- **second 9 kg**\ntail";
+    says(bridge(), { text: answer, ungrounded: ["9 kg", "7 A"] });
+    await mount(panel());
+    await ask("why?");
+    const turn = container.querySelector('.assistant-turn[data-who="assistant"]')!;
+    expect([...turn.querySelectorAll(".assistant-fmt-head > strong")].map((e) => e.textContent)).toEqual(["Why"]);
+    expect(turn.querySelector("h1, h2, h3, h4, h5, h6")).toBeNull(); // a heading line is a bold paragraph: the page's heading order is untouched
+    expect([...turn.querySelectorAll("strong")].map((e) => e.textContent!.replace(/ \(unverified\)/g, ""))).toEqual(["Why", "wrist stalls at 9 kg", "second 9 kg"]);
+    expect([...turn.querySelectorAll("code")].map((e) => e.textContent)).toEqual(["rail.5v"]);
+    expect([...turn.querySelectorAll("ul > li")].length).toBe(2);
+    expect([...turn.querySelectorAll(".assistant-unverified")].map((m) => m.firstChild!.textContent)).toEqual(["9 kg", "7 A", "9 kg"]); // 4.9 V is not in the list: no mark
+    expect(turn.querySelector("strong .assistant-unverified")).not.toBeNull();
+    expect(turn.querySelector("li .assistant-unverified")).not.toBeNull();
+  });
+
+  it("the model's text is untrusted: raw HTML, links, images and tables are shown as the characters written; an unclosed mark stays plain", async () => {
+    const answer = "<script>alert(1)</script> <img src=x onerror=alert(2)> [go](https://evil.example/x) ![i](https://evil.example/i.png)\n| a | b |\n1. one\n**half and `half\n### deeper";
+    says(bridge(), { text: answer });
+    await mount(panel());
+    await ask("hostile?");
+    const turn = container.querySelector('.assistant-turn[data-who="assistant"]')!;
+    expect(turn.querySelector("script, img, a, table, ol, ul, code")).toBeNull();
+    expect(turn.querySelectorAll("strong").length).toBe(1); // only the heading line
+    expect(turn.textContent).toBe(answer.replace("\n### deeper", "deeper")); // only the three-hash line is drawn (as bold), the rest is the text as written
+    expect(turn.querySelector(".assistant-fmt-head")!.textContent).toBe("deeper");
+  });
+
+  it("a number split from its unit by a mark is dotted in both parts (one screen-reader label); a verified number inside bold gets none", async () => {
+    for (const text of ["The rail gives **9** kg here.", "The rail gives 9 **kg** here.", "- **9** kg\n- other", "The rail gives `9` kg here."]) {
+      says(bridge(), { text, ungrounded: ["9 kg"] });
+      await mount(panel());
+      await ask("why?");
+      const turn = [...container.querySelectorAll('.assistant-turn[data-who="assistant"]')].at(-1)!;
+      const marks = [...turn.querySelectorAll<HTMLElement>(".assistant-unverified")];
+      expect(marks.map((m) => m.firstChild!.textContent).join(""), text).toBe("9 kg");
+      expect(marks.length, text).toBe(2);
+      expect(turn.querySelectorAll(".kit-sr").length, text).toBe(1);
+      expect(turn.querySelector("strong .assistant-unverified, code .assistant-unverified"), text).not.toBeNull();
+      await act(async () => { root.unmount(); }); chat = EMPTY_CHAT;
+    }
+    says(bridge(), { text: "It holds **12 V** and **9** kg.", ungrounded: ["9 kg"] }); // 12 V is verified: no mark
+    await mount(panel());
+    await ask("why?");
+    expect([...container.querySelectorAll(".assistant-unverified")].map((m) => m.firstChild!.textContent).join("")).toBe("9 kg");
+  });
+
+  it("Windows line endings still draw the list and heading; a very long answer is drawn as plain text", async () => {
+    says(bridge(), { text: "## Head\r\n- one\r\n- two\r\nend" });
+    await mount(panel());
+    await ask("crlf?");
+    const turn = container.querySelector('.assistant-turn[data-who="assistant"]')!;
+    expect([...turn.querySelectorAll("li")].map((e) => e.textContent)).toEqual(["one", "two"]);
+    expect(turn.querySelector(".assistant-fmt-head")!.textContent).toBe("Head");
+    const long = "**a** ".repeat(5000) + "- x";
+    says(bridge(), { text: long });
+    await act(async () => { root.unmount(); }); chat = EMPTY_CHAT;
+    await mount(panel());
+    await ask("long?");
+    const big = container.querySelector('.assistant-turn[data-who="assistant"]')!;
+    expect(big.querySelector("strong, ul")).toBeNull(); // above FORMAT_LIMIT: plain text, no formatting pass
+    expect(big.textContent).toBe("a ".repeat(5000) + "- x"); // the plain reading: marks off, nothing else changed
+  });
+
+  it("above the formatting cap a number split by a mark ('**9** kg') still gets its dotted unverified mark", async () => {
+    says(bridge(), { text: "The rail gives **9** kg here. " + "filler ".repeat(4000), ungrounded: ["9 kg"] }); // over 20,000 characters
+    await mount(panel());
+    await ask("why?");
+    const turn = container.querySelector('.assistant-turn[data-who="assistant"]')!;
+    expect(turn.querySelector("strong")).toBeNull(); // plain text above the cap
+    expect([...turn.querySelectorAll(".assistant-unverified")].map((m) => m.firstChild!.textContent).join("")).toBe("9 kg");
+  });
+
+  it("above the cap the same unverified number twice ('**9** kg ... 9 kg') is dotted both times, on exactly those characters", async () => {
+    const text = "First **9** kg here. " + "filler ".repeat(4000) + "and again 9 kg there.";
+    says(bridge(), { text, ungrounded: ["9 kg"] });
+    await mount(panel());
+    await ask("why?");
+    const turn = container.querySelector('.assistant-turn[data-who="assistant"]')!;
+    const marks = [...turn.querySelectorAll<HTMLElement>(".assistant-unverified")];
+    expect(marks.map((m) => m.firstChild!.textContent)).toEqual(["9 kg", "9 kg"]);
+    marks.forEach((m) => m.querySelector(".kit-sr")?.remove());
+    expect(turn.textContent).toBe(text.replace("**9**", "9")); // only the bold marks are off, nothing else changed
+  });
+
   it("a verdict only a proposal supports has the same mark, saying it is the robot after the change, not now (review F1)", async () => {
     const answer = "It is NO-GO now. After that change the check would be GO with notes, about 9 kg.";
     says(bridge(), { text: answer, ungrounded: ["9 kg"], proposedOnly: ["GO_WITH_NOTES"] });
@@ -429,6 +548,35 @@ describe("AssistantPanel", () => {
     expect(api.showAssistantFinding).toHaveBeenCalledWith({ contract: "/r.yaml", finding: FUSE });
     await ask("and the fix?");
     expect(container.querySelectorAll(".assistant-findings").length).toBe(1);
+  });
+
+  it("a reload begun before the name was saved cannot bring the old form back over the saved name", async () => {
+    window.localStorage.clear(); // an earlier test left a last robot: the app would reopen it
+    const opened = { opened: true, path: "/r.yaml", payload: X500_CHECK_PAYLOAD, checkPayload: X500_CHECK_PAYLOAD };
+    const none = { ...DECLARE_FORM, witness: { prefill: "" } };
+    let form = none;
+    let held: ReturnType<typeof deferred<typeof none>> | null = null;
+    let menu: (r: unknown) => void = () => {};
+    bridge({ startFromUrdf: vi.fn().mockResolvedValue(picked(opened)), openLockfile: vi.fn().mockResolvedValue(opened), getContractPage: vi.fn().mockResolvedValue(PAGE),
+      getDeclareForm: vi.fn(() => (held ? held.promise : Promise.resolve(form))), getHistory: vi.fn().mockResolvedValue([]),
+      writeContract: vi.fn(async () => { form = { ...DECLARE_FORM, witness: { prefill: "Bo (default)" } }; return { payload: { written: true }, refusal: null }; }),
+      applyAssistant: vi.fn(() => new Promise(() => {})), onOpenedFromMenu: (cb: (r: unknown) => void) => { menu = cb; return () => {}; } });
+    mockMatchMedia();
+    await mount(<App />);
+    await tap("Open robot");
+    await act(async () => {});
+    await tap("Assistant");
+    await ask("fix");
+    await tap("Apply"); // no name yet: the name field opens
+    held = deferred(); // the file changes outside: the reload's declare form is asked now, before the name is saved
+    await act(async () => menu({ stepped: "/r.yaml", outside: true }));
+    const answer = held;
+    held = null;
+    await type("Your name, recorded with every change", "Bo");
+    await tap("Save");
+    await act(async () => { answer.resolve(none); }); // the old answer comes back last
+    await act(async () => {});
+    expect(text(".assistant-as")).toEqual(["as Bo"]);
   });
 
   it("with the Assistant open in Check mode the findings stay in the DOM", async () => {

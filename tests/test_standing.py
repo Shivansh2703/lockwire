@@ -2,6 +2,7 @@
 
 import math
 import re
+from pathlib import Path
 import xml.etree.ElementTree as ET
 
 import numpy as np
@@ -91,10 +92,12 @@ def test_a_foot_is_a_collision_with_the_word_foot_in_its_name(name, foot):
 
 
 def _open_quadruped(
-    tmp_path, hip_effort=2.0, knee_effort=2.0, foot="foot", base_x=0.0, mesh=None, fl_shape=None
+    tmp_path, hip_effort=2.0, knee_effort=2.0, foot="foot", base_x=0.0, mesh=None, fl_shape=None, up=False
 ):
     """Base 4 kg; each corner a hip then a knee (axes +y), thigh 0.2 kg, shin 0.1 kg whose CoM and
-    foot sit 25 and 50 mm ahead of the knee axis. Hips at x = +/-0.1, y = +/-0.05."""
+    foot sit 25 and 50 mm ahead of the knee axis. Hips at x = +/-0.1, y = +/-0.05. ``up`` draws
+    the legs pointing up from the hips instead of down."""
+    s = 1 if up else -1
     links = f'<link name="base"><inertial><mass value="4"/><origin xyz="{base_x} 0 0"/><inertia ixx="1" iyy="1" izz="1" ixy="0" ixz="0" iyz="0"/></inertial></link>'
     joints = ""
     for n, (x, y) in {
@@ -104,15 +107,15 @@ def _open_quadruped(
         "hr": (-0.1, -0.05),
     }.items():
         i = '<inertia ixx="1e-3" iyy="1e-3" izz="1e-3" ixy="0" ixz="0" iyz="0"/>'
-        links += f'<link name="thigh_{n}"><inertial><mass value="0.2"/><origin xyz="0 0 -0.05"/>{i}</inertial></link>'
-        links += f'<link name="shin_{n}"><inertial><mass value="0.1"/><origin xyz="0.025 0 -0.05"/>{i}</inertial>'
+        links += f'<link name="thigh_{n}"><inertial><mass value="0.2"/><origin xyz="0 0 {s * 0.05}"/>{i}</inertial></link>'
+        links += f'<link name="shin_{n}"><inertial><mass value="0.1"/><origin xyz="0.025 0 {s * 0.05}"/>{i}</inertial>'
         shape = '<mesh filename="f.stl"/>' if n == mesh else '<sphere radius="0.01"/>'
         shape = fl_shape if n == "fl" and fl_shape else shape
         name = foot[n] if isinstance(foot, dict) else foot
-        links += f'<collision name="{name}"><origin xyz="0.05 0 -0.1"/><geometry>{shape}</geometry></collision></link>'
+        links += f'<collision name="{name}"><origin xyz="0.05 0 {s * 0.1}"/><geometry>{shape}</geometry></collision></link>'
         for j, (p, c, at, eff) in {
             "hip": ("base", "thigh", f"{x} {y} 0", hip_effort),
-            "knee": ("thigh", "shin", "0 0 -0.1", knee_effort),
+            "knee": ("thigh", "shin", f"0 0 {s * 0.1}", knee_effort),
         }.items():
             joints += f'<joint name="{j}_{n}" type="revolute"><parent link="{p if j == "hip" else "thigh_" + n}"/><child link="{c}_{n}"/><origin xyz="{at}"/><axis xyz="0 1 0"/><limit lower="-1" upper="1" effort="{eff}" velocity="9"/></joint>'
     path = tmp_path / "quad.urdf"
@@ -633,3 +636,149 @@ def test_a_grouped_all_feet_warning_says_when_its_pose_is_past_a_half_turn():
     )
     assert "That pose has kfe at 382 deg, more than a half turn" in far.observed
     assert "half turn" not in near.observed and "more joint" not in near.observed
+
+
+def _wheeled(tmp_path, edit=lambda t: t):
+    text = (Path(__file__).parent / "fixtures" / "wheeled_base.urdf").read_text()
+    (tmp_path / "amr.urdf").write_text(edit(text))
+    return run_record_checks(
+        Contract(robot=RobotInfo(name="amr"), model=parse_urdf(tmp_path / "amr.urdf")),
+        contract_path=tmp_path / "lockwire.yaml",
+    )
+
+
+def _bracket(shape):  # a mounting foot high on the body, 0.9 m over the centre of mass
+    def edit(text):
+        high = f'<collision name="bracket_foot"><origin xyz="0 0 1"/><geometry>{shape}</geometry></collision>'
+        return text.replace(
+            '</collision>\n  </link>\n  <link name="drive_left',
+            "</collision>" + high + '\n  </link>\n  <link name="drive_left',
+            1,
+        )
+
+    return edit
+
+
+def test_a_wheeled_base_with_a_high_bracket_foot_has_no_feet_and_no_tips(tmp_path):
+    report = _wheeled(tmp_path, _bracket('<sphere radius="0.01"/>'))
+    assert "bracket_foot" in (tmp_path / "amr.urdf").read_text()
+    stance = report.standing["stance"]
+    assert stance["feet"] == [] and "(chassis) sit above the centre of mass" in stance["reason"]
+    assert not _findings(report, "standing/tips") and "model/tip_margin" in {
+        f.quantity for f in report
+    }
+
+
+def test_a_mesh_bracket_foot_high_on_a_wheeled_base_gives_no_standing_warning(tmp_path):
+    report = _wheeled(tmp_path, _bracket('<mesh filename="b.stl"/>'))
+    assert report.standing["stance"]["feet"] == [] and report.standing["rows"] == []
+    assert not _findings(report, "/standing/")
+    assert {f.severity for f in report if f.quantity == "model/standing"} == {"not_scored"}
+
+
+def test_a_foot_named_collision_above_the_centre_of_mass_is_not_a_foot(tmp_path):
+    contract, lock = _open_quadruped(tmp_path)
+    plain = run_record_checks(contract, contract_path=lock).standing["rows"]
+    path = tmp_path / "quad.urdf"
+    high = '</inertial><collision name="mount_foot"><origin xyz="0 0 0.5"/><geometry><sphere radius="0.01"/></geometry></collision></link>'
+    path.write_text(path.read_text().replace("</inertial></link>", high, 1))
+    got = run_record_checks(
+        Contract(robot=RobotInfo(name="q"), model=parse_urdf(path)), contract_path=lock
+    )
+    assert "mount_foot" in path.read_text()
+    assert sorted(f["name"] for f in got.standing["stance"]["feet"]) == [
+        "shin_fl", "shin_fr", "shin_hl", "shin_hr",
+    ]  # fmt: skip
+    assert got.standing["rows"] == plain
+
+
+def test_passive_pin_advice_names_the_linkage_case_and_other_sites_keep_theirs(tmp_path):
+    c, _ = _open_quadruped(tmp_path, knee_effort=0)
+    got = {f.action for f in run_record_checks(c) if f.action}
+    assert (
+        "set the joint effort limit from the datasheet; if the joint has no motor (a passive pin in a linkage), leave it at 0"
+        in got
+    )
+    assert (
+        "give the joint an effort limit; a joint with no motor (a passive pin) stays at 0 and is not scored"
+        in got
+    )
+    from lockwire.checks import unusable_effort_finding
+
+    # the shared builder keeps today's sentence for every other caller (device, actuator cases, plan)
+    assert (
+        unusable_effort_finding("q", 0.0).action == "set the joint effort limit from the datasheet"
+    )
+
+
+_ACTION = (
+    "the joint cannot hold this stance: raise its effort limit, or keep the leg out of that pose"
+)
+_BESIDE = (
+    "; this pose is next to one the loop cannot reach, where torque rises without bound, so the "
+    "number depends on how close the leg is allowed to go"
+)
+
+
+@pytest.mark.parametrize(
+    "lower, upper, effort, beside",
+    # +/-1 rad: the five-bar locks inside the range and the peak sits beside a pose it cannot reach;
+    # +/-0.5 rad: every swept pose closes, the peak is a range corner
+    [(-1.0, 1.0, 2.0, True), (-0.5, 0.5, 0.4, False)],
+)
+def test_standing_near_lock_peak_says_so_in_the_action(tmp_path, lower, upper, effort, beside):
+    report = run_record_checks(*_five_bar_quadruped(tmp_path, effort, lower, upper))
+    warn = _findings(report)["model/standing/all_feet"]
+    assert warn.action == _ACTION + (_BESIDE if beside else "")
+
+
+@pytest.mark.parametrize("unscored, beside", [((0.75, 0.75), True), ((1.0, 0.5), False)])
+def test_standing_near_lock_means_one_grid_step_diagonals_too_not_two(unscored, beside):
+    grid = np.array([(a, b) for a in np.linspace(0, 1, 5) for b in np.linspace(0, 1, 5)])
+    poses = np.vstack(
+        [grid, [(0.5, 0.5)] * 3]
+    )  # the peak again, as overlapping refine windows add it
+    held = np.where(np.all(poses == unscored, axis=1), np.nan, 1.0)[:, None]
+    got = standing._beside_unscored(poses, held, np.array([(0.5, 0.5)]), [(0, 1), (0, 1)])
+    assert got == [beside]
+
+
+def test_feet_found_by_name_leave_no_standing_load_was_not_checked_note(tmp_path):
+    report = _link_quad(tmp_path)
+    assert report.standing["rows"], "the sweep scored the robot"
+    assert "model/standing_load" not in {f.quantity for f in report}
+
+
+def test_legs_drawn_up_say_the_standing_load_was_not_checked_and_why(tmp_path):
+    up = run_record_checks(*_open_quadruped(tmp_path, 3, 3, up=True))
+    (line,) = (f for f in up if f.quantity == "model/standing")
+    assert line.severity == "not_scored" and line.observed.startswith("standing load not checked: ")
+    assert "shin_fl, shin_fr, shin_hl, shin_hr) sit above the centre of mass" in line.observed
+    assert not _findings(up, "/standing/") and up.standing["rows"] == []
+    (tmp_path / "down").mkdir()
+    down = run_record_checks(*_open_quadruped(tmp_path / "down", 3, 3))
+    assert "model/standing" not in {f.quantity for f in down} and down.standing["rows"]
+
+
+def test_a_wheeled_base_with_a_high_bracket_foot_says_so_without_a_warning(tmp_path):
+    report = _wheeled(tmp_path, _bracket('<sphere radius="0.01"/>'))
+    (line,) = (f for f in report if f.quantity == "model/standing")
+    assert line.severity == "not_scored" and "(chassis) sit above" in line.observed
+
+
+_HINT = "If this robot is bolted down, name its root link world."
+
+
+def test_feet_found_by_link_name_say_a_bolted_down_robot_roots_at_world(tmp_path):
+    (tmp_path / "a").mkdir(), (tmp_path / "b").mkdir(), (tmp_path / "c").mkdir()
+
+    def weak(t):
+        return re.sub(r'effort="[^"]*"', 'effort="0.5"', t)
+
+    by_link = [*_link_quad(tmp_path / "a", base_x=0.5), *_link_quad(tmp_path / "b", edit=weak)]
+    mine = [f for f in by_link if f.quantity.startswith("model/standing/")]
+    assert {"model/standing/tips", "model/standing/all_feet"} <= {f.quantity for f in mine}
+    assert all(f.action.endswith(_HINT) and f.action.count(_HINT) == 1 for f in mine)
+    assert not any(_HINT in f.observed for f in by_link)
+    by_collision = run_record_checks(*_open_quadruped(tmp_path / "c", base_x=0.5))
+    assert not [f for f in by_collision if _HINT in f.action]  # world does not matter there

@@ -31,7 +31,8 @@ const SERVE = `
 import json, sys
 from types import SimpleNamespace
 from pydantic import TypeAdapter
-from lockwire import plugins, serve
+from lockwire import fixes, plugins, serve
+fixes.BUDGET_S = 1e9  # these questions check what the search finds, not its 9 s answer-in-time bound (tests/test_fixes.py holds that); a loaded machine must not cut it short
 plugins.ensure()
 state = SimpleNamespace(token="", robot=False)
 for setup in plugins.SERVE_SETUP:

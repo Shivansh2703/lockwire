@@ -2,7 +2,7 @@
 Does the powered robot still behave like the one in the file? The person runs it; you explain it.
 
 ## The idea
-- `lockwire preflight` (Lockwire Pro) compares a recording of the powered-on robot with the robot file and gives a go/no-go. The recording is a PX4 log, a ROS 2 bag (MCAP), a Lockwire recording folder or a live sample.
+- `lockwire preflight` (Lockwire Pro) compares a recording of the powered-on robot with the robot file and gives a go/no-go. The recording is a PX4 log, a ROS 2 bag (MCAP or SQLite .db3), a Lockwire recording folder or a live sample.
 - The gate's stages run in order: enumeration (the declared devices against what the recording holds), liveness, flow (rate and gaps), sanity (values outside the envelope band or the device's hard limits) and cross-checks. Each emits findings; none stops the others.
 - A baseline is the envelope of a known-good recording, reviewed by a person. `baseline-check` compares a later recording with it and reports drift, including a slow shift that no single reading would flag.
 - A device with fewer than 10 samples, or under one second of recording, is not scored.

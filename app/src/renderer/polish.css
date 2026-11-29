@@ -2039,7 +2039,21 @@ code {
 
 /* Pass 20: when a file will not open, the start card moves down so the message sits above it, never on its logo. */
 .shell:has(.open-face-error) .shell-center {
-  padding-top: 120px;
+  /* The card clears the banner at any window size: Shell.tsx measures the banner (--notices-h) and the bottom bars (--stack-bottom). */
+  padding-top: max(120px, calc(var(--head) + var(--notices-h, 0px) + var(--sp-3))); /* 120px is where the card sat before the banner was measured: with no banner height (0) it is back there, not at 102 + 12 */
+  padding-bottom: var(--sp-3);
+  box-sizing: border-box;
+}
+.shell:has(.open-face-error) .shell-center > * {
+  max-height: 100%;
+  min-height: 0;
+}
+/* Narrow: the banner sits at the bottom (theme.css .shell-notices), so the card clears it from below instead. */
+@media (max-width: 900px) {
+  .shell:has(.open-face-error) .shell-center {
+    padding-top: var(--head);
+    padding-bottom: calc(var(--stack-bottom, 56px) + var(--notices-h, 0px) + var(--sp-3));
+  }
 }
 
 /* ---- Software graphics ----

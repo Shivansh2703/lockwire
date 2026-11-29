@@ -8,6 +8,7 @@ import Ajv from "ajv/dist/2020"; // the snapshot is JSON Schema 2020-12 (prefixI
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import snapshot from "./assistant-args.gen.json";
+import servedCheck from "./served-check.fixture.json"; // recorded real served `check` replies
 
 const dir = mkdtempSync(join(tmpdir(), "assistant-"));
 vi.mock("electron", () => ({
@@ -22,12 +23,15 @@ vi.mock("electron", () => ({
 const logged: string[] = [];
 vi.mock("./log", () => ({ writeLogLine: (l: string) => logged.push(l) }));
 const callSidecar = vi.fn();
+let insideRuns = -1, bracketed = 0; // /v1/run calls made while ownWrite's callback ran: the write must be inside the bracket
+vi.mock("./outsideEdit", () => ({ ownWrite: vi.fn(async (f: () => Promise<unknown>) => { const n = callSidecar.mock.calls.length; const r = await f(); insideRuns = callSidecar.mock.calls.length - n; bracketed++; return r; }) }));
 vi.mock("./sidecar", () => ({ callSidecar: (...a: unknown[]) => callSidecar(...a) }));
 
 const { toolRow, TOOLS } = await import("./assistantTools");
-const { pairsIn, plainAnswer, ungrounded } = await import("./assistantKnowhow");
+const { plainReading } = await import("../shared/answerMarks");
+const { pairsIn, plainAnswer, systemText, ungrounded, verdictOf } = await import("./assistantKnowhow");
 const { inFolder: guard } = await import("./assistantFiles");
-const { ASSISTANT_TOOLS, fileRefusal, recordProposal, handleApply, handleCancel, handleSend, handleSettingsGet, handleSettingsSet, homeless, loadTools, toolArgs } = await import("./assistant");
+const { ASSISTANT_TOOLS, fileRefusal, recordProposal, witnessRefusal, handleApply, cancelAll, handleCancel, handleSend, handleSettingsGet, handleSettingsSet, homeless, loadTools, toolArgs } = await import("./assistant");
 
 const C = "/tmp/robot/lockwire.yaml";
 const KEY = "sk-ant-secret";
@@ -94,6 +98,16 @@ describe("the Assistant", () => {
     expect(await handleApply({ id: proposals[0]!.id, witness: "Ada" })).toEqual({ ok: true });
     expect(ran()).toHaveLength(2); // the dry run, then the signed write
     expect(JSON.parse(ran()[1]![1].body).args).toMatchObject({ contract: C, witness: "Ada", expected_revision: "r1" });
+  });
+
+  it("the signed write (not the dry run) runs inside the ownWrite bracket: a bare re-arm after it would leave a push window", async () => {
+    await enable();
+    propose();
+    modelSays([{ type: "text", text: "ok" }]);
+    const { proposals } = await send();
+    [bracketed, insideRuns] = [0, -1];
+    await handleApply({ id: proposals[0]!.id, witness: "Ada" });
+    expect([bracketed, insideRuns]).toEqual([1, 1]); // one bracket, holding exactly one engine call: the write
   });
 
   it("what is signed is what was previewed: a number sent for a text field is signed as text, with the user's witness and no dry_run", async () => {
@@ -635,11 +649,68 @@ describe("the Assistant", () => {
     fetchMock.mockReset().mockRejectedValue(reset());
     const c = send();
     await vi.advanceTimersByTimeAsync(10);
-    await handleCancel();
+    await handleCancel({ contract: C });
     expect((await c).error).toBe("Cancelled.");
     await vi.advanceTimersByTimeAsync(10_000);
     expect(fetchMock).toHaveBeenCalledTimes(1);
     vi.useRealTimers();
+  });
+
+  it("Cancel names its robot: it stops that robot's question only, and a finished question on one robot leaves the other cancellable", async () => {
+    const A = "/tmp/robot-a/lockwire.yaml", B = "/tmp/robot-b/lockwire.yaml";
+    await handleSettingsSet({ key: KEY, model: "m-1", enableRobot: A });
+    await handleSettingsSet({ key: KEY, model: "m-1", enableRobot: B });
+    const release: Record<string, () => void> = {};
+    fetchMock.mockImplementation((_u: string, init: { body: string; signal: AbortSignal }) => new Promise((resolve, reject) => {
+      const who = init.body.includes("ask-a") ? "a" : "b";
+      release[who] = () => resolve(json({ content: [{ type: "text", text: `done-${who}` }], stop_reason: "end_turn" }));
+      init.signal.addEventListener("abort", () => reject(init.signal.reason), { once: true });
+    }));
+    const ask = (contract: string, text: string) => handleSend({ contract, revision: "r1", mode: "plan", text });
+    const a = ask(A, "ask-a"), b = ask(B, "ask-b");
+    await new Promise((r) => setTimeout(r, 20));
+    await handleCancel({ contract: A });
+    expect((await a).error).toBe("Cancelled.");
+    release.b!();
+    expect((await b).text).toBe("done-b"); // B was not cancelled
+    const a2 = ask(A, "ask-a"), b2 = ask(B, "ask-b");
+    await new Promise((r) => setTimeout(r, 20));
+    release.b!();
+    expect((await b2).text).toBe("done-b"); // B finished: only B's handle is cleared
+    await handleCancel({ contract: A });
+    expect((await a2).error).toBe("Cancelled.");
+    await expect(handleCancel(undefined)).rejects.toThrow("invalid arguments");
+  });
+
+  it("quitting the app cancels every running question and sends nothing more", async () => {
+    const A = "/tmp/robot-a/lockwire.yaml", B = "/tmp/robot-b/lockwire.yaml";
+    await handleSettingsSet({ key: KEY, model: "m-1", enableRobot: A });
+    await handleSettingsSet({ key: KEY, model: "m-1", enableRobot: B });
+    fetchMock.mockReset().mockImplementation((_u: string, init: { signal: AbortSignal }) => new Promise((_resolve, reject) => {
+      init.signal.addEventListener("abort", () => reject(init.signal.reason), { once: true });
+    }));
+    const a = handleSend({ contract: A, revision: "r1", mode: "plan", text: "ask-a" }), b = handleSend({ contract: B, revision: "r1", mode: "plan", text: "ask-b" });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    cancelAll();
+    expect((await a).error).toBe("Cancelled.");
+    expect((await b).error).toBe("Cancelled.");
+    await new Promise((r) => setTimeout(r, 20));
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("the model reads a served check without the printed-mass field the panel shows", async () => {
+    extraTools = [{ name: "check", args_schema: { properties: { contract: {} } } }];
+    await enable();
+    const real = callSidecar.getMockImplementation()!;
+    callSidecar.mockImplementation(async (path: string, init?: { body?: string }) => path === "/v1/run" && JSON.parse(init!.body!).command === "check" ? json(servedCheck.before) : real(path, init));
+    modelSays([{ type: "tool_use", id: "c1", name: "check", input: {} }], "tool_use");
+    modelSays([{ type: "text", text: "ok" }]);
+    await send();
+    const result = JSON.parse(fetchMock.mock.calls[1]![1].body).messages.at(-1).content[0].content;
+    expect(servedCheck.before.payload.findings.find((f) => f.quantity.startsWith("datasheet/"))!.observed_shown).toBe("URDF sum of link masses: 1.554 kg"); // the recorded reply carries it
+    expect(result).toContain("URDF sum of link masses: 1.554");
+    expect(JSON.stringify(JSON.parse(fetchMock.mock.calls[1]![1].body))).not.toContain("observed_shown");
   });
 
   it("a huge tool result is cut with a note on how to ask for less, and old results are a stub in the kept thread, every call still paired", async () => {
@@ -877,7 +948,7 @@ describe("the Assistant's know-how", () => {
 
   it("never a false clean: a check that is down, times out or is refused leaves the verdict unknown with main's reason, and the engine's word beats the model's", async () => {
     await enable();
-    const broken = [() => { throw new Error("connect ECONNREFUSED"); }, () => { throw new Error("Lockwire's engine did not answer in 120 s. Try again."); }, () => engineReply({ exit_code: 1, refusal: "no contract at /tmp/robot/lockwire.yaml" }), () => engineReply({ exit_code: 2, verdict: null, refusal: "lockwire stopped: NameError — this is a bug in lockwire, not a verdict" })];
+    const broken = [() => { throw new Error("connect ECONNREFUSED"); }, () => { throw new Error("Lockwire's engine did not answer in 120 s. Try again."); }, () => engineReply({ exit_code: 1, refusal: "no lockfile at /tmp/robot/lockwire.yaml" }), () => engineReply({ exit_code: 2, verdict: null, refusal: "lockwire stopped: NameError — this is a bug in lockwire, not a verdict" })];
     for (const check of broken) {
       engine({ check });
       calls("check");
@@ -944,7 +1015,7 @@ describe("the Assistant's know-how", () => {
     expect(brief!.text.indexOf("w.pack/fuse")).toBeLessThan(brief!.text.indexOf("w.servo-feed")); // violations first
     expect(system(1)[1]).toEqual(brief); // the fence is drawn once, so the next turn sends the same bytes
     expect(system(1)[0]).toEqual(text); // the system text too
-    expect(text!.text).toContain("plain sentences with no Markdown: no asterisks, no # headings, no backticks, no tables"); // the panel shows the answer as plain text
+    expect(text!.text).toContain('The panel draws only these marks: **bold**, `inline code`, lines that start with "- " as a list, and a short heading line that starts with #. Use nothing else: no tables, links, images, numbered lists, code fences'); // the panel draws only this set
     const clean = { verdict: "GO", exit_code: 0 };
     engine({ ...robot, check: { ...clean, payload: { ...doc, ...clean, findings: [] } } });
     expect((await ask()).verdict).toEqual({ word: "GO", at: expect.any(String) }); // the same revision, a different check result: something beside the lock changed
@@ -1402,14 +1473,14 @@ describe("the Assistant's know-how", () => {
     for (const [answer, listed] of cases) expect(ungrounded(answer, known, "GO"), answer).toEqual(listed);
   });
 
-  it("plainAnswer removes only Markdown marks, and the turn's final text goes through it", async () => {
+  it("plainAnswer leaves the drawn marks (bold, inline code, # to ### lines) as written and removes only fences, deep headings and link syntax", async () => {
     const rows: [string, string][] = [
-      ["**NO-GO** because the *rail* sags", "NO-GO because the *rail* sags"],
-      ["**GO**.", "GO."], ["(**NO-GO**)", "(NO-GO)"], ["**N*m**", "N*m"],
+      ["**NO-GO** because the *rail* sags", "**NO-GO** because the *rail* sags"],
+      ["**GO**.", "**GO**."], ["(**NO-GO**)", "(**NO-GO**)"], ["**N*m**", "**N*m**"], ["#### deep", "deep"],
       ["2**3 and 4**5", "2**3 and 4**5"], ["x**2 + y**2", "x**2 + y**2"], ["__init__", "__init__"], ["d__e__f.py", "d__e__f.py"],
       ["0.40 N*m and 0.81 N*m of 1.50 N*m", "0.40 N*m and 0.81 N*m of 1.50 N*m"], ["GO_WITH_NOTES", "GO_WITH_NOTES"],
-      ["see `servo-bench.yaml` here", "see servo-bench.yaml here"],
-      ["## Findings\nbody", "Findings\nbody"],
+      ["see `servo-bench.yaml` here", "see `servo-bench.yaml` here"],
+      ["## Findings\nbody", "## Findings\nbody"],
       ["```yaml\nz: 1\n```", "z: 1\n"],
       ["- item\n- other", "- item\n- other"],
       ["2 * 3 = 6 and a_b and a*b*c", "2 * 3 = 6 and a_b and a*b*c"],
@@ -1424,6 +1495,242 @@ describe("the Assistant's know-how", () => {
     }
     await enable();
     modelSays([{ type: "text", text: "**GO** for the arm" }]);
-    expect((await send()).text).toBe("GO for the arm");
+    expect((await send()).text).toBe("**GO** for the arm"); // kept as the model wrote it: the panel draws the bold
+  });
+
+  it("a number split from its unit by a drawn mark is still listed as unverified: the claim checks read the plain reading, the panel gets the marks", async () => {
+    expect(plainReading("The rail gives **9** kg and 9 **kg** and `9` kg.\n## Head\n- **9** kg\n2**3 and `open")).toBe("The rail gives 9 kg and 9 kg and 9 kg.\nHead\n- 9 kg\n2**3 and `open");
+    for (const [text, marks] of [["The rail gives **9** kg here. GO.", ["9 kg"]], ["The rail gives 9 **kg** here. GO.", ["9 kg"]], ["- **9** kg\nGO.", ["9 kg"]], ["The rail gives `9` kg here.", ["9 kg"]]] as const) {
+      await enable();
+      modelSays([{ type: "text", text }]);
+      const turn = await send();
+      expect(turn.text, text).toBe(text); // the panel's text keeps the marks
+      expect(turn.ungrounded, text).toEqual(expect.arrayContaining([...marks]));
+    }
+  });
+});
+
+describe("a check refused because the model file is gone", () => {
+  it("leaves the verdict unknown and carries the engine's sentence as the reason, never a verdict word", () => {
+    const said = "the model file robot.urdf is missing, so there is no verdict; put it back, or re-lock from the model you have with lockwire start <your model> --force";
+    const verdict = verdictOf({ verdict: null, refusal: said });
+    expect(verdict.word).toBe("unknown");
+    expect(verdict.reason).toContain(said);
+    expect(verdictOf({ verdict: null, refusal: "it was GO before" }).reason).not.toContain("GO"); // an engine line with a verdict word is not repeated
+  });
+});
+
+// Box 054-28: the person applied the Assistant's card between two questions; the next turn must know, and the numbers from before the change stay true.
+describe("the Assistant after a card the person applied", () => {
+  const BROWN = { severity: "violation", quantity: "topology/rails/rail.5v/brownout", observed: "5 V sags to 4.65 V with every servo stalled (2.73 A)", expected: ">= 4.75 V" };
+  const AMP = { severity: "warning", quantity: "topology/wires/w.servo-feed/ampacity", observed: "5.19 A computed draw on 28 AWG", expected: "<= 1.40 A published ampacity" };
+  const FUSE = { severity: "violation", quantity: "topology/wires/w.pack/fuse", observed: "9.00 A fuse on 22 AWG wire w.pack", expected: "fuse <= 7.00 A wire ampacity" };
+  const sha = (f: string) => createHash("sha256").update(readFileSync(f)).digest("hex");
+  const robot = () => {
+    const F = join(mkdtempSync(join(dir, "applied-")), "lockwire.yaml");
+    writeFileSync(F, "gauge: 28\n");
+    callSidecar.mockImplementation(async (path: string, init?: { body?: string }) => {
+      if (path === "/v1/hello") return json({ commands: ["check", "describe-system", "page", "declare"].map((name) => ({ name, args_schema: (snapshot as Record<string, object>)[name] })) });
+      const { command, args } = JSON.parse(init!.body!);
+      const reply = (payload: unknown, verdict: string | null = null) => json({ version: "1", cli_line: "lockwire", exit_code: verdict ? 1 : 0, verdict, payload, refusal: null });
+      if (command === "check") { // the robot as its file says: thin wire, brownout; 22 AWG, only the fuse
+        const fixed = readFileSync(args.contract, "utf8").includes("gauge: 22");
+        return reply({ verdict: "NO-GO", exit_code: 1, robot: "arm", headline: fixed ? "one thing does not add up" : "the servo feed drops 0.35 V", findings: fixed ? [FUSE] : [BROWN, AMP, FUSE] }, "NO-GO");
+      }
+      if (command === "describe-system") return reply({ markdown: "# arm" });
+      if (command === "page") return reply({ adds_up: [] });
+      if (args.dry_run) return reply({ diff: `-gauge: 28\n+gauge: ${args.value}\n` });
+      if (args.expected_revision !== sha(args.contract)) return json({ version: "1", cli_line: "lockwire", exit_code: 2, verdict: null, payload: null, refusal: "revision changed; reload first" });
+      writeFileSync(args.contract, `gauge: ${args.value}\n`);
+      return reply({});
+    });
+    return F;
+  };
+  const card = (id: string, value: number) => ({ type: "tool_use", id, name: "declare", input: { path: "topology.wires.w.servo-feed.gauge_awg", value, source: "bench note 3.9 A" } }); // the model's own words: told back, never grounding
+  const lastUser = (i: number) => (JSON.parse(fetchMock.mock.calls[i]![1].body).messages as { role: string; content: unknown }[]).filter((m) => typeof m.content === "string").at(-1)!.content as string;
+
+  it("the next request says which card was applied and that the check is from after it; with nothing applied it is the person's message alone", async () => {
+    const F = robot();
+    await handleSettingsSet({ key: KEY, model: "m-1", enableRobot: F });
+    modelSays([card("a", 22)], "tool_use");
+    modelSays([{ type: "text", text: "Change it to 22 AWG." }]);
+    const first = await handleSend({ contract: F, revision: sha(F), mode: "plan", text: "Why does the 5 V rail brown out?" });
+    expect(await handleApply({ id: first.proposals[0]!.id, witness: "Ada" })).toEqual({ ok: true });
+    modelSays([{ type: "text", text: "ok" }]);
+    await handleSend({ contract: F, revision: sha(F), mode: "plan", text: "Now fix the pack wire fuse too." });
+    const told = lastUser(2);
+    expect(told).toMatch(/applied/);
+    expect(told).toContain("topology.wires.w.servo-feed.gauge_awg");
+    expect(told).toMatch(/after (that|those) change/);
+    expect(told.endsWith("Now fix the pack wire fuse too.")).toBe(true);
+    modelSays([{ type: "text", text: "ok" }]);
+    await handleSend({ contract: F, revision: sha(F), mode: "plan", text: "and now?" });
+    expect(lastUser(3)).toBe("and now?"); // told once: nothing applied since
+    expect(JSON.parse(fetchMock.mock.calls[3]![1].body).messages.filter((m: { content: unknown }) => typeof m.content === "string" && m.content.includes("gauge_awg"))).toHaveLength(1); // the record stays where it happened in the thread
+  });
+
+  it("numbers from before the applied change are not marked unverified; a number nothing gave stays marked", async () => {
+    const F = robot();
+    await handleSettingsSet({ key: KEY, model: "m-1", enableRobot: F });
+    modelSays([card("a", 22)], "tool_use");
+    modelSays([{ type: "text", text: "Change it to 22 AWG." }]);
+    const first = await handleSend({ contract: F, revision: sha(F), mode: "plan", text: "Why does the 5 V rail brown out?" });
+    await handleApply({ id: first.proposals[0]!.id, witness: "Ada" });
+    modelSays([{ type: "text", text: "Before the change the 28 AWG feed carried 2.73 A, dropped 0.35 V and the rail sagged to 4.65 V; I guess 3.9 A at stall." }]);
+    const second = await handleSend({ contract: F, revision: sha(F), mode: "plan", text: "Now fix the pack wire fuse too." });
+    expect(second.ungrounded).toEqual(["3.9 A"]); // 0.35 V: only the first turn's brief gave it
+  });
+
+  it("a card left open (or dismissed) and a refused apply are never reported as applied", async () => {
+    const F = robot();
+    await handleSettingsSet({ key: KEY, model: "m-1", enableRobot: F });
+    modelSays([card("a", 22), card("b", 20)], "tool_use");
+    modelSays([{ type: "text", text: "Two ways." }]);
+    const first = await handleSend({ contract: F, revision: sha(F), mode: "plan", text: "fix it" });
+    writeFileSync(F, "gauge: 28\n# edited outside\n"); // the robot changed: the card is stale
+    expect((await handleApply({ id: first.proposals[0]!.id, witness: "Ada" })).ok).toBe(false);
+    modelSays([{ type: "text", text: "ok" }]);
+    await handleSend({ contract: F, revision: sha(F), mode: "plan", text: "next" });
+    expect(lastUser(2)).toBe("next");
+    writeFileSync(F, "gauge: 28\n"); // applied, then undone before the next question: not reported
+    modelSays([card("c", 22)], "tool_use");
+    modelSays([{ type: "text", text: "ok" }]);
+    const again = await handleSend({ contract: F, revision: sha(F), mode: "plan", text: "fix it" });
+    expect(await handleApply({ id: again.proposals[0]!.id, witness: "Ada" })).toEqual({ ok: true });
+    writeFileSync(F, "gauge: 28\n");
+    modelSays([{ type: "text", text: "ok" }]);
+    await handleSend({ contract: F, revision: sha(F), mode: "plan", text: "undone" });
+    expect(lastUser(5)).toBe("undone");
+  });
+});
+
+describe("the Assistant does not choose a witness", () => {
+  const real = snapshot as Record<string, Record<string, unknown>>;
+  const ASK = "cannot choose a witness";
+  const setup = (prefill = "") =>
+    callSidecar.mockImplementation(async (path: string, init?: { body?: string }) => {
+      if (path === "/v1/hello") return json({ commands: Object.keys(real).map((name) => ({ name, args_schema: real[name] })) });
+      const command = JSON.parse(init!.body!).command;
+      return json({ version: "1", cli_line: "x", exit_code: 0, verdict: null, payload: command === "declare-form" ? { witness: { prefill } } : { diff: "-a\n+b\n" }, refusal: null });
+    });
+  const edits = () => ran().filter(([, i]) => ["declare", "add"].includes(JSON.parse(i.body).command));
+  const declare = (value: string) => ({ path: "model/provenance/witness", value, source: "s" });
+  const shapes: [string, Record<string, unknown>][] = [
+    ["declare", declare("Dana Reyes")],
+    ["add", { kind: "link", source: "s", fields: { name: "m", provenance: { witness: "Dana Reyes" } } }],
+    ["declare", { path: "devices/d/provenance", value: '{"witness": "Dana Reyes"}', source: "s" }],
+  ];
+  const turnOn = async (c: string, text: string, input: Record<string, unknown>) => {
+    await handleSettingsSet({ key: KEY, model: "m-1", enableRobot: c });
+    modelSays([{ type: "tool_use", id: "t", name: "declare", input }], "tool_use");
+    modelSays([{ type: "text", text: "ok" }]);
+    return handleSend({ contract: c, revision: "r1", mode: "plan", text });
+  };
+
+  it("the Assistant's instructions say it may not choose a witness and should ask the person for the name", () => {
+    expect(systemText([])).toMatch(/Never choose a witness:.*ask the person whose name to use/);
+  });
+
+  it("a witness the person has not given is refused before any card, for each shape, and the engine is never asked to dry-run it", async () => {
+    setup();
+    for (const [name, input] of shapes) expect(await recordProposal("/w/a/lockwire.yaml", "r1", name, input), JSON.stringify(input)).toMatchObject({ own: true, refusal: expect.stringContaining(ASK) });
+    expect(await witnessRefusal("/w/a/lockwire.yaml", [{ command: "declare", args: { path: "params/x/value", value: 1, source: "s" } }, { command: "add", args: { kind: "device", id: "d", fields: { witness: "Dana Reyes" } } }])).toContain(ASK); // inside a batch card
+    expect(await witnessRefusal("/w/a/lockwire.yaml", [{ command: "declare", args: { path: "params/x/value", value: 1, source: "s" } }])).toBeNull();
+    expect(edits()).toHaveLength(0);
+  });
+
+  it("the same step after the person typed the name is a card as before, and Apply writes it signed by the person", async () => {
+    setup();
+    const { proposals } = await turnOn("/w/b/lockwire.yaml", "Dana Reyes checked it, set her as the witness", declare("dana reyes"));
+    expect(proposals).toHaveLength(1);
+    expect(await handleApply({ id: proposals[0]!.id, witness: "Ada" })).toEqual({ ok: true });
+    expect(JSON.parse(edits().at(-1)![1].body)).toMatchObject({ command: "declare", args: { path: "model/provenance/witness", value: "dana reyes", witness: "Ada" } });
+  });
+
+  it("the person's own saved witness name needs no message, with or without the default mark", async () => {
+    setup("Maya Chen (default)");
+    expect(await recordProposal("/w/c/lockwire.yaml", "r1", "declare", declare("  maya chen "))).toHaveProperty("proposal");
+    expect(await recordProposal("/w/c/lockwire.yaml", "r1", "declare", declare("Dana Reyes"))).toMatchObject({ refusal: expect.stringContaining(ASK) });
+  });
+
+  it("a name only in the Assistant's own text, or only inside a longer word of the person's message, is refused", async () => {
+    setup();
+    const c = "/w/d/lockwire.yaml";
+    await handleSettingsSet({ key: KEY, model: "m-1", enableRobot: c });
+    modelSays([{ type: "text", text: "Should the witness be Dana Reyes or Ann?" }]);
+    await handleSend({ contract: c, revision: "r1", mode: "plan", text: "who could sign" });
+    expect((await turnOn(c, "go on, the Annual review is done", declare("Dana Reyes"))).proposals).toHaveLength(0);
+    expect(fetchMock.mock.calls.at(-1)![1].body).toContain(ASK);
+    expect((await turnOn(c, "the Annual review is done", declare("Ann"))).proposals).toHaveLength(0);
+  });
+
+  it("only a whole name counts: a hyphen or an apostrophe joins a name, so a part of it is refused; straight and curly apostrophes are the same", async () => {
+    setup();
+    const c = "/w/g/lockwire.yaml";
+    await handleSettingsSet({ key: KEY, model: "m-1", enableRobot: c });
+    modelSays([{ type: "text", text: "ok" }]);
+    await handleSend({ contract: c, revision: "r1", mode: "plan", text: "use Anne-Marie and O'Neil and José and Mary Ann Smith" });
+    for (const part of ["Anne", "Marie", "Neil", "O", "Annual", "Joanne"]) expect(await recordProposal(c, "r1", "declare", declare(part)), part).toMatchObject({ refusal: expect.stringContaining(ASK) });
+    for (const whole of ["Anne-Marie", "O'Neil", "O’Neil", "José"]) expect(await recordProposal(c, "r1", "declare", declare(whole)), whole).toHaveProperty("proposal");
+    // deliberate: a run of whole words typed together and in order counts for a name of several words (the app cannot know where a name starts in a sentence)
+    expect(await recordProposal(c, "r1", "declare", declare("Ann Smith"))).toHaveProperty("proposal");
+  });
+
+  it("punctuation at a word's edge is not part of the name, and every dash reads as a hyphen", async () => {
+    setup();
+    const ok = async (c: string, said: string, name: string) => {
+      await handleSettingsSet({ key: KEY, model: "m-1", enableRobot: c });
+      modelSays([{ type: "text", text: "ok" }]);
+      await handleSend({ contract: c, revision: "r1", mode: "plan", text: said });
+      return recordProposal(c, "r1", "declare", declare(name));
+    };
+    expect(await ok("/w/h1/lockwire.yaml", "set the witness to 'Ada Lovelace', please", "Ada Lovelace")).toHaveProperty("proposal");
+    expect(await ok("/w/h2/lockwire.yaml", "-Ada and Bo- too", "Ada")).toHaveProperty("proposal");
+    expect(await ok("/w/h2/lockwire.yaml", "-Ada and Bo- too", "Bo")).toHaveProperty("proposal");
+    expect(await ok("/w/h3/lockwire.yaml", "use Anne–Marie", "Anne")).toMatchObject({ refusal: expect.stringContaining(ASK) });
+    expect(await recordProposal("/w/h3/lockwire.yaml", "r1", "declare", declare("Anne-Marie"))).toHaveProperty("proposal");
+    // deliberate: a possessive ("Ada's" typed, "Ada" proposed) is refused, since the apostrophe sits between letters; the person retypes the name
+    expect(await ok("/w/h4/lockwire.yaml", "that is Ada's check", "Ada")).toMatchObject({ refusal: expect.stringContaining(ASK) });
+  });
+
+  it("names are compared in one form: composed or decomposed accents, apostrophe look-alikes and soft hyphens do not let a part through or turn the whole name away", async () => {
+    setup();
+    const said = async (c: string, text: string) => {
+      await handleSettingsSet({ key: KEY, model: "m-1", enableRobot: c });
+      modelSays([{ type: "text", text: "ok" }]);
+      await handleSend({ contract: c, revision: "r1", mode: "plan", text });
+    };
+    const refused = async (c: string, name: string) => expect(await recordProposal(c, "r1", "declare", declare(name)), name).toMatchObject({ refusal: expect.stringContaining(ASK) });
+    const given = async (c: string, name: string) => expect(await recordProposal(c, "r1", "declare", declare(name)), name).toHaveProperty("proposal");
+    await said("/w/n1/lockwire.yaml", "use José please"); // typed decomposed
+    await refused("/w/n1/lockwire.yaml", "Jose");
+    await given("/w/n1/lockwire.yaml", "José");
+    await given("/w/n1/lockwire.yaml", "José");
+    await said("/w/n2/lockwire.yaml", "use José please"); // typed composed
+    await refused("/w/n2/lockwire.yaml", "Jose");
+    await given("/w/n2/lockwire.yaml", "José");
+    for (const [i, mark] of ["`", "‘", "ʼ", "´", "′"].entries()) {
+      const c = `/w/n3${i}/lockwire.yaml`;
+      await said(c, `use O${mark}Neil`);
+      await refused(c, "Neil");
+      await refused(c, "O");
+      for (const other of ["'", "’", ...["`", "‘", "ʼ", "´", "′"]]) await given(c, `O${other}Neil`);
+    }
+    await said("/w/n4/lockwire.yaml", "use Anne­Marie"); // a soft hyphen is invisible: it is not there
+    await refused("/w/n4/lockwire.yaml", "Anne");
+    await given("/w/n4/lockwire.yaml", "AnneMarie");
+    await given("/w/n4/lockwire.yaml", "Anne­Marie");
+  });
+
+  it("a name given two messages ago still counts in the same conversation, and not in another robot's", async () => {
+    setup();
+    const c = "/w/e/lockwire.yaml";
+    await handleSettingsSet({ key: KEY, model: "m-1", enableRobot: c });
+    modelSays([{ type: "text", text: "ok" }]);
+    await handleSend({ contract: c, revision: "r1", mode: "plan", text: "Dana Reyes is the witness" });
+    modelSays([{ type: "text", text: "ok" }]);
+    await handleSend({ contract: c, revision: "r1", mode: "plan", text: "thanks" });
+    expect((await turnOn(c, "go ahead", declare("Dana Reyes"))).proposals).toHaveLength(1);
+    expect((await turnOn("/w/f/lockwire.yaml", "go ahead", declare("Dana Reyes"))).proposals).toHaveLength(0);
   });
 });

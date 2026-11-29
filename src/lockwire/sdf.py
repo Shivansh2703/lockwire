@@ -62,7 +62,7 @@ from lockwire.scene_urdf import (
     _Pose,
     env_package_file,
 )
-from lockwire.urdf import UrdfTopology, _principal, _refuse_doctype_entity, mesh_refs
+from lockwire.urdf import UrdfTopology, _note_included, _principal, _refuse_doctype_entity, mesh_refs
 
 
 def _sdf_pose(
@@ -300,6 +300,7 @@ def _flatten_includes(model_el: ET.Element, model_dir: Path, seen: tuple[Path, .
             raise ValueError(f"{sub_path}: <include> loop through {uri}")
         raw = sub_path.read_bytes()
         _refuse_doctype_entity(raw, sub_path)
+        _note_included(sub_path)
         sub = _model_element(ET.fromstring(raw), sub_path)
         _flatten_includes(sub, sub_dir, (*seen, sub_dir))
         prefix = (inc.findtext("name") or sub.get("name", "?")) + "::"

@@ -103,9 +103,9 @@ def test_import_mhs_refused_quotes_d108(tmp_path: Path) -> None:
     flat = plain(result.output)
     assert "REFUSED" in flat
     assert (
-        "The inbound direction (importing a third-party manifest into a contract) is "
-        "refused until a standard manifest format exists. Declare the values with `lockwire declare` "
-        "or `lockwire apply` instead." in flat
+        "The inbound direction (importing a third-party manifest into a lockfile) is "
+        "refused until a standard manifest format exists. Declare the values with 'lockwire declare' "
+        "or 'lockwire apply' instead." in flat
     )
 
 

@@ -394,6 +394,33 @@ def test_no_stall_torque_source_leans_on_a_maximum_torque():
         assert n is None or "maximum" not in n.source.lower() or "stall" in n.source.lower(), p.id
 
 
+def test_ds3235_carries_the_datasheet_7v4_column_and_says_where_it_is_from():
+    nums = _numbers("servo.ds3235")
+    got = {k: (n.value, n.unit) for k, n in nums.items()}
+    assert got == {
+        "stall_torque": (3.432, "N*m"),
+        "stall_torque_voltage": (7.4, "V"),
+        "stall_current": (2.3, "A"),
+        "stall_current_voltage": (7.4, "V"),
+        "no_load_speed": (90.9, "rev/min"),
+        "no_load_speed_voltage": (7.4, "V"),
+        "mass": (60, "g"),
+        "input_voltage_min": (5, "V"),
+        "input_voltage_max": (7.4, "V"),
+        "gear_ratio": (373, "ratio"),
+    }
+    for n in nums.values():
+        assert n.kind == "datasheet" and "names no maker" in n.source and "2026-11-21" in n.source
+    assert next(p for p in load_catalog().parts if p.id == "servo.ds3235").label == "unverified"
+
+
+def test_every_part_with_a_stall_torque_states_a_bus():
+    """swap demotes a candidate on another bus only when both sides state one."""
+    no_bus = [p.id for p in load_catalog().parts if "stall_torque" in p.numbers and not p.bus]
+    assert no_bus == []
+    assert next(p for p in load_catalog().parts if p.id == "servo.ds3235").bus == "pwm"
+
+
 def test_feetech_maker_page_corrections_hold():
     st = _numbers("feetech.st3215")
     assert (st["input_voltage_min"].value, st["input_voltage_max"].value) == (4, 14)
@@ -941,3 +968,10 @@ def test_hole_size_unknown_fit_or_size_is_none():
 
 def test_hole_sizes_seed_has_28_rows():
     assert len(load_catalog().hole_sizes) == 28
+
+
+def test_motor_dynamics_constants_are_the_makers_printed_figures():
+    parts = {p.id: p for p in load_catalog().parts}
+    ak, go = parts["cubemars.ak70-10"].numbers, parts["unitree.go-m8010-6"].numbers
+    assert (ak["inertia"].value, ak["inertia"].unit) == (7.534788e-05, "kg*m^2")
+    assert (ak["back_emf_constant"].value, go["torque_constant"].value) == (11.2, 0.63895)

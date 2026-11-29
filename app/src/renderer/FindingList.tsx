@@ -39,6 +39,8 @@ export interface FindingItem {
   advice?: boolean;
   /** No visible state word on the row (FindingRow `noWord`). */
   noWord?: boolean;
+  /** The visible state word, when it is not the severity's (FindingRow `word`). */
+  word?: string;
 }
 
 /** A chip remembers the engine target it came from, so a click can light that target's parts. */
@@ -86,7 +88,7 @@ export function FindingList({ items, selected, onSelect, between, quietSummary =
     const onChip = it.onChip;
     return (
       <div key={it.key} className={it.className} data-shape={it.shape}>
-        <FindingRow severity={it.severity} advice={it.advice} noWord={it.noWord} title={it.title} chips={it.chips} note={it.note} selected={selected === i} onSelect={() => onSelect(selected === i ? null : i)} onChip={onChip && ((c) => onChip(c as Chip))} />
+        <FindingRow severity={it.severity} advice={it.advice} noWord={it.noWord} word={it.word} title={it.title} chips={it.chips} note={it.note} selected={selected === i} onSelect={() => onSelect(selected === i ? null : i)} onChip={onChip && ((c) => onChip(c as Chip))} />
         {it.action}
         {selected === i && it.detail}
       </div>

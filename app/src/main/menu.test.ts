@@ -13,11 +13,11 @@ const saveCopy = vi.fn();
 const exportRobot = vi.fn();
 const openExternal = vi.fn();
 const showMessageBox = vi.fn();
-const state = { robot: null as string | null, recent: [] as string[], names: {} as Record<string, string> };
+const state = { refused: false, robot: null as string | null, recent: [] as string[], names: {} as Record<string, string> };
 const closeRobot = vi.fn();
 vi.mock("./ipc", () => ({ openRobotFromMenu: (w: unknown) => openRobotFromMenu(w), openRecentFromMenu: (...a: unknown[]) => openRecentFromMenu(...a), stepFromMenu: (...a: unknown[]) => stepFromMenu(...a) }));
 vi.mock("./exports", async () => ({ EXPORTS: (await vi.importActual<typeof import("./exports")>("./exports")).EXPORTS, saveCopy: (p: string) => saveCopy(p), exportRobot: (...a: unknown[]) => exportRobot(...a) }));
-vi.mock("./menuState", () => ({ currentRobot: () => state.robot, recentRobots: () => state.recent, recentName: (p: string) => state.names[p], closeRobot: () => closeRobot(), clearRecent: vi.fn() }));
+vi.mock("./menuState", () => ({ shownRefusalOnly: () => state.refused, currentRobot: () => state.robot, recentRobots: () => state.recent, recentName: (p: string) => state.names[p], closeRobot: () => closeRobot(), clearRecent: vi.fn() }));
 vi.mock("./log", () => ({ logFilePath: () => "/tmp/x.log" }));
 vi.mock("electron", () => ({
   BrowserWindow: { getFocusedWindow: () => win, getAllWindows: () => [] },
@@ -43,6 +43,7 @@ const walk = (items: Item[]): Item[] => items.flatMap((i) => [i, ...(Array.isArr
 beforeEach(() => {
   vi.clearAllMocks();
   state.robot = MINE;
+  state.refused = false;
   typing.value = false;
   state.recent = [];
   state.names = {};
@@ -64,7 +65,7 @@ describe("File menu", () => {
     click(items[1]!);
     expect(openRecentFromMenu).toHaveBeenCalledWith(win, "/r/a/a.yaml");
     state.recent = [];
-    expect(sub(find(menu("File"), "Open Recent"))[0]).toMatchObject({ label: "No recent robots", enabled: false });
+    expect(sub(find(menu("File"), "Open Recent"))[0]).toMatchObject({ label: "No Recent Robots", enabled: false });
   });
 
   it("Open Recent shows the name the start screen shows, not the folder", () => {
@@ -74,11 +75,11 @@ describe("File menu", () => {
   });
 
   it("Close robot sends the window back to the start screen, and is disabled with no robot open", () => {
-    click(find(menu("File"), "Close robot"));
+    click(find(menu("File"), "Close Robot"));
     expect(closeRobot).toHaveBeenCalledTimes(1);
     expect(send).toHaveBeenCalledWith("lockwire:close-robot");
     state.robot = null;
-    expect(find(menu("File"), "Close robot")).toMatchObject({ enabled: false });
+    expect(find(menu("File"), "Close Robot")).toMatchObject({ enabled: false });
   });
 
   it("Save a Copy works for the user's own robot, not only examples", () => {
@@ -90,7 +91,7 @@ describe("File menu", () => {
 
   it("Export lists the ten formats that exist, each wired to its own format", () => {
     const items = sub(find(menu("File"), "Export"));
-    expect(items.map((i) => i.label)).toEqual(["URDF…", "SDF…", "MJCF…", "STL…", "OBJ…", "COLLADA…", "Parts list (CSV)…", "Power budget (CSV)…", "Report (HTML)…", "Report (PDF)…"]);
+    expect(items.map((i) => i.label)).toEqual(["URDF…", "SDF…", "MJCF…", "STL…", "OBJ…", "COLLADA…", "Parts List (CSV)…", "Power Budget (CSV)…", "Report (HTML)…", "Report (PDF)…"]);
     items.forEach(click);
     expect(exportRobot.mock.calls.map(([robot, kind]) => [robot, kind.fmt])).toEqual(["urdf", "sdf", "mjcf", "stl", "obj", "dae", "bom", "budget", "report", "pdf"].map((f) => [MINE, f]));
   });
@@ -112,6 +113,18 @@ describe("Edit menu", () => {
     expect(stepFromMenu.mock.calls).toEqual([[win, "undo-edit"], [win, "redo-edit"]]);
     state.robot = null;
     expect([find(menu("Edit"), "Undo").enabled, find(menu("Edit"), "Redo").enabled]).toEqual([false, false]);
+  });
+
+  it("while only a refusal shows, Undo and Redo are off with the reason; Save a Copy and Close robot stay; a verdict turns them back on", () => {
+    const edit = () => [find(menu("Edit"), "Undo"), find(menu("Edit"), "Redo")];
+    state.refused = true;
+    expect(edit().map((i) => [i.enabled, i.sublabel])).toEqual([[false, "Not while the robot cannot be read"], [false, "Not while the robot cannot be read"]]);
+    expect([find(menu("File"), "Close Robot").enabled, find(menu("File"), "Save a Copy…").enabled]).toEqual([undefined, undefined]);
+    state.refused = false;
+    expect(edit().map((i) => [i.enabled, i.sublabel])).toEqual([[undefined, undefined], [undefined, undefined]]);
+    state.robot = null; // no robot: as before, whatever the flag says
+    state.refused = true;
+    expect(edit().map((i) => i.sublabel)).toEqual(["Open a robot first", "Open a robot first"]);
   });
 
   it("with a text field focused, Undo and Redo act on the text and leave the robot alone", async () => {
@@ -147,18 +160,32 @@ describe("View, Window and Help menus", () => {
 
   it("Help has Keyboard shortcuts, Documentation and About with the version", () => {
     const help = sub(top().find((m) => m.role === "help"));
-    click(help[0]!);
+    click(find(help, "Keyboard Shortcuts"));
     expect(send).toHaveBeenCalledWith("lockwire:show-shortcuts");
     click(find(help, "Documentation"));
     expect(openExternal).toHaveBeenCalledWith(DOCS_URL);
-    click(help[3]!);
+    click(find(help, "About Lockwire"));
     expect(showMessageBox.mock.calls[0]![0].message).toContain("9.9.9");
+  });
+
+  it("Help holds Lockwire Guides; with no robot open it sends the window every guide, local text, no model call", () => {
+    state.robot = null;
+    const help = sub(top().find((m) => m.role === "help"));
+    expect(help[0]!.label).toBe("Lockwire Guides");
+    click(help[0]!);
+    const [channel, guides] = send.mock.calls.find((c) => c[0] === "lockwire:show-guides")!;
+    expect(channel).toBe("lockwire:show-guides");
+    const names = guides.map((g: { name: string }) => g.name);
+    expect(names).toEqual(expect.arrayContaining(["docs/users", "docs/checks"]));
+    expect(names.every((n: string) => n.startsWith("docs/"))).toBe(true); // never the short guides written for the Assistant
+    expect(names.some((n: string) => /ros2|preflight|fleet-drift/.test(n))).toBe(false); // the free copy lists no paid page
+    expect(guides.every((g: { title: string; text: string }) => g.title && g.text && !g.text.startsWith("---"))).toBe(true);
   });
 });
 
 describe("Help states offline behaviour", () => {
   it("Help has the offline line and clicking it shows it", () => {
-    const item = sub(top().find((m) => m.role === "help")).find((i) => i.label === "Works offline")!;
+    const item = sub(top().find((m) => m.role === "help")).find((i) => i.label === "Works Offline")!;
     click(item);
     expect(showMessageBox.mock.calls.at(-1)![0].message).toBe("Lockwire works offline: checks, edits and exports run on this computer. Only the Assistant needs the internet, using your own API key.");
     expect(OFFLINE_LINE).toContain("offline");

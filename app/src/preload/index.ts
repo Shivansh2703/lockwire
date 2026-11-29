@@ -5,13 +5,15 @@ import type { SidecarState } from "../main/sidecar";
 import type { DeclareFormPayload, DiffPayload, LogPayload, PagePayload, PlanPayload, Starter, SwapPreviewPayload, WhatIfPayload } from "../shared/api.gen";
 import { proApi } from "./proRegistry";
 
-type MenuPush = { result: StartUrdfResult } | { error: string } | { stepped: string };
+type MenuPush = { result: StartUrdfResult } | { error: string } | { stepped: string; outside?: true };
 import {
   ASSISTANT_EVENT_CHANNEL,
   ASSISTANT_SHOW_CHANNEL,
   MENU_OPENED_CHANNEL,
+  GUIDES_CHANNEL,
   SHORTCUTS_CHANNEL,
   THEME_CHANNEL,
+  type GuideEntry,
   CLOSE_ROBOT_CHANNEL,
   RUN_CHANNEL,
   TERMINAL_EVENT_CHANNEL,
@@ -33,6 +35,7 @@ import {
   type ContractPageRequest,
   type DeclareFormRequest,
   type DiffRequest,
+  type HistoryRefusal,
   type HistoryRequest,
   type PlanRequest,
   type ContractUndoRequest,
@@ -51,12 +54,17 @@ const lockwire = {
   undoContract: (request: ContractUndoRequest) => run("contract:undo", request),
   runProbe: (args: { probe: string }) => run("contract:probe", args),
   getContractPage: (request: ContractPageRequest): Promise<PagePayload> => run("contract:page", request),
+  // The robot the window shows now, or null: main's menu Undo, Save a Copy, Export and file watcher act on it.
+  // refusedOnly: only a refusal shows, no verdict (main's menu then keeps Undo and Redo off). Sent only when true.
+  setShownRobot: (contract: string | null, refusedOnly?: boolean): Promise<null> => run("contract:shown", refusedOnly ? { contract, refusedOnly } : { contract }),
   getDeclareForm: (request: DeclareFormRequest): Promise<DeclareFormPayload> => run("contract:declare-form", request),
   compareContractWhatIf: (request: ContractWhatIfRequest): Promise<WhatIfPayload> => run("contract:what-if", request),
   swapPreview: (request: SwapPreviewRequest): Promise<SwapPreviewPayload> => run("contract:swap-preview", request),
   checkPlan: (request: PlanRequest): Promise<PlanPayload | null> => run("contract:plan", request),
+  startPlan: (contract: string): Promise<{ path: string; written: boolean }> => run("contract:plan-start", { contract }),
+  upgradeCopy: (contract: string, expected_revision: string): Promise<{ path: string; notes: string[] }> => run("contract:upgrade-copy", { contract, expected_revision }),
   diffContract: (request: DiffRequest): Promise<DiffPayload> => run("contract:diff", request),
-  getHistory: (request: HistoryRequest): Promise<LogPayload> => run("contract:history", request),
+  getHistory: (request: HistoryRequest): Promise<LogPayload | HistoryRefusal> => run("contract:history", request),
   savePicture: (name: string, png: string): Promise<boolean> => run("file:save-picture", { name, png }),
   printPart: (contract: string, link: string): Promise<string> => run("file:print-part", { contract, link }),
   choosePlan: (): Promise<string | null> => run("file:choose-plan", undefined),
@@ -89,6 +97,12 @@ const lockwire = {
     ipcRenderer.on(SHORTCUTS_CHANNEL, listener);
     return () => ipcRenderer.removeListener(SHORTCUTS_CHANNEL, listener);
   },
+  // Help > Lockwire Guides.
+  onShowGuides: (cb: (guides: GuideEntry[]) => void): (() => void) => {
+    const listener = (_event: unknown, guides: GuideEntry[]) => cb(guides);
+    ipcRenderer.on(GUIDES_CHANNEL, listener);
+    return () => ipcRenderer.removeListener(GUIDES_CHANNEL, listener);
+  },
   // View > Toggle Light/Dark.
   onToggleTheme: (cb: () => void): (() => void) => {
     const listener = () => cb();
@@ -103,7 +117,7 @@ const lockwire = {
   setAssistantSettings: (request: AssistantSetRequest): Promise<AssistantSetResult> => run("assistant:settings-set", request),
   sendAssistant: (request: AssistantSendRequest): Promise<AssistantTurn> => run("assistant:send", request),
   applyAssistant: (request: { id: string; witness: string }): Promise<AssistantApplyResult> => run("assistant:apply", request),
-  cancelAssistant: (): Promise<{ ok: true }> => run("assistant:cancel", undefined),
+  cancelAssistant: (contract: string): Promise<{ ok: true }> => run("assistant:cancel", { contract }),
   showAssistantFinding: (request: { contract: string; finding: string }): Promise<{ ok: boolean }> => run("assistant:show-finding", request),
   onAssistantEvent: (cb: (event: AssistantEvent) => void): (() => void) => {
     const listener = (_event: unknown, payload: AssistantEvent) => cb(payload);

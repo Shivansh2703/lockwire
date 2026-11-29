@@ -30,7 +30,7 @@ def _check(tmp_path, monkeypatch, provenance="lockfile"):
     assert runner.invoke(app, ["start", "r.urdf", "--force"]).exit_code == 0
     data = yaml.safe_load((tmp_path / "lockwire.yaml").read_text())
     data["model"]["source"], data["model"]["provenance"]["source"] = "lockfile", provenance
-    (tmp_path / "lockwire.yaml").write_text(yaml.safe_dump(data))
+    (tmp_path / "lockwire.yaml").write_text(yaml.safe_dump(data, sort_keys=False))
     # the old file moves on; the lock must not care
     (tmp_path / "r.urdf").write_text(URDF.format(arm=3))
     result = runner.invoke(app, ["check", "lockwire.yaml", "--json", "out.json"])

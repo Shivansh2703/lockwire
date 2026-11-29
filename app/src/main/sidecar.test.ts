@@ -152,7 +152,7 @@ describe("the sidecar's lifecycle and token", () => {
     await waitFor(() => sidecar.getSidecarState().phase === "error");
     const state = sidecar.getSidecarState();
     if (state.phase !== "error") throw new Error("expected error phase");
-    expect(state.message).toMatch(/malformed ready line/);
+    expect(state.message).toMatch(/unreadable start-up message/);
   });
 
   it("test_a_spawn_error_is_actionable_and_cannot_be_replaced_by_a_late_exit", async () => {
@@ -162,7 +162,7 @@ describe("the sidecar's lifecycle and token", () => {
     const state = sidecar.getSidecarState();
     if (state.phase !== "error") throw new Error("expected error phase");
     expect(state.message).toMatch(/ENOENT/);
-    expect(state.message).toMatch(/check the app installation and sidecar executable/);
+    expect(state.message).toMatch(/check the app installation and the engine program/);
     child.emit("exit", 127, null);
     expect(sidecar.getSidecarState()).toEqual(state);
   });
@@ -176,7 +176,7 @@ describe("the sidecar's lifecycle and token", () => {
     await vi.advanceTimersByTimeAsync(1);
     const state = sidecar.getSidecarState();
     expect(state.phase).toBe("error");
-    if (state.phase === "error") expect(state.message).toMatch(/did not send its ready line within 10000ms/);
+    if (state.phase === "error") expect(state.message).toMatch(/did not report ready within 10000ms/);
   });
 
   // Needs the repo .venv (dev sidecar path); a fresh archive has none, so check:free skips it.
@@ -265,7 +265,7 @@ describe("the sidecar's lifecycle and token", () => {
       inFlight.catch(() => {});
       lastSpawnedChild().kill();
       await waitFor(() => sidecar.getSidecarState().phase === "stopped");
-      await expect(inFlight).rejects.toThrow(/sidecar stopped/);
+      await expect(inFlight).rejects.toThrow(/engine stopped/);
     } finally {
       server.close();
     }

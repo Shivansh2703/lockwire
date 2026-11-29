@@ -86,7 +86,8 @@ describe("opening a robot shows the 3D view before the findings", () => {
     const reopen = vi.fn().mockReturnValueOnce(slowA.promise).mockResolvedValue(B);
     await mount(() => doc("/a.yaml"), () => Promise.resolve({ ...PAGE, revision: "r" }), reopen);
     const recheck = () => act(async () => [...container.querySelectorAll("button")].find((b) => b.textContent === "Re-check")!.click());
-    await recheck(); await recheck(); // the first re-check is slow; the second is robot B's
+    await recheck(); // the re-check is slow and Re-check is off meanwhile, so robot B arrives the way a person can still open it: from the menu
+    await act(async () => menu.cb!({ result: picked(B) }));
     await act(async () => slowA.resolve(doc("/a.yaml")));
     expect(word()).toBe("NO-GO");
     expect(container.querySelector(".check-headline")?.textContent).not.toMatch(/\bGO\b/);

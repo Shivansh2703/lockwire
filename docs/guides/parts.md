@@ -30,8 +30,15 @@ lockwire add device lockwire.yaml --part rpi.pi5 --rail rail.controller-5v
 lockwire check lockwire.yaml
 ```
 
+A part picked this way keeps its catalog name: the new model in your lock records `name: Raspberry Pi 5`,
+and `describe`, the report and the app say "Raspberry Pi 5" where the id alone would say "Pi 5". The name is only
+shown; no check reads it. For a part you type yourself, `lockwire add model --name "Raspberry Pi 5"` or
+`lockwire add device --model-name "Raspberry Pi 5"` records it (`add device --name` still names the family).
+Two devices of one model keep their own names ("Servo elbow", "Servo wrist"); the model shows the part's name.
+
 `add` prints the change as a diff. The new device has no `witness:` line: with `--part` and no
-`--witness`, nobody is named yet. Pass `--witness "Your Name"` to name the person who stands behind it. Other values in the example
+`--witness`, nobody is named yet, unless a default witness is set on this machine, which
+writes `witness: <that name> (default)`. Pass `--witness "Your Name"` to name the person who stands behind it. Other values in the example
 carry a stored witness code such as `w0` ([what each code means](../words.md#stored-witness-codes)).
 
 This check ends in `NO-GO` (exit 1), and that is the point: the Pi 5 pushes the 5 V controller rail over its limit.

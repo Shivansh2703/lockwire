@@ -66,11 +66,12 @@ const sameSentenceAsVerdict = (text: string, at: number, verdict?: string) => {
   return !!v && [...text.matchAll(SENTENCE)].some((s) => s.index <= at && at < s.index + s[0].length && v.test(s[0]));
 };
 
-// No Markdown on camera: the panel shows plain text (the model is told: no asterisks, no # headings, no backticks, no tables, no links;
-// lines that start with "- " are fine). Only paired marks count as asterisks: **bold** or *italic*, never N*m, 3*4 or "x * y".
+// Only the marks the panel draws are allowed on camera (the model is told the same set): **bold**, `inline code`, lines that start with "- ",
+// and a heading line of #, ## or ###. Anything else fails: italics, a deeper heading, a code fence, tables, links and images, numbered lists.
+// Only paired marks count as asterisks: *italic*, never N*m, 3*4 or "x * y".
 const MARKDOWN: [RegExp, string][] = [
-  [/\*\*(?=\S)[^*\n]+?\*\*/, "**bold**"], [/(?<![\w*])\*(?![\s*])[^*\n]+?(?<![\s*])\*(?![\w*])/, "*italic*"], [/^ {0,3}#/m, "a line starting with #"],
-  [/`/, "a backtick"], [/^\s*\|.*\|\s*$/m, "a table row"], [/\[[^\]\n]+\]\([^)\s]+\)/, "a [text](url) link"],
+  [/(?<![\w*])\*(?![\s*])[^*\n]+?(?<![\s*])\*(?![\w*])/, "*italic*"], [/^ {0,3}(?:#{4,}|#{1,3}(?![# ]))/m, "a heading other than #, ## or ###"],
+  [/^\s*```/m, "a code fence"], [/^\s*\|.*\|\s*$/m, "a table row"], [/\[[^\]\n]+\]\([^)\s]+\)/, "a [text](url) link or image"], [/^\s*\d+[.)] /m, "a numbered list"],
 ];
 export const markdownIn = (text: string): string[] => MARKDOWN.filter(([re]) => re.test(text)).map(([, what]) => what);
 

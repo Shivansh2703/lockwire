@@ -31,19 +31,23 @@ import typer
 from rich.console import Console
 from rich.markup import escape
 from rich.table import Table
+from rich.text import Text
 from ruamel.yaml import YAML, YAMLError
 from typer.core import TyperArgument, TyperCommand, TyperGroup, TyperOption
 
 from lockwire import __version__, export_mhs, export_model, gitref
 from lockwire import api, plugins, units
 from lockwire.bench import DEFAULT_CORPUS_PATH, format_report, load_corpus, run_bench
-from lockwire.catalog import load_catalog, load_robots, recognise
+from lockwire.catalog import load_catalog, load_robots, recognise, tied_rows
 from lockwire.checks import SIDE as _SIDE
+from lockwire.checks import canonical_observed
 from lockwire.checks import bus_address_map
 from lockwire.checks import (
     is_lock_drift,
+    missing_model_note,
     not_a_regular_file,
     outside_folder_note,
+    lock_records_model,
     refuse_unreadable_model,
 )
 from lockwire.checks import run_record_checks
@@ -65,13 +69,14 @@ from lockwire.edit import (
     place as edit_place,
     relative_source,
     rename_entry,
+    refuse_read_only,
     reparent as edit_reparent,
     resolve_witness,
     WHAT_IF_WITNESS,
     rotate as edit_rotate,
     set_mount_shape as edit_mount_shape,
 )
-from lockwire.factdiff import fact_diff, load_contract_text, render_lines
+from lockwire.factdiff import FactDiff, fact_diff, load_contract_text, render_lines
 from lockwire.hw import record_hardware_change
 from lockwire import power_budget
 from lockwire.plan import load_plan, validate_plan
@@ -80,10 +85,12 @@ from lockwire.report import (
     RecordReport,
     _here,
     exit_code_help,
+    gated_verdict_word,
     render,
     strict_exit,
     unsolved_line,
     verdict,
+    verdict_headline,
     verdict_word,
 )
 from lockwire.report_html import write_html_report
@@ -194,7 +201,7 @@ materials_app = typer.Typer(cls=_TildeGroup, help="Catalog materials, tried on a
 app.add_typer(materials_app, name="materials", hidden=True)
 
 DEFAULT_CONTRACT = Path("lockwire.yaml")
-_UPGRADE_HINT = "'lockwire upgrade' writes a 0.7 copy"
+_UPGRADE_HINT = "'lockwire upgrade' writes a 0.8 copy"
 
 
 def _refuse_pipe_or_device(path: Path, out: Console = console) -> None:
@@ -254,14 +261,18 @@ def load_contract(path: Path, out: Console = console) -> Contract:
         raise typer.Exit(2) from error
 
 
-def _no_contract(contract: Path, out: Console = console) -> NoReturn:
-    """The one friendly line for a missing lockfile (`check`, `report`, `describe`, `export`)."""
+def _no_contract_line(contract: Path) -> str:
     me = " ".join(program())  # `uvx lockwire` for a uvx user, as every other hint
-    out.print(
+    return (
         f"[red]no lockfile at {escape(str(contract))}[/]: run '{me} start <robot.urdf>' first, "
         f"check a model directly: '{me} check robot.urdf', "
         f"or try '{me} start --example arm'"
     )
+
+
+def _no_contract(contract: Path, out: Console = console) -> NoReturn:
+    """The one friendly line for a missing lockfile (`check`, `report`, `describe`, `export`)."""
+    out.print(_no_contract_line(contract))
     raise typer.Exit(2)
 
 
@@ -283,8 +294,10 @@ def _robot_by_name(word: Path, code: int, out: Console = console) -> Path | None
         raise typer.Exit(code) from error
 
 
-def plain_os_error(error: OSError) -> str:
-    """A file-system failure as one plain line naming the real file (never a temp file)."""
+def plain_os_error(error: OSError, *, reading: bool = False) -> str:
+    """A file-system failure as one plain line naming the real file (never a temp file).
+    ``reading``: the caller was only reading, so a refused permission is "cannot read"
+    (the error itself does not say which; the caller knows)."""
     named = error.filename2 or error.filename
     where = Path(str(named or "")).expanduser()
     if where.name.startswith("."):  # a temp file beside the target: name the folder instead
@@ -299,6 +312,8 @@ def plain_os_error(error: OSError) -> str:
         return f"{shown} was not found; check the path{more}"
     if isinstance(error, IsADirectoryError):
         return f"{shown} is a folder, not a file; give a file inside it"
+    if reading and isinstance(error, PermissionError):
+        return f"cannot read {shown}: it is not readable or not yours; check the file's permissions"
     if isinstance(error, PermissionError) or error.errno == 30:  # 30: read-only file system
         return (
             f"cannot write to {shown}: it is read-only or not yours; pick a folder you can write to"
@@ -317,12 +332,12 @@ def _xacro_args(items: list[str], out: Console) -> dict[str, str]:
     return dict(a.split("=", 1) for a in items)
 
 
-def _why(error: Exception, path: Path | None = None) -> str:
+def _why(error: Exception, path: Path | None = None, *, reading: bool = False) -> str:
     if isinstance(error, ET.ParseError):  # "syntax error: line 1, column 0" alone names nothing
         what = f"{path} is" if path else "the file is"
         return f"{what} not XML ({error}); give the robot's URDF, SDF or MJCF file"
     if isinstance(error, OSError):
-        return plain_os_error(error)
+        return plain_os_error(error, reading=reading)
     if isinstance(error, ValidationError):  # pydantic's dump names classes and a docs URL
         return "; ".join(_said("/".join(map(str, e["loc"])) or "file", e) for e in error.errors())
     return str(error)
@@ -374,7 +389,7 @@ def _version_callback(
         raise typer.Exit(0)
 
 
-def _confined(out: Path, contract: Path, root: Path | None = None) -> Path:
+def _confined(out: Path, contract: Path | None, root: Path | None = None) -> Path:
     """``confine.confine`` for the CLI: a refusal is one line and exit 2."""
     try:
         return confine(out, contract, root)
@@ -506,7 +521,7 @@ def _find_scene(contract_path: Path, scene_flag: Path | None) -> tuple[Path | No
         return None, False
     if model is not None and model.external_assets:
         declared = contract_path.parent / model.source
-        if declared.suffix.lower() in (".urdf", ".sdf") and declared.is_file():
+        if declared.suffix.lower() in (".urdf", ".sdf", ".xacro") and declared.is_file():
             return declared, True
     return None, False
 
@@ -527,10 +542,13 @@ def _load_scene_for_cli(
     if scene_path is None:
         return None, None
     try:
-        loaded_scene, _ = api.load_scene(contract_path, scene_flag, package_roots)
+        loaded_scene, note = api.load_scene(contract_path, scene_flag, package_roots)
     except SceneRefusal as error:
         console.print(f"[red]{escape(str(error))}[/]")
         raise typer.Exit(2) from error
+    if loaded_scene is None:  # a discovered scene was refused: say so, go on without it
+        console.print(escape(note or ""))
+        return None, None
     if discovered:
         console.print(f"scene: {scene_path.name} (found beside the lockfile)")
         source = f"{scene_path.name} (found beside the lockfile)"
@@ -551,7 +569,14 @@ def start(
     contract: Path = typer.Option(
         DEFAULT_CONTRACT, "--out", "-o", help="Lockfile to create or reuse."
     ),
-    force: bool = typer.Option(False, "--force", help="Overwrite an existing lockfile."),
+    force: bool = typer.Option(
+        False,
+        "--force",
+        help="With a model file: update an existing lockfile and keep what you declared. With --example or --blank: overwrite it.",
+    ),
+    fresh: bool = typer.Option(
+        False, "--fresh", help="With --force: start over from the model; nothing declared is kept."
+    ),
     example: str | None = typer.Option(
         None,
         "--example",
@@ -611,6 +636,11 @@ def start(
 
         kept = contract.exists() and not force
         if not kept:
+            try:
+                refuse_read_only(contract)  # before anything is removed
+            except EditRefusal as error:
+                console.print(f"[red]start failed:[/] {escape(str(error))}")
+                raise typer.Exit(1) from error
             contract.unlink(missing_ok=True)
             start_blank(contract)
         console.print(
@@ -636,7 +666,7 @@ def start(
             soft_wrap=True,
         )
         return
-    by_name = False
+    by_name, copied = False, []
     if urdf is not None and (named := _robot_by_name(urdf, 1)):
         from lockwire.start_operation import copy_beside
 
@@ -645,7 +675,7 @@ def start(
         name, urdf = urdf.name, named  # a kept lockfile (no --force) writes nothing, no copy
         try:
             if force or not contract.exists():
-                urdf = copy_beside(named, contract.resolve().parent, name)
+                urdf = copy_beside(named, contract.resolve().parent, name, copied)
         except ValueError as error:
             console.print(f"[red]start failed:[/] {escape(_why(error))}", soft_wrap=True)
             raise typer.Exit(1) from error
@@ -667,40 +697,100 @@ def start(
         raise typer.Exit(1)
     from lockwire.start_operation import start_contract
 
+    from lockwire.edit import journal_snapshot, undo_mark
+
     existed = contract.exists()
+    marked = undo_mark(contract) if existed else 0
+    journal_before = journal_snapshot(contract) if existed else None
     result: dict = {"written": False}
     try:
+        first = contract.read_bytes() if existed else b""
+    except OSError:  # e.g. a folder sits at the lock path: the copies made above go back
+        from lockwire.start_operation import remove_copies
+
+        remove_copies(copied)
+        raise
+    ours: bytes | None = None  # the lockfile as this command itself last wrote it
+    try:
+        if mass:  # a bad --mass is refused while the lock is still as it was
+            from lockwire.start_operation import mass_quantity
+
+            mass_quantity(mass, tolerance_pct)
+            if witness is not None:  # a typed blank is refused here, before anything is written
+                from lockwire.edit import resolve_witness
+
+                resolve_witness(witness)
         result = start_contract(
             urdf,
             out=contract,
             overwrite=force and contract.exists(),
             expected_revision=contract_revision(contract) if force and contract.exists() else None,
             xacro_args=_xacro_args(xacro_arg, console),
+            fresh=fresh,
         )
         if mass and result["written"]:
             from lockwire.start_operation import add_mass_check
 
-            add_mass_check(
+            before_mass = ours = contract.read_bytes()  # what the update left
+            said = add_mass_check(
                 contract, mass, source=source, tolerance_pct=tolerance_pct, witness=witness
             )
+            ours = contract.read_bytes()
+            if said:
+                result["note"] = "\n".join(filter(None, (result.get("note"), said)))
+            # one undo only when both of this command's own steps wrote
+            if existed and not fresh and before_mass != first and contract.read_bytes() != before_mass:
+                from lockwire.edit import fold_steps_since
+
+                fold_steps_since(contract, marked)
     # exit 1 is `start`'s documented code for a URDF/SDF that cannot be parsed (EXIT_CODE_TABLE).
     except (OSError, SyntaxError, TypeError, ValueError, YAMLError) as error:
+        left_alone = False
+        from lockwire.start_operation import remove_copies
+
+        remove_copies(copied)  # a failed start leaves no new model copy behind
         if result["written"] and not existed:
             contract.unlink(missing_ok=True)  # a failed start leaves no new lockfile behind
+        elif result["written"] and ours is not None and contract.read_bytes() != ours:
+            # someone else wrote the lockfile while this ran: theirs stays, with its undo steps
+            left_alone = True
+        elif result["written"]:
+            from lockwire.edit import restore_snapshot
+
+            # the mass step failed: put back the lock and its undo steps as this command found them
+            restore_snapshot(contract, first, journal_before)
         console.print(f"[red]start failed:[/] {escape(_why(error, urdf))}")
+        if left_alone:
+            console.print("the lockfile changed while this command ran, so it was left as it is.")
         raise typer.Exit(1) from error
     try:
         model = load_contract(contract).model
     except (OSError, SyntaxError, TypeError, ValueError, YAMLError) as error:
         if result["written"] and not existed:
             contract.unlink(missing_ok=True)
+        if not (result["written"] and existed):  # an updated lock that stays still names its copy
+            from lockwire.start_operation import remove_copies
+
+            remove_copies(copied)
         console.print(f"[red]start failed:[/] {escape(_why(error))}")
         raise typer.Exit(1) from error
     if not result["written"]:
         console.print(
             f"[yellow]{escape(str(contract))} already exists[/]: kept as is. "
-            "Pass --force to start over from the URDF (this discards locked entries)."
+            "Pass --force to update it from the model file (what you declared is kept), or --force --fresh to start over."
         )
+        if (
+            model is not None
+            and model.source != "lockfile"
+            and relative_source(contract, urdf) != model.source
+        ):
+            # a web link is named whole: its last part is often the very file name the person passed
+            recorded = model.source if "://" in model.source else Path(model.source).name
+            console.print(
+                f"[yellow]{escape(urdf.name)} is not the model this lockfile records ({escape(recorded)}).[/] "
+                f"Pass --out for a second lockfile, or --force to update this one from {escape(urdf.name)} (what you declared is kept).",
+                soft_wrap=True,
+            )
     else:
         console.print(
             f"[green]wrote {escape(str(contract))}[/]: {len(model.links)} links from {escape(os.path.relpath(urdf) if by_name else str(urdf))}"
@@ -730,7 +820,7 @@ def init(
     """Bootstrap a lockfile from a URDF: links, structure hash, zero-mass flags."""
     if out.exists() and not force:
         console.print(
-            f"[red]{escape(str(out))} exists[/]: pass --force to overwrite (this discards locked entries)"
+            f"[red]{escape(str(out))} exists[/]: pass --force to overwrite it (init keeps nothing declared in it; lockwire start --force updates a lock and keeps it)"
         )
         raise typer.Exit(1)
 
@@ -742,6 +832,11 @@ def init(
         raise typer.Exit(2) from error
     contract = Contract(robot=RobotInfo(name=robot or robot_name(urdf)), model=model)
     _require_folder(out)
+    try:
+        refuse_read_only(out)
+    except EditRefusal as error:
+        console.print(f"[red]init failed:[/] {escape(str(error))}")
+        raise typer.Exit(1) from error
     save_contract(contract, out)
 
     console.print(
@@ -763,7 +858,7 @@ def init(
 )
 def upgrade_cmd(
     contract: Path = typer.Argument(
-        ..., help="Legacy 0.2, 0.3, 0.4, 0.5 or 0.6 lockfile to retain unchanged."
+        ..., help="Legacy 0.2 to 0.7 lockfile to retain unchanged."
     ),
     out: Path = typer.Option(..., "--out", help="New lockfile path; never overwritten."),
     expected_revision: str = typer.Option(
@@ -972,6 +1067,8 @@ def check(
             f"[red]unknown --format {escape(output_format)}[/]: use text, github, csv or tsv"
         )
         raise typer.Exit(2)
+    if write_baseline is not None:
+        _confined(write_baseline, contract)  # refuse before anything is written
     import tempfile
 
     from lockwire.start_operation import add_payload, model_lock
@@ -1036,11 +1133,14 @@ def check(
                 markup=False,
             )
             raise typer.Exit(2)
+        copied: list[Path] = []  # what this run newly made: gone again unless the lock is made
         try:
             if shown:  # the lock (kept, or the throwaway one) gets its own model and meshes, like `start <name>`
                 from lockwire.start_operation import copy_beside
 
-                model_file = copy_beside(model_file, folder.resolve(), shown)
+                model_file = copy_beside(model_file, folder.resolve(), shown, copied)
+            if lock and not (folder / "lockwire.yaml").exists():
+                copied.append(folder / "lockwire.yaml")  # the throwaway lock this run makes; one already there is not ours
             contract = model_lock(
                 model_file,
                 folder,
@@ -1055,6 +1155,7 @@ def check(
                 add_payload(contract, at, payload, out)
             if lock:
                 contract = contract.rename(lock)
+            copied.clear()  # the lock names its copy: it stays
         except ModelDefect as error:  # a real defect in the model: NO-GO, not a tool failure
             from lockwire.start_operation import defect_report
 
@@ -1063,6 +1164,10 @@ def check(
         except (OSError, SyntaxError, TypeError, ValueError, YAMLError) as error:
             out.print(f"[red]check failed:[/] {escape(_why(error, model_file))}")
             raise typer.Exit(2) from error
+        finally:
+            from lockwire.start_operation import remove_copies
+
+            remove_copies(copied)
     if not contract.exists():
         if contract.suffix.lower() in MODEL_SUFFIXES:
             out.print(f"[red]{_not_found(contract)}: {escape(str(contract))}[/]", highlight=False)
@@ -1142,8 +1247,38 @@ def check(
         given=(shown or model_file, True) if model_file is not None and not lock else (lock or contract, False),
     )
 
-    def finish(code: int) -> int:  # the JSON carries the exit code the process returns (--strict)
-        if document["exit_code"] != code:
+    gated = bool(baseline) or strict or max_not_scored is not None
+
+    def gate_sentence() -> str:  # what strict_exit says when it moves the code; "" when it does not
+        sink = io.StringIO()
+        strict_exit(
+            counting,
+            verdict(counting).exit_code,
+            Console(file=sink, width=10_000, no_color=True),
+            strict=strict,
+            max_not_scored=max_not_scored,
+        )
+        return sink.getvalue().strip()
+
+    def finish(code: int) -> int:  # the JSON describes the decision the process exits with
+        if gated and (baseline or code != document["exit_code"]):
+            decision = verdict(counting)
+            if sentence := gate_sentence():
+                headline = sentence[0].upper() + sentence[1:]
+            elif baseline and not new and decision.code == "GO":
+                headline = f"No new findings since {baseline} ({len(findings)} unchanged)"
+            else:  # the terminal's own line for new findings does not say "since"; this does
+                headline = verdict_headline(
+                    decision.violations,
+                    decision.warnings,
+                    decision.not_scored,
+                    len(counting.scored_records),
+                    counting.scored,
+                ) + (f" (new since {baseline})" if baseline else "")
+            document.update(
+                exit_code=code, verdict=gated_verdict_word(decision, code), headline=headline
+            )
+        elif document["exit_code"] != code:  # variants moved the code: the word follows it
             from lockwire.report import VERDICT_EXIT_CODES
 
             word = next(v for v, c in VERDICT_EXIT_CODES.items() if c == code)
@@ -1196,7 +1331,7 @@ def check(
     try:
         known = (
             {
-                (r["id"], r["observed"])
+                (r["id"], canonical_observed(r["observed"]))  # a file from an older build
                 for r in json.loads(baseline.read_text(encoding="utf-8"))["findings"]
             }
             if baseline
@@ -1207,7 +1342,11 @@ def check(
         raise typer.Exit(2) from error
     prefixes = tuple(p.strip() for p in (adopt or "").split(",") if p.strip())
     # Lock drift is always new and never adopted: only a re-lock clears it.
-    new = [f for f in findings if is_lock_drift(f) or (f.quantity, f.observed) not in known]
+    new = [
+        f
+        for f in findings
+        if is_lock_drift(f) or (f.quantity, canonical_observed(f.observed)) not in known
+    ]
     adopted = [f for f in new if f.quantity.startswith(prefixes) and not is_lock_drift(f)]
 
     def subset(rows: list) -> RecordReport:  # same run, fewer findings
@@ -1219,6 +1358,7 @@ def check(
             scored_records=findings.scored_records,
             actuator_case_reports=findings.actuator_case_reports,
             accepted=findings.accepted,
+            unmatched_accepted=findings.unmatched_accepted,
             joint_torques=findings.joint_torques,
             standing=findings.standing,
             notes=findings.notes,
@@ -1244,7 +1384,11 @@ def check(
             max_not_scored=max_not_scored,
         )
         table()
-        out.print(decision.summary.strip(), highlight=False)
+        if code != decision.exit_code and (sentence := gate_sentence()):  # say the code's decision
+            word = {1: "[bold red]NO-GO[/]", 3: "[bold yellow]NOT SCORED[/]"}[code]
+            out.print(f"{word}{VERDICT_SEP}{sentence}", highlight=False)
+        else:
+            out.print(decision.summary.strip(), highlight=False)
         raise typer.Exit(finish(_with_variants(loaded, run_kw, code, out, strict, max_not_scored)))
     if baseline and not new:  # nothing changed: one quiet line, no annotations
         decision = verdict(counting)
@@ -1273,8 +1417,24 @@ def check(
 
     missing = missing_lines(document.get("missing_inputs"), top=3 if more else None)
     hows = {line.removeprefix("    How: ") for line in missing if line.startswith("    How: ")}
+    beside_lock = None  # a lockfile of this model where `lockwire start` would write one
+    if model_file is not None and not lock and not shown:
+        beside_lock = next(
+            (
+                p
+                for p in (model_file.parent / DEFAULT_CONTRACT, Path(DEFAULT_CONTRACT))
+                if p.is_file() and lock_records_model(p, model_file)
+            ),
+            None,
+        )
     code = render(
-        subset(new), out, unlocked=model_file is not None and not lock, more=more, commands_below=hows
+        subset(new),
+        out,
+        unlocked=model_file is not None and not lock and not beside_lock,
+        alone=beside_lock is not None,
+        more=more,
+        commands_below=hows,
+        name_unmatched=show_all,
     )
     for line in missing:  # wrapped at word ends on a terminal; whole lines when piped (copyable)
         out.print(_here(line), highlight=False, markup=False, soft_wrap=not out.is_terminal)
@@ -1312,7 +1472,7 @@ def check(
 
         for line in standing_text.text_lines(findings.standing):
             out.print(line, highlight=False, markup=False)
-    if model_file is not None and robot is None:
+    if model_file is not None and robot is None and not tied_rows(links):  # a tie has its own note
         out.print(
             "not a recognised robot; pass --model <id> to compare with a datasheet "
             "('lockwire catalog robots' lists them)",
@@ -1323,15 +1483,36 @@ def check(
         if findings.scored == 0 and code != 1:
             out.print("nothing was compared; add --mass '<datasheet mass>' to compare")
         target = DEFAULT_CONTRACT if shown else model_file.parent / DEFAULT_CONTRACT
-        beside = cli_line(
-            "lockwire",
-            "start",
-            shown or model_file,
-            *(["--out", target] if target != DEFAULT_CONTRACT else []),
-        )
-        out.print(
-            f"Lock it so CI catches drift: {beside}", highlight=False, markup=False, soft_wrap=True
-        )
+        if beside_lock is not None:
+            compare = cli_line(
+                "lockwire",
+                "check",
+                *([] if beside_lock == Path(DEFAULT_CONTRACT) else [beside_lock]),
+            )
+            out.print(
+                f"Only the model file was checked. {beside_lock} records this model; "
+                f"to compare with it run: {compare}",
+                highlight=False,
+                markup=False,
+                soft_wrap=True,
+            )
+        else:
+            # the flags that decide what gets locked ride along, so the line locks what was checked
+            kept = {"xacro_arg", "mass", "source", "tolerance_pct", "witness"}
+            flags = argv_from_context(ctx, exclude={p.name for p in ctx.command.params} - kept)
+            beside = cli_line(
+                "lockwire",
+                "start",
+                shown or model_file,
+                *(["--out", target] if target != DEFAULT_CONTRACT else []),
+                *flags,
+            )
+            out.print(
+                f"Lock it so CI catches drift: {beside}",
+                highlight=False,
+                markup=False,
+                soft_wrap=True,
+            )
     before_strict = code
     code = strict_exit(counting, code, out, strict=strict, max_not_scored=max_not_scored)
     if strict and code != before_strict:  # the printed word must match the exit code
@@ -1563,11 +1744,14 @@ def plan_cmd(
     try:
         loaded_contract = load_contract(contract)
         loaded_plan = load_plan(plan)
-        refuse_unreadable_model(loaded_contract, contract)
+        # plan never reads the model: a missing file still answers
+        refuse_unreadable_model(loaded_contract, contract, missing_ok=True)
     except (OSError, TypeError, ValueError, YAMLError) as error:
         console.print(f"[red]plan check failed:[/] {escape(_why(error))}")
         raise typer.Exit(2) from error
     findings = validate_plan(loaded_contract, loaded_plan)
+    if note := missing_model_note(loaded_contract, contract):
+        findings.notes.append(note)
     _write_document(
         json_out, plugins.pick("plan", api.plan)(loaded_contract, loaded_plan), contract
     )
@@ -1637,7 +1821,7 @@ def report(
         None,
         "--scene",
         help="A glTF scene (.glb/.gltf) or a URDF/SDF (.urdf/.sdf) of the robot; parts named "
-        "by contract id in extras, or by link name for a URDF/SDF.",
+        "by lockfile id in extras, or by link name for a URDF/SDF.",
     ),
     package_root: list[Path] = typer.Option(
         [],
@@ -1679,7 +1863,8 @@ def report(
         console.print(f"[red]report failed:[/] {escape(_why(error))}")
         raise typer.Exit(1) from error
     try:
-        refuse_unreadable_model(loaded, contract)  # the report shows a verdict: none without the model
+        # the report shows a verdict: none without the model; with --redact-paths the hint names no folder
+        refuse_unreadable_model(loaded, contract, name_lock=not redact_paths)
         plan = load_plan(plan_file) if plan_file else None
     except (OSError, TypeError, ValueError, YAMLError) as error:
         console.print(f"[red]report failed:[/] {escape(_why(error))}")
@@ -1730,7 +1915,9 @@ def _is_our_report(path: Path) -> bool:
     """A page `lockwire report` wrote: its head carries the report's own title."""
     try:
         with path.open("rb") as file:
-            return b"<title>lockwire contract report</title>" in file.read(4096)
+            head = file.read(4096)
+        # the title of a report written by an older Lockwire is still ours
+        return any(f"<title>lockwire {word} report</title>".encode() in head for word in ("lockfile", "contract"))
     except OSError:
         return False
 
@@ -1852,6 +2039,8 @@ def export_cmd(
             f"[red]export failed:[/] unknown --format {escape(repr(fmt))}; use urdf, sdf, mjcf, stl, obj, dae, mhs, bom or budget."
         )
         raise typer.Exit(2)
+    if out is not None and str(out) != "-" and fmt not in meshes:
+        _confined(out, contract)  # a lockfile is never an output, --force or not
     if fmt == "budget":
         out = out or contract.with_name(f"{contract.stem}.budget.csv")
         if str(out) != "-" and out.exists() and not force:
@@ -1897,6 +2086,7 @@ def export_cmd(
                 segments,
                 force,
                 source_root=contract.parent,
+                contract=contract,
             )
         except (OSError, ValueError) as error:
             console.print(f"[red]export failed:[/] {escape(_why(error))}")
@@ -1970,8 +2160,8 @@ def import_cmd(
     """Refused: importing a third-party manifest into a lockfile is not built."""
     console.print(
         "[bold red]REFUSED[/]: The inbound direction (importing a third-party manifest "
-        "into a contract) is refused until a standard manifest format exists. Declare "
-        "the values with `lockwire declare` or `lockwire apply` instead."
+        "into a lockfile) is refused until a standard manifest format exists. Declare "
+        "the values with 'lockwire declare' or 'lockwire apply' instead."
     )
     raise typer.Exit(2)
 
@@ -1992,7 +2182,8 @@ def scan(
     yaml = YAML()
     yaml.default_flow_style = False
     output = io.StringIO()
-    yaml.dump(draft.model_dump(mode="json", exclude_none=True), output)
+    # a 0.8 document ends with its end line, so the draft loads as a lock once it is filled in
+    yaml.dump({**draft.model_dump(mode="json", exclude_none=True), "lockfile_end": "complete"}, output)
     typer.echo(output.getvalue(), nl=False)
 
 
@@ -2008,6 +2199,15 @@ def _parse_hw_timestamp(raw: str | None) -> dt.datetime | None:
     return when
 
 
+def _is_changes_file(path: Path) -> bool:
+    """A changes file is a YAML list, or empty; anything else (a lockfile) is not ours to replace."""
+    try:
+        loaded = YAML(typ="safe").load(path.read_text())
+        return loaded is None or isinstance(loaded, list)
+    except (OSError, UnicodeError, YAMLError):
+        return False
+
+
 @scene_app.command(
     "import",
     help="Import device placements from a 3D scene into a change file.\n\n"
@@ -2020,6 +2220,7 @@ def scene_import_cmd(
     ),
     contract: Path = typer.Option(
         DEFAULT_CONTRACT,
+        "--lockfile",
         "--contract",
         "-c",
         help="Lockfile to resolve ids against; --write also applies the changes.",
@@ -2078,6 +2279,12 @@ def scene_import_cmd(
     ):  # a changes file is yaml by design, so only the contract itself is refused
         console.print(
             f"[red]scene import failed:[/] refusing to write over the lockfile: {escape(str(out))}"
+        )
+        raise typer.Exit(2)
+    if out.is_file() and not _is_changes_file(out):
+        console.print(
+            f"[red]scene import failed:[/] will not write over {escape(str(out))}, "
+            "it is not a changes file; name another file with --out."
         )
         raise typer.Exit(2)
     if write and expected_revision != contract_revision(contract):
@@ -2166,6 +2373,7 @@ def hw(
     ),
     contract: Path = typer.Option(
         DEFAULT_CONTRACT,
+        "--lockfile",
         "--contract",
         "-c",
         help="Lockfile to route against (never modified).",
@@ -2246,8 +2454,40 @@ def _print_edit_result(result) -> None:
         console.print("[yellow](dry run: nothing written)[/]")
 
 
+class _DeclareCommand(TyperCommand):
+    """`declare` reads a value such as -0.5 as an option; say how to give it."""
+
+    def parse_args(self, ctx, args):
+        given = list(args)  # parse_args consumes args
+        try:
+            return super().parse_args(ctx, args)
+        except Exception as error:  # match by name: typer's click copy has no public home
+            if type(error).__name__ != "NoSuchOption":
+                raise
+            rejected = getattr(error, "option_name", None)
+            if not isinstance(rejected, str) or not re.match(r"-[\d.]", rejected):
+                raise  # the parser rejected a real option name, not a negative value
+            word = next(
+                (
+                    a
+                    for a in given
+                    if a.startswith(rejected) and re.fullmatch(r"-(\d+\.?\d*|\.\d+)", a)
+                ),
+                None,
+            )
+            usage = next((c for c in type(error).__mro__ if c.__name__ == "UsageError"), None)
+            if word is None or usage is None:
+                raise
+            raise usage(
+                f"{word} reads as an option. Put -- before a negative value, after the other options: "
+                f"lockwire declare lockwire.yaml PATH --source TEXT --witness NAME -- {word}",
+                ctx=ctx,
+            ) from None
+
+
 @app.command(
     "declare",
+    cls=_DeclareCommand,
     hidden=True,
     help="Declare one fact in the lockfile: a value with a source and a witness."
     f"\n\n{exit_code_help('declare')}",
@@ -2324,6 +2564,8 @@ def accept_cmd(
     try:
         findings = run_record_checks(load_contract(contract), contract_path=contract)
         found = next((f for f in findings if f.quantity == finding), None)
+        if found is None and any(f.quantity == finding for f in findings.accepted):
+            raise EditRefusal(f"{finding!r} is already accepted at its current value")
         if found is None:
             raise EditRefusal(
                 f"no current finding {finding!r}; 'lockwire check {contract}' lists them"
@@ -2372,7 +2614,7 @@ def _undo_redo(which: str, contract: Path) -> None:
     console.print(f"{which} done: {escape(contract.name)}")
 
 
-@app.command("swap", hidden=True, short_help="Rank catalog servos for one joint by its gravity load.")
+@app.command("swap", hidden=True, short_help="Rank servos by load: in the air, or standing for a leg.")
 def swap_cmd(
     contract: Path = typer.Argument(..., help="Lockfile to read."),
     joint: str = typer.Argument(..., help="The revolute/continuous joint whose servo to swap."),
@@ -2380,7 +2622,7 @@ def swap_cmd(
         None, "--use", help="Write this catalog servo for the joint (without it: preview only)."
     ),
 ) -> None:
-    """Rank catalog servos for one joint by its real gravity load, and show the joints above it."""
+    """Rank catalog servos for one joint by its load (in the air, or standing for a leg joint), and show the joints above it."""
     from lockwire.swap import apply_swap, preview, shown_ratio
 
     if not contract.is_file():
@@ -2395,9 +2637,12 @@ def swap_cmd(
     except (EditRefusal, UnsupportedSchemaVersion, OSError, YAMLError, ValueError) as error:
         _refused("swap", error)
         raise typer.Exit(2) from error
+    load = f"load {pv.load:.2f} N*m {pv.basis}" if pv.basis else f"gravity load {pv.load:.2f} N*m"
     console.print(
-        f"{escape(str(joint))}: {escape(pv.current or 'no servo declared')}, gravity load {pv.load:.2f} N*m (fit = stall >= 2x load)"
+        f"{escape(str(joint))}: {escape(pv.current or 'no servo declared')}, {load} (fit = stall >= 2x load)"
     )
+    for line in pv.standing:
+        console.print(escape(line))
     if not pv.candidates:
         console.print("no cited alternatives yet")
         return
@@ -2451,7 +2696,7 @@ def swap_cmd(
     short_help="Before and after for a proposal, changing nothing.",
 )
 def what_if_cmd(
-    contract: Path = typer.Argument(..., help="Contract to compare."),
+    contract: Path = typer.Argument(..., help="Lockfile to compare."),
     change: list[str] = typer.Option(..., "--change", help="Repeat PATH=VALUE for each proposal."),
     source: str = typer.Option(..., "--source", help="Proposal source."),
     witness: str | None = typer.Option(
@@ -2465,7 +2710,7 @@ def what_if_cmd(
 ) -> None:
     try:
         # nothing is recorded, so no one need vouch for it; a given name is still checked
-        witness = resolve_witness(witness) or WHAT_IF_WITNESS
+        witness = resolve_witness(witness, refuse=False) or WHAT_IF_WITNESS
         changes = []
         for entry in change:
             path, separator, value = entry.partition("=")
@@ -3066,8 +3311,15 @@ def add_cmd(
     name: str | None = typer.Option(
         None,
         "--name",
-        help="family: its name (required). device: names a family this device "
+        help="family: its name (required). model: the part's own name, optional "
+        "(e.g. 'Raspberry Pi 5'). device: names a family this device "
         "creates via --family, when --family is new (optional: defaults from the id).",
+    ),
+    model_name: str | None = typer.Option(
+        None,
+        "--model-name",
+        help="device: the part's own name, kept on the model this device creates "
+        "(e.g. 'Raspberry Pi 5'). 'add model' takes it as --name.",
     ),
     min_capture_window_s: str | None = typer.Option(
         None, "--min-capture-window-s", help="family: seconds, e.g. '60'."
@@ -3281,6 +3533,7 @@ def add_cmd(
     }
     if kind in ("link", "joint"):
         fields["name"] = name or id
+    fields["model_name"] = name if kind == "model" else model_name
     fields["material"] = material
     rail_note = None
     try:
@@ -3421,7 +3674,8 @@ def delete_cmd(
     witness: str = typer.Option(..., "--witness", help="Who decided."),
     dry_run: bool = typer.Option(False, "--dry-run", help="Print the diff, write nothing."),
 ) -> None:
-    """Delete a link, joint or device. Refuses a link a joint still holds, a device still named
+    """Delete a link, joint or device. Deleting a link also removes the joint that only attached it.
+    Refuses a link that still holds other parts or carries a device, a device still named
     elsewhere, and an imported model; nothing is written on refusal. Exit 0, 2 on refusal."""
     try:
         if not contract.is_file():
@@ -3519,8 +3773,9 @@ def agent_setup_cmd(
     if not directory.is_dir():
         console.print(f"[red]{escape(str(directory))} is not a folder[/]; pass your repo's folder")
         raise typer.Exit(2)
-    for line in agent_setup(directory.resolve(), ci_only=ci):
-        console.print(line, highlight=False)
+    out = agent_setup(directory.resolve(), ci_only=ci)
+    for line in out:
+        console.print(line, highlight=False, markup=False)
     if claude:
         for line in claude_hook(directory.resolve()):
             console.print(line, highlight=False, markup=False)
@@ -3532,6 +3787,20 @@ def agent_setup_cmd(
                 ", except .claude/settings.local.json: it is for this machine only,"
                 " so add it to .gitignore"
             )
+    if any(
+        x.startswith(("wrote .pre-commit-config.yaml", "kept .pre-commit-config.yaml"))
+        or "this tool cannot add to" in x  # lines to add by hand: the install step is still next
+        for x in out
+    ):
+        sub = any("pre-commit reads its config only" in x for x in out)
+        where = " in the repository root" if sub else ""
+        run = f"run pre-commit install once{where} so the hook runs on every commit"
+        from lockwire.gitref import git_path
+
+        if git_path(directory.resolve(), "--git-dir") is None:
+            hint += f"; once this folder is a git repository, {run}"
+        else:
+            hint += f"; then {run}"
     console.print(f"next: {hint}", highlight=False, markup=False, soft_wrap=True)
 
 
@@ -3612,8 +3881,41 @@ def _pair_sides(before: Contract, after: Contract) -> None:
         )
 
 
+def _nothing_to_compare(reason: str, *, json_output: bool, code: int) -> NoReturn:
+    """End `lockwire diff` with nothing to compare: the line, or under --json the usual
+    answer with no change and a `reason`. The exit code is the caller's."""
+    if json_output:
+        document = {**FactDiff().as_json(), "reason": reason}
+        typer.echo(json.dumps(document, indent=2))
+    else:
+        console.print(escape(reason))
+    raise typer.Exit(code)
+
+
+def _diff_refusal(line: str, *, json_output: bool) -> typer.Exit:
+    """`lockwire diff` cannot answer (exit 2): the line, or under --json one object holding the
+    same sentence as `reason`. Not the usual answer: a refusal is not "nothing changed"."""
+    if json_output:
+        typer.echo(json.dumps({"reason": Text.from_markup(line).plain}, indent=2))
+    else:
+        console.print(line)
+    return typer.Exit(2)
+
+
+def _diff_failed(error: Exception, shown: str) -> str:
+    """The "diff failed" line, naming the side's file as typed unless the reason already does."""
+    why = _why(error, reading=True)  # diff only reads
+    return f"[red]diff failed:[/] {escape(why if shown in why else f'{shown}: {why}')}"
+
+
 def _diff_side(
-    spec: str, contract: Path, repo: Path | None, *, exit_code: bool, side: str
+    spec: str,
+    contract: Path,
+    repo: Path | None,
+    *,
+    exit_code: bool,
+    side: str,
+    json_output: bool = False,
 ) -> Contract:
     """One side of `lockwire diff`: a contract file on disk, or the contract at a git ref.
 
@@ -3638,36 +3940,38 @@ def _diff_side(
         try:
             with tempfile.TemporaryDirectory() as folder:
                 return _load_contract_lib(model_lock(on_disk, Path(folder)))
-        except (OSError, ModelDefect, ValueError) as error:
-            console.print(f"[red]diff failed:[/] {escape(_why(error))}")
-            raise typer.Exit(2) from error
+        except (OSError, ModelDefect, ValueError, ET.ParseError) as error:
+            raise _diff_refusal(_diff_failed(error, spec), json_output=json_output) from error
     if not (on_disk.exists() and on_disk.is_file()):
         if repo is None:
-            console.print("not a git repository: nothing to compare against")
-            raise typer.Exit(0)
+            _nothing_to_compare(
+                "not a git repository: nothing to compare against", json_output=json_output, code=0
+            )
         if gitref.rev_parse(spec, repo=repo) is None:
-            console.print(f"[red]no such ref[/] {escape(repr(spec))}")
-            raise typer.Exit(2)
+            raise _diff_refusal(
+                f"[red]no such ref[/] {escape(repr(spec))}", json_output=json_output
+            )
         relpath = gitref.relpath_in_repo(contract, repo)
         if relpath is None:
-            console.print(
-                f"[red]{escape(str(contract))} is outside the repository at {escape(str(repo))}[/]"
+            raise _diff_refusal(
+                f"[red]{escape(str(contract))} is outside the repository at {escape(str(repo))}[/]",
+                json_output=json_output,
             )
-            raise typer.Exit(2)
         text = gitref.show(spec, relpath, repo=repo)
         if text is None:
-            console.print(f"{contract.name} did not exist at {escape(str(spec))}")
-            raise typer.Exit(1 if exit_code else 0)
+            _nothing_to_compare(
+                f"{contract.name} did not exist at {spec}",
+                json_output=json_output,
+                code=1 if exit_code else 0,
+            )
     try:
         return load_contract_text(text, contract) if text is not None else _load_contract_lib(on_disk)
     except UnsupportedSchemaVersion as error:
-        console.print(
-            f"[bold red]REFUSED[/]{VERDICT_SEP}side {side} ({escape(repr(spec))}): {escape(str(error))}"
-        )
-        raise typer.Exit(2) from error
+        line = f"[bold red]REFUSED[/]{VERDICT_SEP}side {side} ({escape(repr(spec))}): {escape(str(error))}"
+        raise _diff_refusal(line, json_output=json_output) from error
     except (OSError, TypeError, ValueError, YAMLError) as error:
-        console.print(f"[red]diff failed:[/] {escape(_why(error))}")
-        raise typer.Exit(2) from error
+        shown = spec if text is None else f"{spec}:{contract}"  # a ref names the lock it read
+        raise _diff_refusal(_diff_failed(error, shown), json_output=json_output) from error
 
 
 @app.command("diff", hidden=True, short_help="What changed in the facts, not in the text.")
@@ -3686,11 +3990,16 @@ def diff_cmd(
 ) -> None:
     """What changed in the facts (declared values, entries, verdict), not in the text."""
     if b is None and not contract.exists():
-        _no_contract(contract)
+        raise _diff_refusal(_no_contract_line(contract), json_output=json_output)
     repo = gitref.repo_root(contract if contract.exists() else Path.cwd())
-    before = _diff_side(a, contract, repo, exit_code=exit_code, side="a")
+    before = _diff_side(a, contract, repo, exit_code=exit_code, side="a", json_output=json_output)
     after = _diff_side(
-        b if b is not None else str(contract), contract, repo, exit_code=exit_code, side="b"
+        b if b is not None else str(contract),
+        contract,
+        repo,
+        exit_code=exit_code,
+        side="b",
+        json_output=json_output,
     )
 
     models = all(Path(x).suffix.lower() in MODEL_SUFFIXES for x in (a, b))
@@ -3746,7 +4055,7 @@ def log_cmd(
     ),
     json_output: bool = typer.Option(False, "--json", help="Emit each commit as a JSON object."),
 ) -> None:
-    """Git history for the contract: who, when, verdict, and fact diff."""
+    """Git history for the lockfile: who, when, verdict, and fact diff."""
     try:
         revision_range, path = _split_log_pathspec(
             pathspec or [], path_separator=bool(ctx.meta["log_path_separator"])
@@ -3759,8 +4068,9 @@ def log_cmd(
     if repo is None:
         console.print("[red]log failed:[/] not a git repository")
         raise typer.Exit(2)  # the tool cannot answer, which is not "no history"
+    skipped: list[str] = []
     try:
-        entries = api.log(contract, revision_range)
+        entries = api.log(contract, revision_range, skipped=skipped)
     except ValueError as error:
         console.print(f"[red]{escape(str(error))}[/]")
         raise typer.Exit(2) from error
@@ -3774,6 +4084,13 @@ def log_cmd(
         console.print("no commits touch this file")
         raise typer.Exit(0)
     for entry in entries:
+        if entry["sha"] in skipped:
+            console.print(
+                f"{entry['sha'][:7]}: its model file could not be read, so it was skipped",
+                markup=False,
+                highlight=False,
+            )
+            continue
         console.print(
             f"{entry['sha'][:7]}  {entry['date']}  {entry['author']}  "
             f"{entry['verdict']}  {entry['message']}",

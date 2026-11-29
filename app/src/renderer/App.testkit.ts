@@ -85,7 +85,7 @@ export const PLAN: PlanPayload = {
   counts: { violation: 0, warning: 0, not_scored: 0 }, scored: 1, findings: [],
   artifact_type: "lockwire-plan-report" as const, steps: [],
 };
-export const HISTORY = [{ sha: "abc123", author: "Maya", date: "2026-09-09", message: "Re-lock mount", verdict: "GO" as const, fact_diff: null }];
+export const HISTORY = [{ sha: "abc123", author: "Maya", date: "2026-09-09", message: "Re-lock mount", verdict: "GO" as const, fact_diff: null }, { sha: "def456", author: "Maya", date: "2026-09-08", message: "Earlier version", verdict: "GO" as const, fact_diff: null }];
 export const DIFF = { changed: false, changes: [], added: [], removed: [], findings_new: [], findings_gone: [] };
 export const PAGE_WITH_SCENE = {
   ...PAGE,

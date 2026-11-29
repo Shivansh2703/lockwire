@@ -29,6 +29,8 @@ const WHY = [use("show-only", { finding: WRIST }), use("select-part", { id: "joi
 const SWAP = use("swap", { joint: "wrist", part_id: "dynamixel.xl330-m288" });
 const PROVED = [use("suggest-fixes", { finding: WRIST, limit: 2 }), SWAP,
   say("The engine searched the catalog for a servo that clears the wrist fault and adds no new one. The smallest change is the ROBOTIS Dynamixel XL330-M288-T, which stalls at 0.52 N*m.\n\nThe card shows the check before and after.")];
+// SHOTS_ONLY=format: one canned answer that uses bold, inline code, a dash list and a heading line (the answer-format pictures); "6.4 A" is the model's own arithmetic, so main marks it unverified.
+const FORMAT = [say("## What stops this robot\n\nThe **wrist servo** stalls at 0.226 N*m, but the wrist is allowed 0.40 N*m. The `rail.servo` rail gives 15 W and the servos want 32.1 W, so about **6.4 A** is missing.\n\n- Wrist: 0.226 N*m of 0.40 N*m\n- Servo rail: 32.1 W on 15 W, roughly 6.4 A short\n- Fix: swap the wrist servo for a stronger one")];
 const RAIL = [use("declare", { path: "devices/dev.servo1/power/draw", value: "2.5 W", source: "MG996R datasheet, running current" }),
   say("If the datasheet gives a lower running draw for servo 1, you can record it. This card sets it to 2.5 W.")];
 
@@ -100,6 +102,11 @@ async function run(theme) {
     await click("Save key and allow for this robot");
     await until("the question box", `!!document.querySelector('[aria-label="Ask about this robot"]')`);
 
+    if (process.env.SHOTS_ONLY === "format") {
+      await ask("Why is this NO-GO?", FORMAT);
+      await shot("answer-format");
+      return;
+    }
     await ask("Why is this NO-GO?", WHY);
     await shot("a-why");
     await ask("What is the smallest fix?", PROVED);

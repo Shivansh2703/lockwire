@@ -2,7 +2,7 @@ import { createContext, useContext, useEffect, useRef, useState, type ReactNode 
 
 import { MODES, type Mode } from "./Frame";
 import { pro } from "./proRegistry";
-import { Button, CommandLine, IconButton, PillTabs, StatusPill, ToolPill, Workspace } from "./kit";
+import { Button, CommandLine, IconButton, PillTabs, StatusPill, ToolPill, Workspace, type Status } from "./kit";
 import { FRAME_INSET, type ViewInset } from "./scene/buildScene";
 import { currentTheme, initTheme } from "./theme";
 import { ThemeToggle } from "./ThemeToggle";
@@ -18,6 +18,7 @@ import "./polish.css";
 const LABEL: Record<string, string> = { Reference: "Docs", ...Object.fromEntries(pro?.modes.map((m) => [m.id, m.label]) ?? []) };
 const ALL = MODES.map((id) => ({ id, label: LABEL[id] ?? id }));
 const IN_MORE: readonly Mode[] = ["Declare", "Reference"]; // reached from the More menu, not a tab
+const ENGINE_PILL: Record<"starting" | "ready" | "stopped", [Status, string]> = { ready: ["go", "Engine running"], starting: ["muted", "Engine starting"], stopped: ["bad", "Engine not running"] };
 const TABS = ALL.filter((t) => !IN_MORE.includes(t.id));
 const MORE = ALL.filter((t) => IN_MORE.includes(t.id));
 
@@ -64,7 +65,7 @@ export function measureInset(root: HTMLElement): ViewInset {
 }
 
 export function Shell({
-  robotName, onRobot, mode, onModeChange, graph, scene, sceneSummary, locked, noView, connected, cliLine, onFit, onOverwrite, notices, wide, center, left, above, tools, assistant, panels, drawer, children,
+  robotName, onRobot, mode, onModeChange, graph, scene, sceneSummary, locked, noView, engine, cliLine, onFit, onOverwrite, notices, wide, center, left, above, tools, assistant, panels, drawer, children,
 }: {
   robotName?: string;
   /** The robot's name chip opens Design on the whole robot. */
@@ -80,7 +81,8 @@ export function Shell({
   /** No robot open yet: the page tabs are disabled. */
   locked?: boolean;
   noView?: boolean; // no 3D to turn: no gesture hint
-  connected: boolean;
+  /** The engine process: "starting" is muted, not an error. */
+  engine: "starting" | "ready" | "stopped";
   cliLine?: string | null;
   onFit?: () => void;
   onOverwrite?: () => void;
@@ -110,22 +112,27 @@ export function Shell({
   const command = pageCommand ?? cliLine ?? null;
   const [inset, setInset] = useState(FRAME_INSET);
   const [sides, setSides] = useState({ left: FRAME_INSET.left, right: FRAME_INSET.right });
-  const [hide, setHide] = useState(false); // "Hide panels": only the robot, theme, Connected, fit
+  const [hide, setHide] = useState(false); // "Hide panels": only the robot, theme, Engine running, fit
   const bare = hide && !center; // never on the open screen (no robot to show)
   const [hinted, setHinted] = useState(false); // the gesture hint goes at the first touch of the view
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
-    const update = () => { setSides((o) => { const n = measureSides(el); return n.left === o.left && n.right === o.right ? o : n; }); setInset((o) => {
+    const update = () => {
+      // Room taken by the bottom bars and by the notices, so the hint, a narrow notice and the start card each clear what is in their way.
+      const ws = (el.querySelector(".kit-workspace") ?? el).getBoundingClientRect(), bar = el.querySelector(".kit-slot-bottom")?.getBoundingClientRect();
+      el.style.setProperty("--stack-bottom", `${bar && bar.height > 0 ? Math.round(ws.bottom - bar.top + GAP) : 92}px`);
+      el.style.setProperty("--notices-h", `${el.querySelector<HTMLElement>(".shell-notices")?.offsetHeight ?? 0}px`);
+      setSides((o) => { const n = measureSides(el); el.style.setProperty("--side-left", `${n.left}px`); return n.left === o.left && n.right === o.right ? o : n; }); setInset((o) => {
       const n = measureInset(el);
       return n.top === o.top && n.right === o.right && n.bottom === o.bottom && n.left === o.left ? o : n;
     }); };
     update();
     window.addEventListener("resize", update);
     const ro = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(update);
-    el.querySelectorAll(".kit-slot-top, .kit-slot-right, .kit-slot-bottom, .kit-slot-left").forEach((n) => ro?.observe(n));
+    el.querySelectorAll(".kit-slot-top, .kit-slot-right, .kit-slot-bottom, .kit-slot-left, .shell-notices").forEach((n) => ro?.observe(n));
     return () => { window.removeEventListener("resize", update); ro?.disconnect(); };
-  }, [mode, wide, bare, !!children, !!left, !!above, !!assistant?.open, !!panels?.open]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [mode, wide, bare, !!children, !!left, !!above, !!assistant?.open, !!panels?.open, !!notices]); // eslint-disable-line react-hooks/exhaustive-deps
   // Cmd+K: the same actions the buttons on screen already do, findable by typing.
   const commands: PaletteCommand[] = [
     ...(locked ? [] : ALL.map((t) => ({ id: `mode-${t.id}`, group: "Go to", title: t.label, run: () => onModeChange(t.id) }))),
@@ -150,7 +157,7 @@ export function Shell({
         topRight={<div className="app-no-drag"><ToolPill label="App">{graph && !bare && <>{graph.isolate && <Button variant="quiet" className="kit-btn kit-btn-quiet gv-toggle" aria-pressed={graph.isolate.on} onClick={graph.isolate.onToggle}>Only what this check uses</Button>}<Button variant="quiet" className="kit-btn kit-btn-quiet gv-toggle" aria-pressed={graph.on} onClick={graph.onToggle}>Graph</Button></>}{assistant && !bare && <Button variant="quiet" aria-expanded={assistant.open} aria-controls="side-drawer" disabled={!assistant.onToggle} title={assistant.onToggle ? undefined : "Open a robot first: the Assistant works on the robot you have open."} onClick={assistant.onToggle}>Assistant</Button>}{panels && !bare && <Button variant="quiet" aria-expanded={panels.open} aria-controls="side-drawer" onClick={panels.onToggle}>Panels</Button>}<ThemeToggle /></ToolPill></div>}
         left={bare ? undefined : left}
         right={bare ? undefined : children}
-        bottomLeft={locked && connected ? undefined : <div className="app-no-drag"><StatusPill status={connected ? "go" : "bad"}>{connected ? "Connected" : "Not connected"}</StatusPill></div>}
+        bottomLeft={locked && engine === "ready" ? undefined : <div className="app-no-drag" title="The Lockwire engine on this computer. It does not need the internet."><StatusPill status={ENGINE_PILL[engine][0]}>{ENGINE_PILL[engine][1]}</StatusPill></div>}
         bottom={locked && !onOverwrite ? undefined : (
           <div className="app-no-drag shell-bottom">
             {!bare && above}
@@ -158,7 +165,7 @@ export function Shell({
               <IconButton icon="fit" label="Fit view" onClick={onFit} disabled={!onFit} />
               {!bare && onFit && <ViewMenu design={mode === "Design"} name={robotName} />}
               {!bare && tools}
-              {!bare && onOverwrite && <Button variant="quiet" className="kit-btn kit-btn-quiet overwrite-from-model" title="The model file changed since it was locked. Lock it again from the file (this replaces the locked values)." onClick={onOverwrite}>Update from model file</Button>}
+              {!bare && onOverwrite && <Button variant="quiet" className="kit-btn kit-btn-quiet overwrite-from-model" title="The model file changed since it was locked. Update the lock from the file; what you declared is kept." onClick={onOverwrite}>Update from model file</Button>}
               {bare ? null : command ? <CommandLine command={command} /> : <span className="shell-bottom-spacer" />}
             </ToolPill>
           </div>
@@ -172,7 +179,7 @@ export function Shell({
         {!locked && !noView && !bare && !hinted && !graph?.on && <div className="shell-hint" style={{ left: `calc(50% + ${(sides.left - sides.right) / 2}px)` }}>{VIEW_HINT}</div>}
         {center && <div className="shell-center">{center}</div>}
         {/* same uncovered canvas: a notice never sits on the side panel's verdict */}
-        {notices && <div className="shell-notices" style={{ left: `calc(50% + ${(sides.left - sides.right) / 2}px)`, maxWidth: `calc(100% - ${sides.left + sides.right}px)` }}>{notices}</div>}
+        {notices && <div className="shell-notices" style={{ left: `calc(50% + ${(sides.left - sides.right) / 2}px)`, maxWidth: `calc(100% - ${sides.left + sides.right}px)`, ["--notice-room" as string]: `calc(100% - ${sides.left + sides.right}px)` }}>{notices}</div>}
       </Workspace>
       {drawer}
     </div>

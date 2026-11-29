@@ -1,6 +1,6 @@
 """Rigid-body statics for stage one - support reactions, determinate sets only.
 
-``docs/design/e5_solver_choice.md`` chose **numpy-stiffness** by
+A solver comparison chose **numpy-stiffness** by
 measurement. This module is the *determinate subset* of that choice, and the
 narrowing is deliberate, not a substitution:
 
@@ -123,7 +123,7 @@ def support_reactions(
     raise Indeterminate(
         f"{count} mount points on one rigid body is statically indeterminate; the load "
         "split depends on the structure's stiffness (Young's modulus and section), which "
-        "the contract schema does not declare"
+        "the lockfile schema does not declare"
     )
 
 
@@ -231,7 +231,8 @@ def gravity_plan(
     parents = Counter(j.child for j in model.joints)  # parent joints per link
     children = set(parents)
     # SDF may close a loop; URDF keeps one parent (ROS), so only an SDF refuses a looped link
-    sdf = any(str(n).lower().endswith(".sdf") for n in (model.provenance.source, model.source))
+    named = (model.provenance.source if model.provenance else "", model.source)
+    sdf = any(str(n).lower().endswith(".sdf") for n in named)
     roots = [lk.name for lk in model.links if lk.name not in children]
     if (
         not model.joints
@@ -682,9 +683,11 @@ def link_frames(model) -> dict[str, tuple[np.ndarray, np.ndarray]] | None:
     return out if len(out) == len(model.links) else None
 
 
-def system_com(model, frames=None) -> np.ndarray | None:
+def system_com(model, frames=None, devices=None) -> np.ndarray | None:
     """Root-frame centre of mass of the link masses at the zero pose; None unless every massive
-    link has a CoM in its own frame (device masses are not included: ponytail, add via mount_xyz)."""
+    link has a CoM in its own frame. ``devices`` (link name -> [(xyz in that link, kg)], as
+    checks._mounted_masses builds it) adds each device mass at its mount point; left None, only
+    link masses count."""
     frames = frames or link_frames(model)
     if frames is None:
         return None
@@ -697,6 +700,11 @@ def system_com(model, frames=None) -> np.ndarray | None:
         pos, rot = frames[lk.name]
         total += lk.mass.base()
         moment += lk.mass.base() * (pos + rot @ np.array(lk.com))
+    for name, rows in (devices or {}).items():
+        pos, rot = frames[name]
+        for xyz, kg in rows:
+            total += kg
+            moment += kg * (pos + rot @ np.array(xyz))
     return moment / total if total else None
 
 
@@ -736,7 +744,7 @@ def tip_distance(point, hull) -> float:
 # ------------------------------------------------- inverse dynamics
 
 
-def _rnea_bodies(model, under: str | None = None):
+def _rnea_bodies(model, under: str | None = None, devices=None):
     """(bodies, joints) for RNEA, bodies parent-first as (parent idx | -1, joint | None, xyz, R0,
     unit axis | None, mass, COM, 3x3 inertia about COM); None when an input is missing.
 
@@ -749,7 +757,8 @@ def _rnea_bodies(model, under: str | None = None):
         return None
     links = {lk.name: lk for lk in model.links}
     index = {gp.steps[0][0]: 0}
-    bodies = [(-1, None, np.zeros(3), np.eye(3), None, *_link_mass(links.get(gp.steps[0][0])))]
+    root = gp.steps[0][0]
+    bodies = [(-1, None, np.zeros(3), np.eye(3), None, *_link_mass(links.get(root), (devices or {}).get(root)))]
     joints = []
     for parent, child, joint, xyz, r0, axis, k in gp.steps:
         index[child] = len(bodies)
@@ -757,12 +766,14 @@ def _rnea_bodies(model, under: str | None = None):
             joints.append(joint)
         else:
             axis = None
-        bodies.append((index[parent], joint, xyz, r0, axis, *_link_mass(links.get(child))))
+        bodies.append(
+            (index[parent], joint, xyz, r0, axis, *_link_mass(links.get(child), (devices or {}).get(child)))
+        )
     return bodies, joints
 
 
-def _link_mass(link):
-    parts = []
+def _link_mass(link, devices=()):
+    parts = [(kg, tuple(xyz), np.zeros((3, 3))) for xyz, kg in devices or ()]  # mounted point masses
     if link is not None and link.mass is not None and link.mass.base() > 0:
         inertia = np.zeros((3, 3))
         if link.inertia is not None:
@@ -776,7 +787,7 @@ def _link_mass(link):
     return merge_inertia(parts)
 
 
-def rnea(model, q, qd, qdd, g: float = STANDARD_G, under: str | None = None):
+def rnea(model, q, qd, qdd, g: float = STANDARD_G, under: str | None = None, devices=None):
     """Joint torques (N*m, signed) a motion needs: recursive Newton-Euler inverse dynamics.
 
     ``q``, ``qd``, ``qdd`` are one value per rotary joint in ``gravity_plan(model, under).joints``
@@ -787,7 +798,7 @@ def rnea(model, q, qd, qdd, g: float = STANDARD_G, under: str | None = None):
     (https://en.wikipedia.org/wiki/Newton-Euler_equations; Featherstone, Rigid Body Dynamics
     Algorithms, alg. 5.1). Gravity enters as a root acceleration of +g along Z.
     """
-    built = _rnea_bodies(model, under)
+    built = _rnea_bodies(model, under, devices)
     if built is None:
         return None
     bodies, joints = built

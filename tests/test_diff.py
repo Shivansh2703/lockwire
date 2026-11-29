@@ -6,7 +6,9 @@ tree. Plus the one that matters most: a hostile ref name never reaches a shell.
 """
 
 import json
+import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -306,3 +308,135 @@ def test_diff_pairs_left_and_right_model_files():
     like = FIXTURES / "unitree_like"
     result = runner.invoke(app, ["diff", str(like / "hand_L.urdf"), str(like / "hand_R.urdf")])
     assert "left_finger_joint/limits/effort: 0.93 -> 0.0" in plain(result.output)
+
+
+def _refusal_cases(tmp_path):
+    """Every way `diff` exits 2 that a test can reach, as (name, args, the sentence both forms carry)."""
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    missing = _repo(tmp_path / "a", "5")
+    (missing / "lockwire.yaml").unlink()
+    unborn = tmp_path / "unborn"
+    unborn.mkdir()
+    _git("init", "-q", ".", cwd=unborn)
+    (unborn / "lockwire.yaml").write_text(_contract_text("5"), encoding="utf-8")
+    old_schema = _repo(tmp_path / "b", "5")
+    bad = (FIXTURES / "contract_clean.yaml").read_text(encoding="utf-8")
+    (old_schema / "lockwire.yaml").write_text(
+        bad.replace('schema_version: "0.3"', 'schema_version: "0.1"'), encoding="utf-8"
+    )
+    _git("add", "-A", cwd=old_schema)
+    _git("commit", "-qm", "old schema", cwd=old_schema)
+    broken = tmp_path / "broken.yaml"
+    broken.write_text("a: [unclosed\n", encoding="utf-8")
+    good = tmp_path / "good.yaml"
+    good.write_text(_contract_text("5"), encoding="utf-8")
+    return [
+        ("no lockfile", ["--file", str(missing / "lockwire.yaml")], "no lockfile at"),
+        (
+            "unknown ref",
+            ["nope", "--file", str(old_schema / "lockwire.yaml")],
+            "no such ref 'nope'",
+        ),
+        ("no commits", ["--file", str(unborn / "lockwire.yaml")], "no such ref"),
+        ("old schema", ["HEAD~1", "HEAD", "--file", str(old_schema / "lockwire.yaml")], "REFUSED"),
+        ("diff failed", [str(good), str(broken)], "diff failed:"),
+    ]
+
+
+def test_diff_json_refusals_answer_as_one_json_object_with_the_same_exit_code(tmp_path):
+    for name, args, sentence in _refusal_cases(tmp_path):
+        text = runner.invoke(app, ["diff", *args])
+        as_json = runner.invoke(app, ["diff", "--json", *args])
+
+        assert text.exit_code == as_json.exit_code == 2, (name, as_json.output)
+        assert sentence in plain(text.output), (name, text.output)
+        answer = json.loads(as_json.output)  # exactly one object, nothing else on stdout
+        assert set(answer) == {"reason"}, (name, answer)
+        assert sentence in answer["reason"], (name, answer)
+        assert "changed" not in answer, name
+
+
+def test_a_model_file_that_is_not_xml_is_a_plain_refusal_not_a_bug(tmp_path):
+    bad = tmp_path / "bad.urdf"
+    bad.write_text('<robot name="x"><link name="a">\n', encoding="utf-8")
+    text = CliRunner().invoke(app, ["diff", str(bad), str(bad)])
+    assert text.exit_code == 2
+    assert "is not XML" in plain(text.output) and "bug" not in plain(text.output)
+    as_json = CliRunner().invoke(app, ["diff", "--json", str(bad), str(bad)])
+    assert as_json.exit_code == 2
+    assert "is not XML" in json.loads(as_json.output)["reason"]
+
+
+@pytest.mark.parametrize("side", ["left", "right"])
+@pytest.mark.parametrize("kind", ["model", "ref"])
+def test_a_diff_failure_names_the_bad_side_as_typed(tmp_path, side, kind):
+    """The line says which argument is bad: a model file by its name, a ref by ref and lock."""
+    repo = _repo(tmp_path, "5")
+    lock = repo / "lockwire.yaml"
+    if kind == "model":
+        bad = repo / "bad.urdf"
+        bad.write_text('<robot name="x"><link name="a">\n', encoding="utf-8")
+        typed = str(bad)
+    else:
+        lock.write_text("a: [\n", encoding="utf-8")
+        _git("add", "-A", cwd=repo)
+        _git("commit", "-qm", "broken lock", cwd=repo)
+        lock.write_text(_contract_text("5"), encoding="utf-8")
+        typed = "HEAD"
+    other = str(lock)
+    args = [typed, other] if side == "left" else [other, typed]
+
+    result = _run(repo, *args)
+    reason = json.loads(_run(repo, "--json", *args).output)["reason"]
+
+    assert result.exit_code == 2, result.output
+    shown = typed if kind == "model" else f"HEAD:{lock}"
+    assert f"diff failed: {shown}: " in plain(result.output).replace("\n", ""), result.output
+    assert reason.startswith(f"diff failed: {shown}: "), reason
+
+
+NO_ROOT = pytest.mark.skipif(
+    sys.platform == "win32" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="chmod 000 does not stop root or Windows",
+)
+
+
+def _no_read(tmp_path, name):
+    source = FIXTURES / ("anymal_d.urdf" if name.endswith(".urdf") else "contract_clean.yaml")
+    ok, bad = tmp_path / ("ok" + Path(name).suffix), tmp_path / name
+    ok.write_bytes(source.read_bytes())
+    bad.write_bytes(source.read_bytes())
+    bad.chmod(0)
+    return ok, bad
+
+
+@NO_ROOT
+@pytest.mark.parametrize("name", ["no.yaml", "no.urdf"])
+@pytest.mark.parametrize("unreadable_side", ["a", "b"])
+def test_diff_of_a_file_it_cannot_read_says_cannot_read(tmp_path, name, unreadable_side):
+    ok, bad = _no_read(tmp_path, name)
+    sides = (bad, ok) if unreadable_side == "a" else (ok, bad)
+    try:
+        result = runner.invoke(app, ["diff", *map(str, sides)])
+    finally:
+        bad.chmod(0o644)
+    text = plain(result.output)
+    assert result.exit_code == 2
+    assert f"diff failed: cannot read {bad}" in text and "cannot write" not in text
+
+
+@NO_ROOT
+def test_a_real_write_failure_keeps_the_write_line(tmp_path):
+    folder = tmp_path / "ro"
+    folder.mkdir()
+    folder.chmod(0o555)
+    try:
+        result = runner.invoke(
+            app,
+            ["start", str(FIXTURES / "anymal_d.urdf"), "--out", str(folder / "l.yaml"), "--no-check"],
+        )
+    finally:
+        folder.chmod(0o755)
+    line = f"cannot write to {folder}: it is read-only or not yours; pick a folder you can write to"
+    assert line in plain(result.output).replace("\n", "")

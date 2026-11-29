@@ -1,0 +1,66 @@
+rosbag2_bagfile_information:
+  version: 9
+  storage_identifier: mcap
+  duration:
+    nanoseconds: 5500315919
+  starting_time:
+    nanoseconds_since_epoch: 1795777213430873005
+  message_count: 166
+  topics_with_message_count:
+    - topic_metadata:
+        name: /battery_state
+        type: sensor_msgs/msg/BatteryState
+        serialization_format: cdr
+        offered_qos_profiles:
+          - history: unknown
+            depth: 10
+            reliability: reliable
+            durability: volatile
+            deadline:
+              sec: 9223372036
+              nsec: 854775807
+            lifespan:
+              sec: 9223372036
+              nsec: 854775807
+            liveliness: automatic
+            liveliness_lease_duration:
+              sec: 9223372036
+              nsec: 854775807
+            avoid_ros_namespace_conventions: false
+        type_description_hash: ""
+      message_count: 111
+    - topic_metadata:
+        name: /status
+        type: std_msgs/msg/String
+        serialization_format: cdr
+        offered_qos_profiles:
+          - history: unknown
+            depth: 10
+            reliability: reliable
+            durability: volatile
+            deadline:
+              sec: 9223372036
+              nsec: 854775807
+            lifespan:
+              sec: 9223372036
+              nsec: 854775807
+            liveliness: automatic
+            liveliness_lease_duration:
+              sec: 9223372036
+              nsec: 854775807
+            avoid_ros_namespace_conventions: false
+        type_description_hash: ""
+      message_count: 55
+  compression_format: ""
+  compression_mode: ""
+  relative_file_paths:
+    - bag_mcap_0.mcap
+  files:
+    - path: bag_mcap_0.mcap
+      starting_time:
+        nanoseconds_since_epoch: 1795777213430873005
+      duration:
+        nanoseconds: 5500315919
+      message_count: 332
+  custom_data: ~
+  ros_distro: jazzy

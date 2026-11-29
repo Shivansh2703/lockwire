@@ -21,7 +21,12 @@ COLUMNS = ["severity", "about", "observed", "expected", "units", "source", "acti
 # Re-pinned 2026-11-17 (R3-CORE): counts gained "advice" (findings listed but never counted); no other byte moved.
 # Re-pinned 2026-11-18 (ALL-INTEGRATE): the data branch's x500 rewording (revision) and the engine's restored 0.5.1 observed text together.
 # Re-pinned 2026-11-18 (ALL-FINAL): stored text back to the plain words ("no model file in provenance").
-JSON_PINNED = "31347afa17efa7d9193502f685214a357405061e35bee8f91888b3ad9e3b1a22"
+# Re-pinned 2026-11-20 (054-3): the feet rule quoted in forces.stance.reason gained one sentence
+# ("a foot above the robot's centre of mass at the file's pose is not one"); no other byte moved (measured against main).
+# Re-pinned 2026-11-22: one not_scored_because sentence says "the lockfile schema" where it said
+# "the contract schema"; no other byte moved (measured against the tree before the wording change).
+JSON_PINNED_BEFORE_08 = "ca4de97bfc0772a2efe53d9abaee2734df2240876ed2b4558d8190e5c9a77f72"
+JSON_PINNED = "7213ad8d074868c9e5ce73731608e4a4592ed79c93cf912cace28345798f7584"  # 0.8: only the header's schema_version
 
 
 def _table(delimiter, fmt):
@@ -55,6 +60,10 @@ def test_json_output_is_byte_identical_to_before(monkeypatch):
     monkeypatch.chdir(X500.parent)
     out = CliRunner().invoke(app, ["check", "contract.yaml", "--json", "-"]).stdout
     assert hashlib.sha256(out.encode()).hexdigest() == JSON_PINNED
+    # the one difference from the pre-0.8 recording is the header's lockfile version
+    assert out.count('"schema_version": "0.8"') == 1
+    before = out.replace('"schema_version": "0.8"', '"schema_version": "0.7"')
+    assert hashlib.sha256(before.encode()).hexdigest() == JSON_PINNED_BEFORE_08
 
 
 def test_route_returns_the_same_rows_as_the_csv():

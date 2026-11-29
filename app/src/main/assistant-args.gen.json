@@ -1279,6 +1279,20 @@
   "title": "PlanArgs",
   "type": "object"
  },
+ "plan-start": {
+  "additionalProperties": false,
+  "properties": {
+   "contract": {
+    "title": "Contract",
+    "type": "string"
+   }
+  },
+  "required": [
+   "contract"
+  ],
+  "title": "PlanStartArgs",
+  "type": "object"
+ },
  "redo-edit": {
   "additionalProperties": false,
   "properties": {
@@ -1874,6 +1888,15 @@
     "default": null,
     "title": "Expected Revision"
    },
+   "mode": {
+    "default": "last",
+    "enum": [
+     "last",
+     "version"
+    ],
+    "title": "Mode",
+    "type": "string"
+   },
    "source": {
     "default": "HEAD",
     "title": "Source",
@@ -1898,6 +1921,30 @@
    "contract"
   ],
   "title": "StepArgs",
+  "type": "object"
+ },
+ "upgrade": {
+  "additionalProperties": false,
+  "properties": {
+   "contract": {
+    "title": "Contract",
+    "type": "string"
+   },
+   "expected_revision": {
+    "title": "Expected Revision",
+    "type": "string"
+   },
+   "out": {
+    "title": "Out",
+    "type": "string"
+   }
+  },
+  "required": [
+   "contract",
+   "out",
+   "expected_revision"
+  ],
+  "title": "UpgradeArgs",
   "type": "object"
  },
  "what-if": {

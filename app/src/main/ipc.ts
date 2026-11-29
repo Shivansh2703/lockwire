@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, statSync, unlinkSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync, unlinkSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 
 import { app, dialog, ipcMain, type BrowserWindow, type IpcMainInvokeEvent } from "electron";
@@ -18,6 +18,7 @@ import {
   type ContractPageRequest,
   type DeclareFormRequest,
   type DiffRequest,
+  type HistoryRefusal,
   type HistoryRequest,
   type PlanRequest,
   type ContractUndoRequest,
@@ -29,8 +30,9 @@ import { checkPayloadToFace } from "./checkPayload";
 import { pickNewRobotLocation, pickRobot } from "./dialogs";
 import { savePicture } from "./exports";
 import { printPart } from "./printPart";
-import { asRequest, currentRobot, noteOpened, setCurrentRobot } from "./menuState";
-import { hasOnlyKeys, hasStrings, isRecord, isStringArray, runSidecarCommand, type SidecarRunReply } from "./ipcKit";
+import { asRequest, currentRobot, noteOpened, setCurrentRobot, shownRefusalOnly } from "./menuState";
+import { ownWrite, watchIncluded } from "./outsideEdit";
+import { hasOnlyKeys, hasStrings, isRecord, isStringArray, runSidecarCommand, samePlace, type SidecarRunReply } from "./ipcKit";
 import {
   validateCheckPayload,
   validateStartPayload,
@@ -217,7 +219,8 @@ function isContractWriteRequest(value: unknown): value is ContractWriteRequest {
 function isContractUndoRequest(args: unknown): args is ContractUndoRequest {
   return (
     isRecord(args) &&
-    hasOnlyKeys(args, ["contract", "source", "apply", "expected_revision"]) &&
+    hasOnlyKeys(args, ["contract", "source", "apply", "expected_revision", "mode"]) &&
+    (args.mode === undefined || args.mode === "last" || args.mode === "version") &&
     typeof args.contract === "string" &&
     typeof args.expected_revision === "string" &&
     (args.source === undefined || typeof args.source === "string") &&
@@ -288,7 +291,9 @@ function isCommitPayload(value: unknown): boolean {
 function isUndoPayload(value: unknown): boolean {
   return (
     isRecord(value) &&
-    hasOnlyKeys(value, ["kind", "argv", "scope", "repo", "sentence"]) &&
+    hasOnlyKeys(value, ["kind", "argv", "scope", "repo", "sentence", "removes_lock", "blocked"]) &&
+    (value.removes_lock === undefined || typeof value.removes_lock === "boolean") &&
+    (value.blocked === undefined || typeof value.blocked === "boolean") &&
     typeof value.kind === "string" &&
     isStringArray(value.argv) &&
     isStringArray(value.scope) &&
@@ -310,7 +315,7 @@ function withoutBlankWitness(request: ContractWriteRequest): ContractWriteReques
 
 async function handleContractWrite(args: unknown): Promise<SidecarRunReply> {
   if (!isContractWriteRequest(args)) throw new Error("contract:write: invalid arguments");
-  const reply = await runSidecarCommand(withoutBlankWitness(args));
+  const reply = await ownWrite(() => runSidecarCommand(withoutBlankWitness(args))); // the app's own save is not an outside edit
   if (!reply.refusal && (args.command === "undo-edit" || args.command === "redo-edit")) {
     if (!isRecord(reply.payload) || (reply.payload.undone !== true && reply.payload.redone !== true)) throw new Error(`contract:write: invalid ${args.command} payload`);
   } else if (!reply.refusal && args.command !== "commit" && args.command !== "set-witness") validateEditPayload(reply.payload);
@@ -322,7 +327,7 @@ async function handleContractWrite(args: unknown): Promise<SidecarRunReply> {
 
 async function handleContractUndo(args: unknown): Promise<SidecarRunReply> {
   if (!isContractUndoRequest(args)) throw new Error("contract:undo: invalid arguments");
-  const reply = await runSidecarCommand({ command: "undo", args });
+  const reply = await ownWrite(() => runSidecarCommand({ command: "undo", args }));
   if (!reply.refusal && !isUndoPayload(reply.payload)) throw new Error("contract:undo: invalid payload");
   return reply;
 }
@@ -344,14 +349,26 @@ async function handleContractPage(args: unknown): Promise<PagePayload> {
   if (!isContractPageRequest(args)) throw new Error("contract:page: invalid arguments");
   setCurrentRobot(args.contract); // the window loads its robot's page on every open: main's current robot follows it
   const reply = await runSidecarCommand({ command: "page", args });
-  if (reply.refusal || !reply.payload) throw new Error(reply.refusal ?? "the sidecar returned no page payload");
-  return proMain ? await proValid(proMain.validators.page, reply.payload) : validatePagePayload(reply.payload);
+  if (reply.refusal || !reply.payload) throw new Error(reply.refusal ?? "the engine returned no page");
+  const page = proMain ? await proValid(proMain.validators.page, reply.payload) : validatePagePayload(reply.payload);
+  watchIncluded(args.contract, page.included_files); // the files its model includes: watched beside the model, replaced on every page
+  return page;
+}
+
+// The window says which robot it shows (or none) after every open ends and on Close. Main's open robot is exactly that,
+// whichever way the window's opens and main's replies crossed on the way.
+async function handleContractShown(args: unknown): Promise<null> {
+  if (!isRecord(args) || !hasOnlyKeys(args, ["contract", "refusedOnly"]) || !(args.contract === null || typeof args.contract === "string") || !(args.refusedOnly === undefined || typeof args.refusedOnly === "boolean")) {
+    throw new Error("contract:shown: expected { contract: string | null, refusedOnly?: boolean }");
+  }
+  setCurrentRobot(args.contract, args.refusedOnly === true); // the window says all of it each time: no flag means a verdict shows
+  return null;
 }
 
 async function handleDeclareForm(args: unknown): Promise<DeclareFormPayload> {
   if (!isDeclareFormRequest(args)) throw new Error("contract:declare-form: invalid arguments");
   const reply = await runSidecarCommand({ command: "declare-form", args });
-  if (reply.refusal || !reply.payload) throw new Error(reply.refusal ?? "the sidecar returned no declare-form payload");
+  if (reply.refusal || !reply.payload) throw new Error(reply.refusal ?? "the engine returned no declare-form result");
   return validateDeclareFormPayload(reply.payload);
 }
 
@@ -359,14 +376,14 @@ async function handleDeclareForm(args: unknown): Promise<DeclareFormPayload> {
 async function handleWhatIf(args: unknown): Promise<WhatIfPayload> {
   if (!isContractWhatIfRequest(args)) throw new Error("contract:what-if: invalid arguments");
   const reply = await runSidecarCommand({ command: "what-if", args });
-  if (reply.refusal || !reply.payload) throw new Error(reply.refusal ?? "the sidecar returned no what-if payload");
+  if (reply.refusal || !reply.payload) throw new Error(reply.refusal ?? "the engine returned no what-if result");
   return proMain ? await proValid(proMain.validators.whatIf, reply.payload) : validateWhatIfPayload(reply.payload);
 }
 
 async function handleSwapPreview(args: unknown): Promise<SwapPreviewPayload> {
   if (!isSwapPreviewRequest(args)) throw new Error("contract:swap-preview: invalid arguments");
   const reply = await runSidecarCommand({ command: "swap-preview", args });
-  if (reply.refusal || !reply.payload) throw new Error(reply.refusal ?? "the sidecar returned no swap payload");
+  if (reply.refusal || !reply.payload) throw new Error(reply.refusal ?? "the engine returned no swap result");
   return validateSwapPreviewPayload(reply.payload);
 }
 
@@ -379,22 +396,64 @@ async function handlePlan(args: unknown): Promise<PlanPayload | null> {
     args = { contract: args.contract, plan: sibling };
   }
   const reply = await runSidecarCommand({ command: "plan", args });
-  if (reply.refusal || !reply.payload) throw new Error(reply.refusal ?? "the sidecar returned no plan payload");
+  if (reply.refusal || !reply.payload) throw new Error(reply.refusal ?? "the engine returned no plan");
   return validatePlanPayload(reply.payload);
 }
 
 
+/** Plan > Start a plan: the engine writes a starter plan beside the open robot's lockfile, never over a plan that is there. Only the robot on screen. */
+async function handlePlanStart(args: unknown): Promise<{ path: string; written: boolean }> {
+  if (!isRecord(args) || !hasOnlyKeys(args, ["contract"]) || !hasStrings(args, ["contract"])) throw new Error("contract:plan-start: invalid arguments");
+  if (args.contract !== currentRobot()) throw new Error("contract:plan-start: not the open robot");
+  const reply = await runSidecarCommand({ command: "plan-start", args });
+  const made = reply.payload as { path?: unknown; written?: unknown } | null | undefined;
+  if (reply.refusal || typeof made?.path !== "string" || typeof made.written !== "boolean") throw new Error(reply.refusal ?? "the engine returned no plan file");
+  return { path: made.path, written: made.written };
+}
+
+/** `lockwire.0.8.yaml` beside the lock, or the next free `lockwire.0.8.2.yaml`: never a name already taken. */
+export function copyBeside(lock: string, taken: (path: string) => boolean = existsSync): string {
+  const ext = /\.[^./\\]*$/.exec(lock)?.[0] ?? "";
+  const stem = lock.slice(0, lock.length - ext.length);
+  for (let n = 1; ; n++) {
+    const out = `${stem}.0.8${n > 1 ? `.${n}` : ""}${ext}`;
+    if (!taken(out)) return out;
+  }
+}
+
+/** The "Upgrade a copy" action of an old-format refusal: the engine writes a current-format COPY beside the open lock; the original is never changed. */
+async function handleUpgradeCopy(args: unknown): Promise<{ path: string; notes: string[] }> {
+  if (!isRecord(args) || !hasOnlyKeys(args, ["contract", "expected_revision"]) || !hasStrings(args, ["contract", "expected_revision"]) || !/^[a-f0-9]{64}$/.test(args.expected_revision as string)) {
+    throw new Error("This robot's file could not be checked. Nothing was saved.");
+  }
+  const contract = args.contract as string;
+  if (contract !== currentRobot()) throw new Error("This robot is no longer the open one. Nothing was saved.");
+  let real = contract; // a linked lock: the copy goes beside the file the link points at, where the engine looks
+  try { real = realpathSync(contract); } catch { /* missing: the engine says so */ }
+  const reply = await runSidecarCommand({ command: "upgrade", args: { contract, out: copyBeside(real), expected_revision: args.expected_revision } });
+  if (reply.refusal) throw new Error(reply.refusal);
+  const made = reply.payload as { path?: unknown; written?: unknown; notes?: unknown } | null;
+  if (!isRecord(made) || typeof made.path !== "string" || typeof made.written !== "boolean" || !isStringArray(made.notes)) {
+    throw new Error("The copy was not saved. Nothing changed.");
+  }
+  if (made.written !== true) throw new Error("The copy was not saved. Nothing changed.");
+  // the engine says it wrote, so a file may exist: say that, not "nothing changed"
+  if (!samePlace(dirname(made.path), dirname(real))) throw new Error("The copy may have been saved in an unexpected place. This robot's file is unchanged.");
+  return { path: made.path, notes: made.notes };
+}
+
 async function handleDiff(args: unknown): Promise<DiffPayload> {
   if (!isDiffRequest(args)) throw new Error("contract:diff: invalid arguments");
   const reply = await runSidecarCommand({ command: "diff", args });
-  if (reply.refusal || !reply.payload) throw new Error(reply.refusal ?? "the sidecar returned no diff payload");
+  if (reply.refusal || !reply.payload) throw new Error(reply.refusal ?? "the engine returned no diff");
   return validateDiffPayload(reply.payload);
 }
 
-async function handleHistory(args: unknown): Promise<LogPayload> {
+async function handleHistory(args: unknown): Promise<LogPayload | HistoryRefusal> {
   if (!isHistoryRequest(args)) throw new Error("contract:history: invalid arguments");
   const reply = await runSidecarCommand({ command: "log", args });
-  if (reply.refusal || !reply.payload) throw new Error(reply.refusal ?? "the sidecar returned no log payload");
+  if (reply.refusal) return { refusal: reply.refusal }; // the engine's line, for the drawer to show as given
+  if (!reply.payload) throw new Error("the engine returned no history");
   return validateLogPayload(reply.payload);
 }
 
@@ -496,20 +555,29 @@ export type FileOpenResult =
  * same open rather than a second round trip or the test-only `window.__lockwireLoadCheckPayload`
  * door. */
 async function handleFileOpen(args: unknown): Promise<FileOpenResult> {
+  const mine = beginOpen();
   if (!isRecord(args) || !hasOnlyKeys(args, ["contract"]) || !hasStrings(args, ["contract"])) {
     throw new Error("file:open: invalid request");
   }
-  return openContract((args as ContractPageRequest).contract);
+  return openContract((args as ContractPageRequest).contract, mine);
 }
 
-async function openContract(path: string): Promise<FileOpenResult> {
+// The window keeps only the open that began last and drops an older open's reply, so main records a robot as open
+// only while no newer open has begun: a late reply for the robot the window left must not become the open robot.
+// Every handler that opens a robot takes its ticket here, at the top, before any await (a start or a dialog can run
+// first and finish in any order), and carries it to openContract; a menu open takes its ticket on arrival instead. A refused or cancelled open keeps its ticket
+// unrecorded, as the window drops what it had in flight when that action began.
+let opensBegun = 0;
+const beginOpen = () => ++opensBegun;
 
+async function openContract(path: string, mine: number): Promise<FileOpenResult> {
+  pendingUrdf = null; // the earlier robot's model is not this one's: only a lockfile that opens and names its model (lockedModel) sets it again
   const reply = await runSidecarCommand({ command: "check", args: { contract: path } });
   if (reply.refusal || !reply.payload) {
-    return { opened: true, path, error: reply.refusal ?? "the sidecar returned no payload" };
+    return { opened: true, path, error: reply.refusal ?? "the engine returned no check result" };
   }
   const checked = proMain ? await proValid(proMain.validators.check, reply.payload) : validateCheckPayload(reply.payload);
-  noteOpened(path, checked.robot);
+  if (mine === opensBegun) noteOpened(path, checked.robot);
   return {
     opened: true,
     path,
@@ -524,13 +592,16 @@ async function openContract(path: string): Promise<FileOpenResult> {
 function lockedModel(lock: string): { model?: string } {
   const source = lockSource(lock);
   const model = source && resolve(dirname(lock), source);
-  if (!model || !existsSync(model) || (ownLockfile(model) ?? join(dirname(model), "lockwire.yaml")) !== resolve(lock)) return {};
+  if (!model || !existsSync(model) || !samePlace(ownLockfile(model) ?? join(dirname(model), "lockwire.yaml"), lock)) {
+    pendingUrdf = null;
+    return {};
+  }
   pendingUrdf = model;
   return { model };
 }
 
 // ponytail: reads the first key under `model:` as save_contract writes it; a hand-reordered file is not found.
-function lockSource(lock: string): string | undefined {
+export function lockSource(lock: string): string | undefined {
   try {
     return /^model:\n {2}source: "?([^"\n]+?)"?$/m.exec(readFileSync(lock, "utf8"))?.[1];
   } catch {
@@ -540,15 +611,15 @@ function lockSource(lock: string): string | undefined {
 
 export type StartUrdfResult =
   | { started: false; /** a lockfile was picked: opened and checked, no start */ opened?: FileOpenResult; /** the example's folder, when one was opened */ example?: string }
-  | { started: true; urdf: string; start: import("../shared/api.gen").StartPayload; opened: FileOpenResult; /** the app's own earlier lockfile, removed by the move */ removed?: string };
+  | { started: true; urdf: string; start: import("../shared/api.gen").StartPayload; /** the lockfile sits in its model's own folder (by what the folders point at, not their text) */ beside: boolean; opened: FileOpenResult; /** the app's own earlier lockfile, removed by the move */ removed?: string };
 
 let pendingUrdf: string | null = null;
 
 // Chosen (dialog or drop) path -> lockfile check, or remembered URDF + the start call below.
-async function startFromPath(selected: string): Promise<StartUrdfResult> {
-  if (/\.ya?ml$/i.test(selected)) return { started: false, opened: await openContract(selected) };
+async function startFromPath(selected: string, mine: number): Promise<StartUrdfResult> {
+  if (/\.ya?ml$/i.test(selected)) return { started: false, opened: await openContract(selected, mine) };
   pendingUrdf = selected;
-  return runStart(selected, undefined, ownLockfile(selected));
+  return runStart(selected, undefined, mine, ownLockfile(selected));
 }
 
 /** The lockfile a move put in a folder above the model (its recorded `model.source` is this file), so a
@@ -577,6 +648,7 @@ async function handleStarters(_args: unknown): Promise<StartersPayload["starters
 /** "New robot": a starter (named from the sidecar's own list, never a path) or null for blank. It opens from
  * the app's own data folder (written once, kept after); `copy` asks where to save an editable copy instead. */
 async function handleNewRobot(args: unknown): Promise<StartUrdfResult> {
+  const mine = beginOpen();
   if (!isRecord(args) || !hasOnlyKeys(args, ["starter", "copy"]) || !(args.starter === null || typeof args.starter === "string") ||
       !(args.copy === undefined || typeof args.copy === "boolean")) {
     throw new Error("file:new-robot: expected { starter: string | null, copy?: boolean }");
@@ -595,12 +667,13 @@ async function handleNewRobot(args: unknown): Promise<StartUrdfResult> {
   });
   if (reply.refusal || !reply.payload) throw new Error(reply.refusal ?? "start returned no payload");
   const path = validateStartPayload(reply.payload).path;
-  return { started: false, opened: await openContract(path), ...(args.copy ? {} : { example: dirname(path) }) };
+  return { started: false, opened: await openContract(path, mine), ...(args.copy ? {} : { example: dirname(path) }) };
 }
 
 const DROPPABLE = /\.(urdf|sdf|xacro|xml|mjcf|wbt|proto|ya?ml)$/i;
 
 async function handleOpenDropped(args: unknown): Promise<StartUrdfResult> {
+  const mine = beginOpen();
   if (!isRecord(args) || !hasOnlyKeys(args, ["path"]) || !hasStrings(args, ["path"])) {
     throw new Error("file:open-dropped: expected { path }");
   }
@@ -615,34 +688,47 @@ async function handleOpenDropped(args: unknown): Promise<StartUrdfResult> {
     // missing or unreadable: refused below
   }
   if (!isFile) throw new Error("Can't open that file. It must be an existing file given by its full path.");
-  return startFromPath(path);
+  return startFromPath(path, mine);
 }
 
 /** A menu action that opens a robot: the result (or error) is pushed to the window. */
 async function pushOpened(win: Pick<BrowserWindow, "isDestroyed" | "webContents">, open: () => Promise<StartUrdfResult>): Promise<void> {
   let payload: { result: StartUrdfResult } | { error: string };
   try {
-    payload = { result: await asRequest(open) };
+    payload = { result: await asRequest(async () => arrived(await open())) };
   } catch (error) {
     payload = { error: error instanceof Error ? error.message : String(error) };
   }
   if (!win.isDestroyed()) win.webContents.send(MENU_OPENED_CHANNEL, payload);
 }
 
+// The window counts a menu open when its result arrives (it cannot see when the menu began), so main takes that open's
+// ticket when it sends the result: one that carries an open (checked or refused) is the newest open, as the window
+// will count it; a cancelled chooser or a refused start takes no ticket and leaves an open still in flight alone.
+const ON_ARRIVAL = -1;
+function arrived(result: StartUrdfResult): StartUrdfResult {
+  const opened = result.opened;
+  if (opened?.opened) {
+    beginOpen();
+    if (!("error" in opened)) noteOpened(opened.path, opened.checkPayload.robot);
+  }
+  return result;
+}
+
 type MenuWindow = Pick<BrowserWindow, "isDestroyed" | "webContents">;
 
 /** File > Open Robot...: the same flow as the Open robot button, result pushed to the window. */
-export const openRobotFromMenu = (win: MenuWindow) => pushOpened(win, () => handleStartUrdf(undefined));
+export const openRobotFromMenu = (win: MenuWindow) => pushOpened(win, () => handleStartUrdf(undefined, ON_ARRIVAL));
 
 /** File > Open Recent > a robot. */
-export const openRecentFromMenu = (win: MenuWindow, path: string) => pushOpened(win, () => startFromPath(path));
+export const openRecentFromMenu = (win: MenuWindow, path: string) => pushOpened(win, () => startFromPath(path, ON_ARRIVAL));
 
 /** Edit > Undo / Redo: the sidecar steps the open lockfile, then the window refreshes it in place (APP-3: no reopen, no tab change). */
 export async function stepFromMenu(win: MenuWindow, command: "undo-edit" | "redo-edit"): Promise<void> {
   const contract = currentRobot();
-  if (contract === null) return;
+  if (contract === null || shownRefusalOnly()) return; // only a refusal shows: the lockfile on screen is not the one this would write to
   try {
-    const reply = await runSidecarCommand({ command, args: { contract } });
+    const reply = await ownWrite(() => runSidecarCommand({ command, args: { contract } }));
     if (reply.refusal) throw new Error(reply.refusal);
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
@@ -654,23 +740,23 @@ export async function stepFromMenu(win: MenuWindow, command: "undo-edit" | "redo
   if (!win.isDestroyed()) win.webContents.send(MENU_OPENED_CHANNEL, { stepped: contract });
 }
 
-async function handleStartUrdf(args: unknown): Promise<StartUrdfResult> {
+async function handleStartUrdf(args: unknown, mine = beginOpen()): Promise<StartUrdfResult> {
   let urdf: string;
   let request: StartUrdfRequest | undefined;
   if (args === undefined) {
     const selected = await pickRobot();
     if (selected === null) return { started: false };
-    return startFromPath(selected);
+    return startFromPath(selected, mine);
   } else {
     if (!isRecord(args) || !hasOnlyKeys(args, ["urdf", "expected_revision"]) ||
-        !hasStrings(args, ["urdf", "expected_revision"]) || args.urdf !== pendingUrdf ||
+        !hasStrings(args, ["urdf", "expected_revision"]) || !samePlace(args.urdf as string, pendingUrdf) ||
         !/^[a-f0-9]{64}$/.test(args.expected_revision as string)) {
       throw new Error("file:start-urdf: invalid overwrite request; choose the URDF again");
     }
     request = args as StartUrdfRequest;
     urdf = request.urdf;
   }
-  return runStart(urdf, request, ownLockfile(urdf));
+  return runStart(urdf, request, mine, ownLockfile(urdf));
 }
 
 // The model whose last start could not find its meshes, and its lockfile: the one robot "Choose folder…" may re-start.
@@ -691,10 +777,11 @@ function packageHome(urdf: string, example: string): string | null {
   return null;
 }
 
-async function runStart(urdf: string, request: StartUrdfRequest | undefined, out?: string, from?: string): Promise<StartUrdfResult> {
-  const reply = await runSidecarCommand({ command: "start", args: {
+async function runStart(urdf: string, request: StartUrdfRequest | undefined, mine: number, out?: string, from?: string): Promise<StartUrdfResult> {
+  // a start may rewrite the open lockfile (Update from model file): the app's own write is not an outside edit
+  const reply = await ownWrite(async () => { const r = await runSidecarCommand({ command: "start", args: {
     urdf, ...(request ? { overwrite: true, expected_revision: request.expected_revision } : {}), ...(out ? { out } : {}),
-  } });
+  } }); return r; });
   if (reply.refusal || !reply.payload) throw new Error(reply.refusal ?? "start returned no payload");
   const start = validateStartPayload(reply.payload);
   if (start.written) pendingUrdf = null;
@@ -703,14 +790,17 @@ async function runStart(urdf: string, request: StartUrdfRequest | undefined, out
   const removed = from && from !== start.path && moveAway(from) ? from : undefined;
   const home = start.mesh_gap && !out ? packageHome(urdf, start.mesh_gap.example) : null;
   // Never into another lockfile already there: that one could be a different robot's; the user chooses.
-  if (home && !existsSync(join(home, "lockwire.yaml"))) return runStart(urdf, undefined, join(home, "lockwire.yaml"), start.path);
+  if (home && !existsSync(join(home, "lockwire.yaml"))) return runStart(urdf, undefined, mine, join(home, "lockwire.yaml"), start.path);
   meshUrdf = start.mesh_gap ? urdf : null;
   meshLock = start.mesh_gap ? start.path : null;
-  const extra = removed ? { removed } : {};
+  const extra = { beside: samePlace(dirname(start.path), dirname(urdf)), ...(removed ? { removed } : {}) };
   try {
-    return { started: true, urdf, start, opened: await openContract(start.path), ...extra };
+    return { started: true, urdf, start, opened: await openContract(start.path, mine), ...extra };
   } catch (error) {
     return { started: true, urdf, start, opened: { opened: true, path: start.path, error: String(error) }, ...extra };
+  } finally {
+    // Opening the lockfile already there forgot the model when it names none; the picked one stays. A lock naming a different model keeps that one, so it is not re-locked from another model.
+    if (!start.written && pendingUrdf === null) pendingUrdf = urdf;
   }
 }
 
@@ -726,6 +816,7 @@ function moveAway(path: string): boolean {
 /** Meshes not found: the user names the robot's package folder (native dialog, never a renderer
  * path) and the lockfile is started there, so the meshes sit inside the folder it pins them to. */
 async function handleChoosePackageFolder(_args: unknown): Promise<StartUrdfResult> {
+  const mine = beginOpen();
   const urdf = meshUrdf;
   if (urdf === null) throw new Error("file:choose-package-folder: no robot is missing meshes");
   const result = await dialog.showOpenDialog({ title: "Choose the robot's package folder", properties: ["openDirectory"] });
@@ -741,7 +832,7 @@ async function handleChoosePackageFolder(_args: unknown): Promise<StartUrdfResul
   if (!isDir || rel.startsWith("..") || isAbsolute(rel)) {
     throw new Error("Choose the folder that holds the robot's model file and its meshes.");
   }
-  return runStart(urdf, undefined, join(folder, "lockwire.yaml"), meshLock ?? undefined);
+  return runStart(urdf, undefined, mine, join(folder, "lockwire.yaml"), meshLock ?? undefined);
 }
 
 /**
@@ -757,10 +848,13 @@ const HANDLERS = {
   "contract:undo": handleContractUndo,
   "contract:probe": handleProbe,
   "contract:page": handleContractPage,
+  "contract:shown": handleContractShown,
   "contract:declare-form": handleDeclareForm,
   "contract:what-if": handleWhatIf,
   "contract:swap-preview": handleSwapPreview,
   "contract:plan": handlePlan,
+  "contract:plan-start": handlePlanStart,
+  "contract:upgrade-copy": handleUpgradeCopy,
   "contract:diff": handleDiff,
   "contract:history": handleHistory,
   "robot:command": handleRobotCommand,

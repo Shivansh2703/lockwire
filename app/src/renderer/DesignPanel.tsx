@@ -19,12 +19,13 @@ import * as THREE from "three";
 import type { AddPartPayload, CheckPayload, PagePayload, RobotJoint, RobotLink, RobotParam, SceneLabel, ScenePart as ApiScenePart } from "../shared/api.gen";
 import { useScene } from "./scene/Canvas";
 import { isMovable, isPosed, useViewState } from "./scene/viewState";
-import { DesignControls, EditKeys, TipReadout, type DeleteTarget, type DesignEditReply, type DesignEditRequest } from "./DesignControls";
+import { DesignControls, EditKeys, TipReadout, type DeleteTarget, type DesignDraft, type DesignEditReply, type DesignEditRequest } from "./DesignControls";
 import { CalloutLayer, type CalloutAnchor } from "./scene/CalloutLayer";
 import { activeCamera, headroomText, supportPolygonObject } from "./scene/buildScene";
 import { Icon } from "./kit/icons";
 import { limbOf } from "./kit/limb";
 import { Button, Disclosure, EmptyState, Field, IconButton, Inspector, Jumper, Notice, Panel, PartTree, PillTabs, Figure, type Status } from "./kit";
+import { RefusalNotice } from "./RefusalNotice";
 import type { OnJump } from "./jump";
 import { highlightsFromCards, readThemeColors } from "./scene/robotScene";
 import { LENS_IDS, type LensedPart } from "./scene/lenses";
@@ -139,6 +140,8 @@ function toPackedVectors(packed: {
 export function toScenePart(part: ApiScenePart): ScenePart & LensedPart {
   return {
     id: part.id,
+    node: part.node,
+    mount_frame: part.mount_frame,
     positions: toPackedVectors(part.positions),
     normals: part.normals ? toPackedVectors(part.normals) : undefined,
     indices: part.indices,
@@ -168,6 +171,8 @@ function PrintPart({ contract, link, hasShape }: { contract: string; link: strin
 
 const linksOf = (payload: Payload): string[] => [...new Set([...(payload && "links" in payload ? payload.links.map((l) => l.name) : []), ...jointsOf(payload).flatMap((j) => [j.parent, j.child])])];
 export const jointsOf = (payload: Payload): RobotJoint[] => (payload && "joints" in payload ? payload.joints : []);
+/** The joints that close a loop: drawn and clickable, but never in the tree, never posed, never moved from here. */
+const closingOf = (payload: Payload): RobotJoint[] => (payload && "closing_joints" in payload ? payload.closing_joints ?? [] : []);
 
 const STATE: Record<ApiScenePart["state"], Status> = { fault: "bad", warn: "warn", affected: "muted", ok: "go", unchecked: "muted", plain: "muted" };
 const UNIT = { revolute: "rad", continuous: "rad", prismatic: "m" } as Record<string, string>;
@@ -469,7 +474,7 @@ function MassParts({ masses, edit, materials = [], compares = [], page }: { page
           ))}
         </Disclosure>
       )}
-      {refusal && <Notice kind="error">{refusal}</Notice>}
+      {refusal && <RefusalNotice>{refusal}</RefusalNotice>}
     </div>
   );
 }
@@ -637,6 +642,9 @@ type DesignPanelProps = {
   onPlace?: (device: string, frame: string) => Promise<string | null>;
   /** A Part Swap was written from a rotary joint: re-check. */
   onSwapped?: (lines: string[]) => void;
+  /** Unsaved placement input kept for this robot above the panel, and the callback the form reports to when it goes away. */
+  draft?: Record<string, DesignDraft>;
+  onKeepDraft?: (target: string, draft: DesignDraft | null) => void;
 };
 
 function DesignPanelBody({
@@ -650,6 +658,8 @@ function DesignPanelBody({
   onJump,
   onPlace,
   onSwapped,
+  draft,
+  onKeepDraft,
 }: DesignPanelProps & { deleteTargetRef: { current: DeleteTarget | null } }) {
   const [placeRefusal, setPlaceRefusal] = useState<string | null>(null);
   const [swapJoint, setSwapJoint] = useState<string | null>(null);
@@ -740,7 +750,9 @@ function DesignPanelBody({
   const listRow = rows.find((r) => r.sels?.includes(selectedPartId ?? ""));
   const listBase = listRow?.name.replace(/ ×\d+$/, "");
   const listName = listRow && listBase ? (listRow.group?.id.startsWith("limb:") ? `${listRow.group.label} · ${listBase}` : listBase) : part?.name;
-  const joint = part ? undefined : jointsOf(payload).find((candidate) => candidate.name === selectedPartId);
+  const treeJoint = part ? undefined : jointsOf(payload).find((candidate) => candidate.name === selectedPartId);
+  const closing = part || treeJoint ? undefined : closingOf(payload).find((candidate) => candidate.name === selectedPartId);
+  const joint = treeJoint ?? closing; // a closing joint's card reads like a tree joint's, minus what would act on the tree (pose, move, swap, delete, print)
   const carrier = joint ? undefined : part && jointsOf(payload).find((j) => j.child === part.node); // a mesh robot's part is the link its joint moves
   const isRoot = !part && !joint && !!selectedPartId && rootLinksOf(payload).some((r) => r.id === selectedPartId); // listed, never deleted or moved from here
   const unit = joint ? UNIT[joint.type] : undefined;
@@ -809,19 +821,19 @@ function DesignPanelBody({
     return <>{mass}{jointsOf(payload).some(isMovable) && <Panel title="Pose"><PoseControls joints={jointsOf(payload)} /></Panel>}{analysis}</>;
   }
   // `move` SETS a link's or device's position, so the typed move needs where it sits now: a device's mount_xyz, or the joint origin that places the link (a joint row edits its child link).
-  const mover = joint ?? carrier;
+  const mover = closing ? undefined : joint ?? carrier;
   const refDevice = payload && "faces" in payload ? payload.faces.reference.devices.find((d) => d.id === selectedPartId) : undefined;
   const moveFrom = (refDevice?.mount_mm ?? mover?.origin_mm) as [number, number, number] | undefined;
   const moveTarget = joint ? joint.child : selectedPartId;
   // What Delete removes: a joint row is the part it carries (its child link), a device (placed, unplaced or wired) is a device, a known link is a link; anything else sends nothing.
   const isDevice = !!refDevice || !!unplaced || part?.group?.kind === "device" || !!(payload && "wiring_devices" in payload && payload.wiring_devices?.some((d) => d.id === selectedPartId));
   const deleteLabel = listName ?? joint?.child_name ?? selectedPartId ?? "";
-  deleteTargetRef.current = joint ? { kind: "link", name: joint.child, label: deleteLabel }
+  deleteTargetRef.current = closing ? null : joint ? { kind: "link", name: joint.child, label: deleteLabel }
     : selectedPartId && isDevice ? { kind: "device", name: selectedPartId, label: deleteLabel }
       : selectedPartId && !isRoot && linksOf(payload).includes(selectedPartId) ? { kind: "link", name: selectedPartId, label: deleteLabel } : null;
   const canSwap = !!(contract && expectedRevision && onSwapped);
   // Print this part: the link the selection stands for, and whether the payload draws a shape for it.
-  const printLink = joint?.child ?? carrier?.child ?? (selectedPartId && linksOf(payload).includes(selectedPartId) ? selectedPartId : null);
+  const printLink = closing ? null : joint?.child ?? carrier?.child ?? (selectedPartId && linksOf(payload).includes(selectedPartId) ? selectedPartId : null);
   const printShape = !!printLink && (!!payload && "links" in payload && payload.links.some((l) => l.name === printLink && (l.solids?.length ?? 0) > 0) || !!scenePayload?.parts.some((p) => p.node === printLink && p.positions.data));
   if (swapJoint && canSwap) {
     return <SwapPanel contract={contract!} revision={expectedRevision!} joint={swapJoint} onClose={() => setSwapJoint(null)} onApplied={(lines) => { setSwapJoint(null); onSwapped!(lines); }} />;
@@ -832,14 +844,14 @@ function DesignPanelBody({
         <div className="design-face">
           <>
           {details.length > 0 && <Inspector rows={details} />}
-          {(joint ?? carrier) && <TipReadout joint={(joint ?? carrier)!} />}
-          <PoseControls joints={jointsOf(payload)} selected={joint ?? carrier} />
-          {canSwap && joint && (joint.type === "revolute" || joint.type === "continuous") && (
-            <Button variant="secondary" onClick={() => setSwapJoint(joint.name)}>Swap servo</Button>
+          {!closing && (joint ?? carrier) && <TipReadout joint={(joint ?? carrier)!} />}
+          <PoseControls joints={jointsOf(payload)} selected={closing ? undefined : joint ?? carrier} noteOnly={!!closing} />
+          {canSwap && treeJoint && (treeJoint.type === "revolute" || treeJoint.type === "continuous") && (
+            <Button variant="secondary" onClick={() => setSwapJoint(treeJoint.name)}>Swap servo</Button>
           )}
           {contract && printLink && <PrintPart contract={contract} link={printLink} hasShape={printShape} />}
           <Disclosure summary="Details"><Inspector rows={more} /></Disclosure>
-          {!groupHead && !isRoot && contract && expectedRevision && onEdit && onReopen && onPayload && (
+          {!groupHead && !isRoot && !closing && contract && expectedRevision && onEdit && onReopen && onPayload && (
             <Disclosure summary="Edit placement" open={unplaced ? true : undefined}>
               {part?.group.kind === "device" && onPlace && (
                 !scenePayload && linksOf(payload).length === 0 ? <p>This robot has no 3D model yet, so there is nothing to place this on.</p> : (
@@ -848,11 +860,14 @@ function DesignPanelBody({
                     <option value="">Pick a frame</option>
                     {linksOf(payload).map((l) => <option key={l} value={l}>{l}</option>)}
                   </Field>
-                  {placeRefusal && <Notice kind="error">{placeRefusal}</Notice>}
+                  {placeRefusal && <RefusalNotice>{placeRefusal}</RefusalNotice>}
                 </>
                 )
               )}
               <DesignControls
+                key={contract}
+                draft={draft?.[moveTarget ?? ""]}
+                onKeepDraft={onKeepDraft}
                 contract={contract}
                 expectedRevision={expectedRevision}
                 selectedPartId={moveTarget}

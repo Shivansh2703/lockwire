@@ -3,6 +3,7 @@ caught, and the clean contract produces zero findings (false-positive budget).""
 
 from math import pi
 import math
+import re
 import shutil
 from pathlib import Path
 from typing import Any, get_type_hints
@@ -61,6 +62,7 @@ from lockwire.checks import (
 from lockwire.report import CGReport, Finding, RecordReport, render, verdict
 from lockwire.scene import Scene, ScenePart
 from lockwire.schema import (
+    Tolerance,
     Belt,
     Pulley,
     Topology,
@@ -1340,6 +1342,15 @@ def test_zero_joint_effort_limit_is_flagged_not_passed(clean_contract):
     assert "unset (0)" in findings[0].observed
 
 
+def test_passive_pin_advice_leaves_the_device_site_sentence_alone(clean_contract):
+    from lockwire.checks import check_torque_budgets
+
+    clean_contract.model.joints[0].limits.effort = 0.0
+    (f,) = check_torque_budgets(clean_contract)
+    assert f.quantity.endswith("/drives_joint")
+    assert f.action == "set the joint effort limit from the datasheet"
+
+
 def test_zero_effort_warns_on_fresh_check_without_actuator(clean_contract):
     """No declared actuator needed; a bare model joint with effort 0 warns."""
     for d in clean_contract.devices:
@@ -1350,6 +1361,20 @@ def test_zero_effort_warns_on_fresh_check_without_actuator(clean_contract):
     assert [(f.severity, f.quantity) for f in found] == [
         ("warning", f"model/joints/{name}/limits/effort")
     ]
+
+
+@pytest.mark.parametrize("effort", [0.0, -1.0])
+def test_zero_effort_on_a_fixed_joint_gets_no_warning(clean_contract, effort):
+    """A fixed joint carries no torque, so an unset (0) or invalid (negative) effort is no warning."""
+    for d in clean_contract.devices:
+        d.drives_joint = None
+    joint = clean_contract.model.joints[0]
+    joint.limits.effort = effort
+    assert joint.type == "revolute"  # the revolute joint still warns (test above)
+    assert [f for f in run_record_checks(clean_contract) if "torque is not checked" in f.observed]
+    joint.type = "fixed"
+    found = [f for f in run_record_checks(clean_contract) if "torque is not checked" in f.observed]
+    assert found == []
 
 
 def test_zero_effort_with_actuator_warns_once(clean_contract):
@@ -2081,6 +2106,84 @@ def test_urdf_drift_added_link_names_the_link(tmp_path, testbot_urdf):
     assert "link added" in finding.observed
 
 
+def _drift_note(tmp_path, testbot_urdf, *edits, unrecorded=None, lock=None):
+    """The note lines and findings of the drift check on an edited copy of the test URDF."""
+    urdf = tmp_path / "robot.urdf"
+    urdf.write_text(testbot_urdf.read_text())
+    contract = Contract(robot=RobotInfo(name="testbot"), model=parse_urdf(urdf))
+    for link in contract.model.links:
+        if link.name == unrecorded:
+            link.mass = None
+    if lock:
+        lock(contract)
+    text = testbot_urdf.read_text()
+    for old, new in edits:
+        text = text.replace(old, new)
+    urdf.write_text(text)
+    scores = _ScoreBook()
+    findings = check_urdf_drift(contract, scores=scores)
+    assert [f.model_dump() for f in findings] == [
+        f.model_dump() for f in check_urdf_drift(contract)
+    ]  # the note changes no finding
+    return scores.notes, findings
+
+
+_LIMIT = ('upper="1.57" effort="8"', 'upper="1.2" effort="8"')
+_MASS = ('<mass value="1.2"/>', '<mass value="2.2"/>')
+
+
+def test_structure_change_says_link_values_were_not_compared(tmp_path, testbot_urdf):
+    notes, findings = _drift_note(tmp_path, testbot_urdf, _LIMIT)
+    assert len(findings) == 1 and findings[0].severity == "violation"
+    assert len(notes) == 1 and "were not compared because the model's structure changed" in notes[0]
+    assert "mass of link" not in notes[0]  # no mass changed: nothing to name
+    notes, _ = _drift_note(tmp_path, testbot_urdf, ("</robot>", '<link name="x"/></robot>'))
+    assert len(notes) == 1 and "not compared" in notes[0]
+    assert _drift_note(tmp_path, testbot_urdf)[0] == []  # nothing changed: no note
+
+
+def test_limit_change_names_the_changed_mass_only(tmp_path, testbot_urdf):
+    notes, _ = _drift_note(tmp_path, testbot_urdf, _LIMIT, _MASS)
+    assert "mass of link base_link: locked 1.2 kg, now 2.2 kg." in notes[0]
+    assert "leg_link" not in notes[0] and "inertia:" not in notes[0]
+    # a mass change beside an added link is not the limit-only case: not named
+    added = ("</robot>", '<link name="x"/></robot>')
+    assert "mass of link" not in _drift_note(tmp_path, testbot_urdf, added, _MASS)[0][0]
+    # the lock never recorded base_link's mass: no value is printed for it
+    unrecorded = _drift_note(tmp_path, testbot_urdf, _LIMIT, _MASS, unrecorded="base_link")
+    assert "mass of link" not in unrecorded[0][0]
+
+
+def test_mass_named_only_when_nothing_but_limits_changed(tmp_path, testbot_urdf):
+    more = {
+        "parent": ('<parent link="base_link"/>\n    <child link="leg_link"/>',
+                   '<parent link="sensor_mount"/>\n    <child link="leg_link"/>'),
+        "axis": ('<axis xyz="0 1 0"/>', '<axis xyz="1 0 0"/>'),
+        "type": ('<joint name="hip" type="revolute">', '<joint name="hip" type="prismatic">'),
+        "origin": ('xyz="0.1 0.0 -0.02"', 'xyz="0.2 0.0 -0.02"'),
+    }
+    for what, edit in more.items():
+        notes, _ = _drift_note(tmp_path, testbot_urdf, _LIMIT, _MASS, edit)
+        assert len(notes) == 1 and "not compared" in notes[0], what
+        assert "mass of link" not in notes[0], what
+
+
+def test_mass_inside_tolerance_band_is_not_named(tmp_path, testbot_urdf):
+    def band(contract):
+        link = next(k for k in contract.model.links if k.name == "base_link")
+        link.mass_tolerance = Tolerance(rel_pct=10)
+
+    near = ('<mass value="1.2"/>', '<mass value="1.25"/>')
+    assert "mass of link" not in _drift_note(tmp_path, testbot_urdf, _LIMIT, near, lock=band)[0][0]
+    assert "mass of link base_link" in _drift_note(tmp_path, testbot_urdf, _LIMIT, _MASS, lock=band)[0][0]
+
+
+def test_mass_note_prints_two_different_numbers(tmp_path, testbot_urdf):
+    close = ('<mass value="1.2"/>', '<mass value="1.2000015"/>')
+    note = _drift_note(tmp_path, testbot_urdf, _LIMIT, close)[0][0]
+    assert "locked 1.2 kg, now 1.2000015 kg" in note
+
+
 def test_urdf_drift_joint_moved_with_no_recorded_joints_says_so(tmp_path, testbot_urdf):
     """A v0.1 contract (no `joints[]` recorded) still detects a moved joint via the
     hash, but can't name it — the finding must say joints aren't recorded rather
@@ -2099,7 +2202,7 @@ def test_urdf_drift_joint_moved_with_no_recorded_joints_says_so(tmp_path, testbo
 
     findings = check_urdf_drift(contract)
     assert len(findings) == 1
-    assert "joints not recorded in this contract" in findings[0].observed
+    assert "joints not recorded in this lockfile" in findings[0].observed
 
 
 def test_urdf_drift_absent_urdf_is_not_scored(tmp_path, testbot_urdf):
@@ -3337,7 +3440,7 @@ def test_check_scene_placement_flags_scene_only_id(clean_contract):
     unclaimed = [f for f in findings if f.quantity == "scene/dev.foreign.gizmo/unclaimed"]
     assert len(unclaimed) == 1
     assert unclaimed[0].severity == "not_scored"
-    assert unclaimed[0].observed == "the model has a part the contract doesn't name"
+    assert unclaimed[0].observed == "the model has a part the lockfile doesn't name"
 
 
 def test_check_scene_placement_scores_records_pair_up(clean_contract):
@@ -3866,13 +3969,15 @@ def test_gravity_reach_payload_tips_a_limit_the_unloaded_arm_holds(clean_contrac
     assert float(f.observed.split()[0]) == pytest.approx(14.715, abs=0.01)
 
 
-def test_check_on_closed_chain_returns():
+def test_check_on_closed_chain_returns(tmp_path):
     """`lockwire check` ends and names the loop; the cap keeps the slot unhung."""
     import subprocess
     import sys
     from pathlib import Path
 
-    fx = str(Path(__file__).parent / _FOURBAR)
+    from conftest import lockfile_only
+
+    fx = str(lockfile_only(Path(__file__).parent / _FOURBAR, tmp_path))
     r = subprocess.run(
         [sys.executable, "-m", "lockwire", "check", fx], capture_output=True, text=True, timeout=30
     )
@@ -4497,7 +4602,12 @@ def test_pre_05_lock_of_an_empty_axis_warns_loads_and_upgrades_with_a_notice(tmp
     model.joints[0].axis = (0.0, 0.0, 1.0)
     model.structure_hash = _model_structure_hash(model.links, model.joints)
     old = tmp_path / "old.yaml"
-    save_contract(Contract(schema_version="0.4", robot=RobotInfo(name="r"), model=model), old)
+    def as_written_by_0_5_3(version):  # save_contract now writes 0.8: put back what an old lock looked like
+        save_contract(Contract(schema_version=version, robot=RobotInfo(name="r"), model=model), old)
+        text = old.read_text().replace("schema_version: '0.8'", f"schema_version: '{version}'")
+        old.write_text(text.removesuffix("lockfile_end: complete\n"))
+
+    as_written_by_0_5_3("0.4")
     (f,) = check_urdf_drift(load_contract(old))
     assert f.severity == "warning" and f.observed.endswith("reads 1 0 0: joint j")
     raw = old.read_bytes()
@@ -4508,7 +4618,7 @@ def test_pre_05_lock_of_an_empty_axis_warns_loads_and_upgrades_with_a_notice(tmp
     (f,) = check_urdf_drift(load_contract(tmp_path / "new.yaml"))
     assert f.severity == "violation" and "axis changed" in f.observed
     for version in ("0.5", "0.6"):  # 0.5 already read <axis/> as 1 0 0: drift, not legacy
-        save_contract(Contract(schema_version=version, robot=RobotInfo(name="r"), model=model), old)
+        as_written_by_0_5_3(version)
         (f,) = check_urdf_drift(load_contract(old))
         assert f.severity == "violation" and "axis changed" in f.observed
 
@@ -5147,20 +5257,62 @@ def _tippy(boom_x: float):
     return contract
 
 
-def test_tip_over_outside_polygon_is_a_violation_and_check_exits_1():
+def test_tip_over_outside_polygon_is_a_violation_and_check_exits_1(tmp_path):
+    from conftest import lockfile_only
     from typer.testing import CliRunner
 
     from lockwire.cli import app
 
     (f,) = check_tip_over(_tippy(0.5))
     assert (f.severity, f.advice_unsourced) == ("violation", False)
-    assert CliRunner().invoke(app, ["check", str(TIPPING)]).exit_code == 1
+    assert CliRunner().invoke(app, ["check", str(lockfile_only(TIPPING, tmp_path))]).exit_code == 1
 
 
 def test_tip_over_inside_polygon_reports_unsourced_margin_that_never_fails():
     (f,) = check_tip_over(_tippy(0.0))
     assert (f.severity, f.advice_unsourced) == ("warning", True)
     assert "tip margin" in f.observed
+
+
+def _with_device(contract, dev_id, mass_kg, frame, xyz=None):
+    from lockwire.schema import DeviceInstance, Physical
+
+    kw: dict[str, Any] = {"mount_frame": frame}
+    if mass_kg is not None:
+        kw["mass"] = {"value": mass_kg, "unit": "kg"}
+    if xyz is not None:
+        kw["mount_xyz"] = [{"value": v, "unit": "m"} for v in xyz]
+    contract.devices.append(
+        DeviceInstance(id=dev_id, model="m", owner="o", physical=Physical(**kw))
+    )
+    return contract
+
+
+def test_tip_over_counts_a_heavy_device_out_past_the_wheels():
+    """Stable on link masses alone; a 4 kg battery 0.5 m ahead of the base tips it, and says so."""
+    assert check_tip_over(_tippy(0.0))[0].severity == "warning"
+    contract = _with_device(_tippy(0.0), "dev.battery", 4, "base_link", (0.5, 0, 0.2))
+    (f,) = check_tip_over(contract)
+    assert (f.severity, "it tips (includes 1 device masses (4 kg))" in f.observed) == ("violation", True)
+
+
+def test_tip_over_a_low_heavy_device_pulls_the_com_back_inside():
+    """The boom alone tips the robot; a 20 kg battery behind the wheels brings the CoM back in."""
+    assert check_tip_over(_tippy(0.5))[0].severity == "violation"
+    contract = _with_device(_tippy(0.5), "dev.battery", 20, "base_link", (-0.1, 0, 0))
+    (f,) = check_tip_over(contract)
+    assert f.severity == "warning" and "includes 1 device masses (20 kg)" in f.observed
+
+
+def test_tip_over_names_devices_it_could_not_count_beside_the_ones_it_did():
+    plain = check_tip_over(_tippy(0.0))[0].observed
+    contract = _with_device(_tippy(0.0), "dev.nomass", None, "base_link")
+    _with_device(contract, "dev.lost", 1, "nowhere")
+    assert check_tip_over(contract)[0].observed == plain  # nothing counted: the line a lock holds is unchanged
+    _with_device(contract, "dev.battery", 1, "base_link", (0, 0, 0.1))
+    observed = check_tip_over(contract)[0].observed
+    assert "device masses" not in plain
+    assert "includes 1 device masses (1 kg); 2 device masses not counted: dev.nomass (no mass), dev.lost (frame 'nowhere' is not a link)" in observed
 
 
 def test_tip_over_ignores_a_com_that_is_high_but_inside():
@@ -5174,6 +5326,21 @@ def test_tip_over_names_given_contacts_not_the_name_guess():
     (f,) = check_tip_over(contract, contacts=["wheel_left", "wheel_right"])  # a segment
     assert f.severity == "not_scored"
     assert check_tip_over(contract)[0].severity == "violation"
+
+
+def test_tip_over_scores_castor_spelling_like_caster():
+    def run(word, boom_x):
+        contract = _tippy(boom_x)
+        for link in contract.model.links:
+            link.name = link.name.replace("caster", word)
+            link.frame = link.name
+        for joint in contract.model.joints:
+            joint.child = joint.child.replace("caster", word)
+        return [(f.severity, f.observed.replace(word, "caster")) for f in check_tip_over(contract)]
+
+    for boom_x, severity in ((0.0, "warning"), (0.5, "violation")):
+        got = run("castor", boom_x)
+        assert got == run("caster", boom_x) and got[0][0] == severity
 
 
 def test_tip_over_no_contacts_emits_nothing():
@@ -5253,6 +5420,63 @@ def test_hold_torque_without_a_plan_emits_nothing():
     assert check_hold_torque(_arm_contract(5.0), None) == []
 
 
+def _mount(c, kg=20.0, frame="l1", xyz=(0.3, 0, 0)):
+    from lockwire.schema import DeviceInstance, Physical
+
+    phys = {"mass": {"value": kg, "unit": "kg"} if kg else None}
+    if frame:
+        phys["mount_frame"] = frame
+        phys["mount_xyz"] = [{"value": v, "unit": "m"} for v in xyz]
+    c.devices = [DeviceInstance(id="dev.bat", model="m", owner="x", physical=Physical(**phys))]
+    return c
+
+
+def test_hold_torque_counts_a_mounted_device_like_the_reach_check():
+    from lockwire.checks import check_gravity_reach
+    from lockwire.plan import Plan, Segment
+
+    plan = Plan(segments=[Segment(name="reach", pose={"shoulder": 0.0})])
+    assert check_hold_torque(_arm_contract(12.0), plan) == []  # 9.81 N*m: the link alone fits
+    (f,) = check_hold_torque(_mount(_arm_contract(12.0)), plan)  # + 20 kg x 0.3 m: 68.67 N*m
+    assert f.observed.startswith("68.67 N*m")
+    (r,) = check_gravity_reach(_mount(_arm_contract(12.0)))
+    assert r.observed.startswith("68.67 N*m")  # the same number the reach check prints
+
+
+def test_standing_weight_counts_a_mounted_device_and_agrees_with_the_sweep(tmp_path):
+    from lockwire.checks import _standing_rows
+    from lockwire.schema import SupportContact
+    from tests.test_standing import _open_quadruped, _rows
+
+    contract, where = _open_quadruped(tmp_path, base_x=0.05)  # CoM over the feet's middle
+    contract.contacts = [
+        SupportContact(link=f"shin_{n}", xyz=(0.05, 0, -0.1)) for n in ("fl", "fr", "hl", "hr")
+    ]
+    assert _standing_rows(contract)[0] == pytest.approx(5.2 * 9.81)  # links only
+    _mount(contract, kg=20.0, frame="base", xyz=(0.05, 0, 0))
+    weight, n, rows = _standing_rows(contract)
+    assert weight == pytest.approx(25.2 * 9.81)  # was 51.0 N before the fix
+    sweep = _rows(run_record_checks(contract, contract_path=where), "hip_fl")["all_feet"]
+    # equal share vs the sweep's CoM share, and the sweep's shin weight term: ~1 % apart here
+    assert dict((j, t) for j, t, *_ in rows)["hip_fl"] == pytest.approx(sweep["at_file_nm"], rel=0.03)
+
+
+@pytest.mark.parametrize(
+    "kw", [{"kg": 0}, {"frame": None}, {"frame": "ghost"}], ids=["no-mass", "no-frame", "not-a-link"]
+)
+def test_a_device_without_mass_or_link_mount_changes_neither_line(kw):
+    from lockwire.checks import _standing_rows
+    from lockwire.plan import Plan, Segment
+
+    plan = Plan(segments=[Segment(name="reach", pose={"shoulder": 0.0})])
+    leg = _leg_contract([{"link": "foot", "xyz": [0.2, 0, 0]}])
+    before = _standing_rows(leg)
+    assert _standing_rows(_mount(leg, frame=kw.get("frame", "foot"), kg=kw.get("kg", 20.0))) == before
+    arm = lambda: _arm_contract(5.0)  # noqa: E731
+    base = check_hold_torque(arm(), plan)
+    assert check_hold_torque(_mount(arm(), **kw), plan) == base
+
+
 def _brownout_lock(
     tmp_path, *, wire_m=6.6, servo="dynamixel.xl330-m077", extra_rail="", battery=""
 ):
@@ -5263,7 +5487,7 @@ def _brownout_lock(
     )
     zero = "'" + "0" * 64 + "'"
     model = (
-        f"model:\n  source: bo.urdf\n  source_sha256: {zero}\n  structure_hash: {zero}\n  links:\n"
+        f"model:\n  source: lockfile\n  source_sha256: {zero}\n  structure_hash: {zero}\n  links:\n"
     )
     model += "  - {name: base, mass: {value: 1, unit: kg}}\n"
     model += "".join(f"  - {{name: l{i}, mass: {{value: 1, unit: kg}}}}\n" for i in range(4))
@@ -6214,6 +6438,7 @@ def test_leg_that_passes_hanging_fails_standing():
     (warn, note) = check_standing_load(c)  # 10.1 kg x 9.81 on a 0.2 m reach: 19.8 N*m
     assert (warn.severity, warn.quantity) == ("warning", "model/joints/hip/standing_torque")
     assert (note.advice_unsourced, "equally over 1 contacts" in note.observed) == (True, True)
+    assert "root link world" not in warn.action + note.action  # declared contacts: no world rule
 
 
 def test_hexapod_standing_margins_are_reported_per_joint():
@@ -6227,7 +6452,7 @@ def test_hexapod_standing_margins_are_reported_per_joint():
         if k.name.endswith("tibia")
     ]
     (note,) = check_standing_load(c)  # nothing over its 2.94 N*m servo peak
-    assert "front-left-femur-servo 0.64/2.94 N*m (+2.30)" in note.observed
+    assert "front-left-femur-servo 0.96/2.94 N*m (+1.98)" in note.observed  # 0.64 before the 0.99 kg of mounted servos counted
     assert "front-left-coxa-servo 0.00/2.94" in note.observed
 
 
@@ -6266,7 +6491,7 @@ def test_gaugeless_signal_wire_runs_clean_everywhere(tmp_path):
         },
     ]
     path = tmp_path / "c.yaml"
-    path.write_text(yaml.safe_dump(d))
+    path.write_text(yaml.safe_dump(d, sort_keys=False))
     runner, out = CliRunner(), tmp_path / "r.html"
     results = [
         runner.invoke(app, ["check", str(path), "--json", str(tmp_path / "f.json")]),
@@ -6368,11 +6593,14 @@ def test_belt_unknown_profile_and_no_belts_emit_nothing(clean_contract):
     assert check_belt_length(clean_contract) == []
 
 
-def test_relock_hint_keeps_url_slashes_and_local_paths():
+def test_relock_hint_keeps_url_slashes_and_local_paths(tmp_path):
+    from conftest import with_web_link_model
+
     from lockwire import checks
     from lockwire.schema import load_contract
 
-    c = load_contract(Path(__file__).parent.parent / "src/lockwire/examples/quadruped/contract.yaml")
+    shutil.copy(Path(__file__).parent.parent / "src/lockwire/examples/quadruped/contract.yaml", tmp_path / "c.yaml")
+    c = load_contract(with_web_link_model(tmp_path / "c.yaml"))  # a lock whose model is a web link
     cmd = checks.check_limit_unit_traps(c)[0].next_command
     assert "start https://raw.githubusercontent.com/" in cmd
     assert " start a/b.urdf --force" in checks._relock_command(Path("a/b.urdf"), None)
@@ -6572,3 +6800,225 @@ def test_example_lines_name_the_axis_units_and_where_ambient_goes(tmp_path, monk
     assert "ambient temperature (the robot, declared on any one device)" in out
     assert "How: lockwire declare ap.yaml devices/dev.servo.shoulder/thermal/ambient" in out
     assert out.count("lockwire declare ap.yaml devices/dev.servo.shoulder/thermal/ambient") == 1  # printed once
+
+
+# ---- 054-41: a declared enforcement is not structure drift
+
+_ENF_FIELDS = ("lower", "upper", "effort", "velocity")
+_ENF_URDF = """<robot name="r"><link name="a"/><link name="b"/><link name="c"/>
+<joint name="j1" type="revolute"><parent link="a"/><child link="b"/><axis xyz="0 0 1"/>
+<limit lower="-1.0" upper="1.0" effort="10" velocity="2"/></joint>
+<joint name="j2" type="revolute"><parent link="b"/><child link="c"/><axis xyz="0 0 1"/>
+<limit lower="-1.0" upper="1.0" effort="10" velocity="2"/></joint></robot>"""
+
+
+def _enf_lock(tmp_path):
+    from typer.testing import CliRunner
+    from lockwire.cli import app
+
+    (tmp_path / "robot.urdf").write_text(_ENF_URDF)
+    lock = tmp_path / "lockwire.yaml"
+    runner = CliRunner()
+    runner.invoke(app, ["start", str(tmp_path / "robot.urdf"), "--out", str(lock), "--no-check"])
+    return runner, app, lock
+
+
+def _enf_declare(runner, app, lock, joint, field):
+    path = f"model/joints/{joint}/limits/{field}_enforced_by"
+    args = ["declare", str(lock), path, "driver", "--source", "s", "--witness", "sam"]
+    assert runner.invoke(app, args).exit_code == 0
+
+
+@pytest.mark.parametrize("field", _ENF_FIELDS)
+def test_enforcement_is_not_drift(tmp_path, field):
+    runner, app, lock = _enf_lock(tmp_path)
+    assert runner.invoke(app, ["check", str(lock)]).exit_code == 0
+    _enf_declare(runner, app, lock, "j1", field)
+    assert f"{field}_enforced_by" in lock.read_text()
+    after = runner.invoke(app, ["check", str(lock)])
+    assert after.exit_code == 0 and "structure_hash" not in after.output, after.output
+
+
+@pytest.mark.parametrize("field,new", [("lower", "-0.5"), ("upper", "1.5"), ("effort", "12"), ("velocity", "3")])
+def test_enforcement_is_not_drift_but_a_real_change_is_caught_and_named(tmp_path, field, new):
+    runner, app, lock = _enf_lock(tmp_path)
+    for f in _ENF_FIELDS:
+        _enf_declare(runner, app, lock, "j1", f)
+    model = tmp_path / "robot.urdf"
+    head, tail = model.read_text().split('name="j2"')
+    tail = re.sub(rf'{field}="[^"]*"', f'{field}="{new}"', tail, count=1)
+    model.write_text(head + 'name="j2"' + tail)
+    run = runner.invoke(app, ["check", str(lock)])
+    assert run.exit_code == 1 and "joint moved: j2 (limits changed)" in run.output, run.output
+    assert "j1" not in run.output.split("joint moved:")[1]
+
+
+def test_a_changed_limit_prints_old_and_new_values_and_observed_is_unchanged(tmp_path):
+    import json
+
+    runner, app, lock = _enf_lock(tmp_path)
+    model = tmp_path / "robot.urdf"
+    text = model.read_text().replace('upper="1.0" effort="10"', 'upper="0.8" effort="7"', 1)
+    model.write_text(text)
+    run = runner.invoke(app, ["check", str(lock)])
+    flat = " ".join(run.output.split())
+    assert "j1 limits: upper: was 1 rad, now 0.8 rad, effort: was 10 N*m, now 7 N*m" in flat, run.output
+    assert "joint moved: j1 (limits changed)" in flat
+    out = tmp_path / "f.json"
+    runner.invoke(app, ["check", str(lock), "--json", str(out)])
+    rows = [
+        f
+        for f in _walk_findings(json.loads(out.read_text()))
+        if f.get("quantity") == "model/structure_hash"
+    ]
+    assert rows and rows[0]["observed"] == "joint moved: j1 (limits changed)", rows
+    assert "upper: was 1 rad, now 0.8 rad" in rows[0]["delta"], rows
+
+
+def _limit_line(tmp_path, before, after, name="robot.urdf"):
+    from typer.testing import CliRunner
+    from lockwire.cli import app
+
+    model = tmp_path / name
+    model.write_text(before)
+    lock = tmp_path / "lockwire.yaml"
+    runner = CliRunner()
+    runner.invoke(app, ["start", str(model), "--out", str(lock), "--no-check"])
+    model.write_text(after)
+    return " ".join(runner.invoke(app, ["check", str(lock)]).output.split())
+
+
+@pytest.mark.parametrize(
+    "before,after,want",
+    [
+        (' effort="10"', ' effort="5"', "effort: was 10 N*m, now 5 N*m"),
+        ("", ' effort="5"', "effort: was not set, now 5 N*m"),
+        (' effort="10"', "", "effort: was 10 N*m, now not set"),
+    ],
+)
+def test_limit_text_says_not_set_in_words_and_drops_trailing_zero(tmp_path, before, after, want):
+    mark = 'upper="1.0"'
+    flat = _limit_line(
+        tmp_path,
+        _ENF_URDF.replace(' effort="10"', "", 1).replace(mark, mark + before, 1),
+        _ENF_URDF.replace(' effort="10"', "", 1).replace(mark, mark + after, 1),
+    )
+    assert f"j1 limits: {want}" in flat, flat
+    assert "None" not in flat
+
+
+def test_limit_text_rounds_long_numbers(tmp_path):
+    mj = (
+        '<mujoco model="m"><worldbody><body name="a"><geom size=".1"/><body name="b">'
+        '<joint name="j1" type="hinge" axis="0 0 1" range="-10 10"/><geom size=".1"/>'
+        "</body></body></worldbody></mujoco>"
+    )
+    flat = _limit_line(tmp_path, mj, mj.replace('"-10 10"', '"-10 7"'), "arm.xml")
+    assert "upper: was 0.174533 rad, now 0.122173 rad" in flat, flat
+
+
+def test_limit_text_prints_both_in_full_when_rounding_hides_the_change(tmp_path):
+    old = _ENF_URDF.replace('upper="1.0"', 'upper="1.0000001"', 1)
+    flat = _limit_line(tmp_path, old, old.replace("1.0000001", "1.0000002", 1))
+    assert "upper: was 1.0000001 rad, now 1.0000002 rad" in flat, flat
+
+
+def _walk_findings(node):
+    if isinstance(node, dict):
+        if "quantity" in node and "observed" in node:
+            yield node
+        for v in node.values():
+            yield from _walk_findings(v)
+    elif isinstance(node, list):
+        for v in node:
+            yield from _walk_findings(v)
+
+
+def test_a_hand_written_accepted_row_cannot_hide_drift_between_model_and_lock(tmp_path):
+    from lockwire.schema import AcceptedFinding, Provenance, load_contract
+    from lockwire.start_operation import start_contract
+
+    urdf, lock = tmp_path / "r.urdf", tmp_path / "lockwire.yaml"
+    link = '<robot name="r"><link name="upper"><inertial><mass value="{}"/></inertial></link></robot>'
+    urdf.write_text(link.format("1.4"))
+    start_contract(urdf, out=lock)
+    urdf.write_text(link.format("9.0"))
+    contract = load_contract(lock)
+    found = run_record_checks(contract, contract_path=lock)
+    (drift,) = [f for f in found if f.quantity == "model/links/upper/mass"]
+    assert is_lock_drift(drift)
+    prov = Provenance(witness="sam", source="by hand", locked_at="2026-11-06")
+    contract.accepted = [
+        AcceptedFinding(id=drift.quantity, observed=drift.observed, reason="fine", provenance=prov)
+    ]
+    report = run_record_checks(contract, contract_path=lock)
+    assert drift.quantity in {f.quantity for f in report if f.severity == "violation"}
+    assert not report.accepted
+
+
+def test_a_model_block_with_no_provenance_record_gets_a_verdict_not_a_crash(tmp_path):
+    import yaml
+
+    from lockwire.checks import run_record_checks
+    from lockwire.schema import load_contract
+
+    text = (Path(__file__).parents[1] / "src/lockwire/examples/arm-power/contract.yaml").read_text()
+    data = yaml.safe_load(text)
+    data["schema_version"] = "0.7"  # a model with no provenance record needs the newer format
+    data["model"].pop("provenance", None)
+    lock = tmp_path / "lockwire.yaml"
+    lock.write_text(yaml.safe_dump(data, sort_keys=False))
+    contract = load_contract(lock)
+    assert contract.model is not None and contract.model.provenance is None
+    report = run_record_checks(contract, contract_path=lock)
+    assert report is not None
+
+
+def _mass_bound_urdf(path: Path, mass: float) -> Path:
+    path.write_text(
+        '<robot name="heavy"><link name="base"><inertial><origin xyz="0 0 0"/>'
+        f'<mass value="{mass}"/><inertia ixx="61234" iyy="58321" izz="70111" ixy="0" ixz="0" '
+        'iyz="0"/></inertial></link><link name="arm"><inertial><origin xyz="0 0 0"/>'
+        '<mass value="0.5"/><inertia ixx="0.01" iyy="0.02" izz="0.03" ixy="0" ixz="0" iyz="0"/>'
+        '</inertial></link><joint name="j" type="revolute"><parent link="base"/>'
+        '<child link="arm"/><axis xyz="0 0 1"/><limit lower="-1" upper="1" effort="5" '
+        'velocity="1"/></joint></robot>'
+    )
+    return path
+
+
+def test_link_above_5000_kg_gets_one_advice_line_and_no_verdict_change(tmp_path):
+    import json
+
+    from typer.testing import CliRunner
+
+    from lockwire.cli import app
+
+    runner = CliRunner()
+    light = _mass_bound_urdf(tmp_path / "light.urdf", 4999)
+    edge = _mass_bound_urdf(tmp_path / "edge.urdf", 5000)
+    heavy = _mass_bound_urdf(tmp_path / "heavy.urdf", 100000)
+    base = tmp_path / "base.json"
+    assert runner.invoke(app, ["check", str(light), "--write-baseline", str(base)]).exit_code == 0
+
+    def run(model, *opts):
+        out = tmp_path / "o.json"
+        res = runner.invoke(app, ["check", str(model), "--all", "--json", str(out), *opts])
+        doc = json.loads(out.read_text())
+        counts = dict(doc["counts"])
+        advice = counts.pop("advice")
+        return (doc["verdict"], res.exit_code, counts), advice, doc
+
+    for opts in ((), ("--strict",), ("--max-not-scored", "0"), ("--baseline", str(base))):
+        want, advice_light, doc_light = run(light, *opts)
+        assert run(edge, *opts)[1:2] == (advice_light,)  # exactly 5,000 kg: nothing
+        got, advice_heavy, doc_heavy = run(heavy, *opts)
+        assert got == want, opts
+        assert advice_heavy == advice_light + 1
+        assert doc_heavy.keys() == doc_light.keys()
+    text = runner.invoke(app, ["check", str(heavy), "--all"]).output
+    assert "model/links/base/mass_bound" in text and "100000 kg, above 5,000 kg" in text
+    assert (
+        "wrong unit" in text
+        and "mass_bound" not in runner.invoke(app, ["check", str(light), "--all"]).output
+    )

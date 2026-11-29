@@ -3,7 +3,7 @@
 # is arm64-pinned, guarded behind an authorized-capture build, and bakes an
 # unrelated synthetic-pendulum admission fixture via a fixed ENTRYPOINT. This
 # image instead mounts the live repo read-only at /ws and runs
-# packaging/sim_jazzy/run_e5_10.sh, which drives the real
+# packaging/sim_jazzy/run_sim_traces.sh, which drives the real
 # tests/fixtures/real_scenarios/ fixtures (X500, ANYmal).
 #
 # ubuntu-latest GitHub runners are amd64, so the base and every apt package
@@ -143,10 +143,10 @@ RUN if [ "$LOCKWIRE_PX4" = 1 ]; then \
 # Cycle 1's baked runner + fixtures (Lockwire's own jobs.py launches and
 # judges this; no repo mount at run time). Build context is the repo root
 # (ci.yml), so these paths are relative to it.
-COPY packaging/sim_jazzy/run-e5-10-admission.sh /opt/lockwire/run-e5-10-admission.sh
+COPY packaging/sim_jazzy/run-sim-admission.sh /opt/lockwire/run-sim-admission.sh
 COPY packaging/sim_jazzy/anymal_runner.py /opt/lockwire/anymal_runner.py
 COPY packaging/sim_jazzy/x500_runner.py /opt/lockwire/x500_runner.py
 COPY tests/fixtures/real_scenarios /opt/lockwire/real_scenarios
-RUN chmod +x /opt/lockwire/run-e5-10-admission.sh
+RUN chmod +x /opt/lockwire/run-sim-admission.sh
 
 ENTRYPOINT ["/bin/bash"]

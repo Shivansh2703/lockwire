@@ -3,6 +3,7 @@ import { useState } from "react";
 import type { RobotParam } from "../shared/api.gen";
 import type { DeclareSubmitResult } from "./DeclareFace";
 import { Button, Field, Notice } from "./kit";
+import { RefusalNotice } from "./RefusalNotice";
 import { lenToMm, lenUnit, shown, useUnits } from "./units";
 
 // Add one shape (a box, plate, cylinder, tube or sphere) as a new link: a name and its sizes. A size
@@ -86,7 +87,7 @@ export function AddShapeForm({ witness: prefill, links, params, onAdd }: { witne
       )}
       {names.length > 0 && <small className="add-part-help">Named sizes: {params.map((p) => `${p.name} ${shown(p.value, p.unit).value} ${shown(p.value, p.unit).unit}`).join(", ")}</small>}
       <Button variant="primary" onClick={() => void submit()} disabled={result === "busy"}>Add shape</Button>
-      {result && result !== "busy" && (result.written ? <Notice kind="info">Shape added</Notice> : <Notice kind="error">{result.refusal ?? "Refused"}</Notice>)}
+      {result && result !== "busy" && (result.written ? <Notice kind="info">Shape added</Notice> : <RefusalNotice>{result.refusal ?? "Refused"}</RefusalNotice>)}
     </div>
   );
 }

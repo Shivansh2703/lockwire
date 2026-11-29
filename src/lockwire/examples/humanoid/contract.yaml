@@ -1,5 +1,6 @@
 # Humanoid starter: a ToddlerBot 2xm power tree, built from its published bill of materials.
-# Based on ToddlerBot 2xm (MIT, https://github.com/hshi74/toddlerbot), Haochen Shi et al.,
+# Based on ToddlerBot 2xm (code MIT, design files CC BY-NC-SA 4.0; https://github.com/hshi74/toddlerbot),
+# Haochen Shi et al.,
 # paper https://arxiv.org/abs/2502.00893 (appendix 8.7, power budget).
 #
 # What it is: the 24 Dynamixel servos of the 2xm build, the Jetson Orin NX computer, one 4S

@@ -199,6 +199,19 @@ describe("DeclareFace", () => {
     expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ value: "0.123456 kg" }));
   });
 
+  it("test_an_outside_change_moves_an_untouched_value_draft_but_never_one_that_was_typed", () => {
+    const at = (v: number): DeclareFormPayload => ({ ...PAYLOAD, rows: [{ ...PAYLOAD.rows[0]!, value: v }, ...PAYLOAD.rows.slice(1)] });
+    const input = () => container.querySelector('input[aria-label="value"]') as HTMLInputElement;
+    const focus = () => act(() => input().focus());
+    render(at(0.5), vi.fn());
+    render(at(0.9), vi.fn()); // the lockfile changed on disk: the page reloaded with the new number
+    focus();
+    expect(input().value).toBe("0.9");
+    act(() => setInput(input(), "0.7 kg")); // now the person types
+    render(at(2), vi.fn());
+    expect(input().value).toBe("0.7 kg");
+  });
+
   it("an empty value reads UNSET, not its kind, and the title is the short name", () => {
     render({ ...PAYLOAD, rows: [PAYLOAD.rows[2]!] }, vi.fn(async () => ({ written: true })));
     expect(container.querySelector(".declare-face .kit-kind")?.textContent).toBe("unset");
