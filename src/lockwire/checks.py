@@ -5268,8 +5268,11 @@ def refuse_unreadable_model(
                 why, fix = "is missing", "put it back"
         except IsADirectoryError:
             why, fix = "is a folder, not a file", "point the lock at the model file inside it"
-        except PermissionError:
-            why, fix = "cannot be opened (no permission)", "give your user read access to it"
+        except PermissionError:  # Windows words a folder this way too
+            if path.is_dir():
+                why, fix = "is a folder, not a file", "point the lock at the model file inside it"
+            else:
+                why, fix = "cannot be opened (no permission)", "give your user read access to it"
         except (OSError, ValueError):  # a NUL, a name too long for this system, one it cannot encode
             why, fix = "has a name this computer cannot open", "correct the name in the lock"
     name = "".join(ch if ch.isprintable() else "?" for ch in Path(named).name)

@@ -556,6 +556,7 @@ def test_a_lock_folder_that_is_a_link_refuses_the_write_and_writes_nothing(tmp_p
     assert path.read_bytes() == before and list(elsewhere.iterdir()) == []
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows chmod sets only the read-only bit")
 def test_a_lock_folder_with_looser_permissions_is_tightened_to_0700(tmp_path, monkeypatch):
     path = _copy(tmp_path)
     (tmp_path / "tmp").mkdir()
@@ -3993,8 +3994,11 @@ def _declare_model_file(lock: Path, name: str) -> None:
     apply_changes(lock, [Change(path="model/source", value=name, source="s", witness="w", locked_at=LOCKED_AT)])
 
 
+_NO_UNREADABLE = pytest.mark.skipif(sys.platform == "win32", reason="Windows chmod cannot make a file unreadable")
+
+
 @pytest.mark.parametrize("name, said", [("nowhere/gone.urdf", "is missing"), ("adir.urdf", "is a folder, not a file"),
-                                        ("locked.urdf", "(no permission)")])  # fmt: skip
+                                        pytest.param("locked.urdf", "(no permission)", marks=_NO_UNREADABLE)])  # fmt: skip
 def test_declaring_a_model_file_check_would_refuse_is_refused_and_the_lock_untouched(tmp_path, name, said):
     """054-169: `declare model/source` to a missing, folder or unreadable file used to be written, and
     the next check was refused with no way back in the app. Refused before the write, in check's words."""
@@ -4011,6 +4015,23 @@ def test_declaring_a_model_file_check_would_refuse_is_refused_and_the_lock_untou
         assert out.exit_code == 2 and "so there is no verdict" in out.output and lock.read_bytes() == before
     finally:
         (tmp_path / "locked.urdf").chmod(0o600)
+
+
+def test_a_folder_that_windows_refuses_to_open_as_no_permission_is_still_called_a_folder(tmp_path, monkeypatch):
+    """Windows raises PermissionError, not IsADirectoryError, opening a folder."""
+    lock = _locked_robot(tmp_path)
+    (tmp_path / "adir.urdf").mkdir()
+    real_open = Path.open
+
+    def win_open(self, *a, **k):
+        if self.is_dir():
+            raise PermissionError(13, "Permission denied")
+        return real_open(self, *a, **k)
+
+    monkeypatch.setattr(Path, "open", win_open)
+    with pytest.raises(EditRefusal, match="is a folder, not a file") as e:
+        _declare_model_file(lock, "adir.urdf")
+    assert "no permission" not in str(e.value)
 
 
 @pytest.mark.parametrize("path, value", [("model/links/base_link/mass", "2 kg"),
