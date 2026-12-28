@@ -38,7 +38,7 @@ from typer.core import TyperArgument, TyperCommand, TyperGroup, TyperOption
 from lockwire import __version__, export_mhs, export_model, gitref
 from lockwire import api, plugins, units
 from lockwire.bench import DEFAULT_CORPUS_PATH, format_report, load_corpus, run_bench
-from lockwire.catalog import load_catalog, load_robots, recognise, tied_rows
+from lockwire.catalog import _shared_catalog, _shared_robots, load_robots, recognise, tied_rows
 from lockwire.checks import SIDE as _SIDE
 from lockwire.checks import canonical_observed
 from lockwire.checks import bus_address_map
@@ -53,7 +53,7 @@ from lockwire.checks import (
 from lockwire.checks import run_record_checks
 from lockwire.checks import servo_stall_torque, shown_path
 from lockwire.confine import confine
-from lockwire.cli_line import argv_from_context, cli_line, cli_line as build_cli_line, program
+from lockwire.cli_line import argv_from_context, cli_line, cli_line as build_cli_line, path_arg, program
 from lockwire.describe import describe_all, describe_device, describe_system
 from lockwire.edit import (
     _ADD_KINDS,
@@ -111,6 +111,7 @@ from lockwire.schema import (
     Contract,
     ContractError,
     RobotInfo,
+    SCHEMA_VERSION,
     UnsupportedSchemaVersion,
     plain_message,
     save_contract,
@@ -201,7 +202,7 @@ materials_app = typer.Typer(cls=_TildeGroup, help="Catalog materials, tried on a
 app.add_typer(materials_app, name="materials", hidden=True)
 
 DEFAULT_CONTRACT = Path("lockwire.yaml")
-_UPGRADE_HINT = "'lockwire upgrade' writes a 0.8 copy"
+_UPGRADE_HINT = f"'lockwire upgrade' writes a {SCHEMA_VERSION} copy"  # the words schema.py puts in its refusal
 
 
 def _refuse_pipe_or_device(path: Path, out: Console = console) -> None:
@@ -601,6 +602,18 @@ def start(
         "--blank",
         help="Write an empty lockfile with no URDF, to design the robot with 'add'.",
     ),
+    add_copy: list[str] = typer.Option(
+        [],
+        "--add-copy",
+        metavar="PATH",
+        help="Hold another model file of this robot (URDF, MuJoCo, SDF) to the lock. Repeat for more. Needs --force on an existing lock.",
+    ),
+    remove_copy: list[str] = typer.Option(
+        [],
+        "--remove-copy",
+        metavar="PATH",
+        help="Take a copy off the lock's list. Repeat for more. Needs --force on an existing lock.",
+    ),
 ) -> None:
     """Lock the model so CI catches drift.
 
@@ -700,6 +713,29 @@ def start(
     from lockwire.edit import journal_snapshot, undo_mark
 
     existed = contract.exists()
+    for named in add_copy:
+        if not Path(named).is_file():  # follows a link; a pipe, device or folder is no file
+            if Path(named).exists():
+                what = "a folder" if Path(named).is_dir() else "not a regular file"
+                console.print(f"{escape(named)} is {what}; pass a URDF, MuJoCo or SDF file of this robot.", highlight=False)
+            else:
+                console.print(f"[red]{_not_found(Path(named))}: {escape(named)}[/]", highlight=False)
+            raise typer.Exit(2)
+    if remove_copy and (force or not existed):  # refuse before anything is written
+        from lockwire.copy_finder import listed_match
+
+        try:
+            listed = (load_contract(contract).model.other_files or []) if existed else []
+        except (OSError, SyntaxError, TypeError, ValueError, YAMLError):
+            listed = []  # the update below says what is wrong with the lockfile
+        for typed in remove_copy:
+            if listed_match(contract, listed, typed) is None:
+                console.print(
+                    f"{escape(typed)} is not listed in {escape(str(contract))}"
+                    + (f"; the listed copies are: {escape(', '.join(listed))}" if listed else "; it lists no copies"),
+                    highlight=False,
+                )
+                raise typer.Exit(1)
     marked = undo_mark(contract) if existed else 0
     journal_before = journal_snapshot(contract) if existed else None
     result: dict = {"written": False}
@@ -779,6 +815,8 @@ def start(
             f"[yellow]{escape(str(contract))} already exists[/]: kept as is. "
             "Pass --force to update it from the model file (what you declared is kept), or --force --fresh to start over."
         )
+        if add_copy or remove_copy:
+            console.print("--add-copy and --remove-copy change a lockfile that exists only with --force.")
         if (
             model is not None
             and model.source != "lockfile"
@@ -797,6 +835,18 @@ def start(
         )
         if result.get("note"):
             console.print(f"[yellow]{escape(result['note'])}[/]", soft_wrap=True)
+        from lockwire import copy_finder
+
+        start_cmd = cli_line(
+            "lockwire", "start", path_arg(urdf), *(["--out", path_arg(contract)] if contract != DEFAULT_CONTRACT else []), "--force"
+        )
+        try:
+            applied = copy_finder.apply(contract, urdf, add=add_copy, remove=remove_copy, look=not by_name)
+        except (OSError, SyntaxError, TypeError, ValueError, YAMLError, EditRefusal) as error:
+            console.print(f"[red]start failed:[/] could not update the list of copies: {escape(_why(error))}")
+            raise typer.Exit(1) from error
+        for line in copy_finder.lines_after_wrote(applied, start_cmd):
+            console.print(escape(line), highlight=False, soft_wrap=True)
         if not no_check:
             from lockwire.start_operation import rerun_command
 
@@ -806,6 +856,8 @@ def start(
             rerun_command(findings, cli_line("lockwire", "check", contract))
             accept_hint(findings, contract)
             render(findings, console, more=cli_line("lockwire", "check", contract, "--all"))
+        for line in copy_finder.lines_after_verdict(applied.scan, start_cmd):
+            console.print(escape(line), highlight=False, soft_wrap=True)
 
 
 @app.command(hidden=True, short_help="Bootstrap a lockfile from a URDF.")
@@ -858,7 +910,7 @@ def init(
 )
 def upgrade_cmd(
     contract: Path = typer.Argument(
-        ..., help="Legacy 0.2 to 0.7 lockfile to retain unchanged."
+        ..., help="Legacy 0.2 to 0.8 lockfile to retain unchanged."
     ),
     out: Path = typer.Option(..., "--out", help="New lockfile path; never overwritten."),
     expected_revision: str = typer.Option(
@@ -1117,6 +1169,7 @@ def check(
         out.print(f"'{escape(str(contract))}' is a folder; pass the lockfile or model inside it")
         raise typer.Exit(2)
     warned: list[str] = []
+    copy_scan = copy_applied = None  # what the look near the model found (first check of a model only)
     claims = _torque_claims(torque, source, out)
     if bool(payload) != bool(at):
         out.print("--payload and --at go together: --payload '2 kg' --at <link>", markup=False)
@@ -1156,6 +1209,17 @@ def check(
             if lock:
                 contract = contract.rename(lock)
             copied.clear()  # the lock names its copy: it stays
+            if not shown:  # look near the model for its other files; a failed look is no failure of the check
+                from lockwire import copy_finder
+
+                try:
+                    if lock:
+                        copy_applied = copy_finder.apply(contract, model_file)
+                        copy_scan = copy_applied.scan
+                    else:
+                        copy_scan = copy_finder.find_copies(contract, model_file)
+                except (OSError, SyntaxError, TypeError, ValueError, YAMLError, EditRefusal):
+                    pass
         except ModelDefect as error:  # a real defect in the model: NO-GO, not a tool failure
             from lockwire.start_operation import defect_report
 
@@ -1197,7 +1261,7 @@ def check(
                 markup=False,
             )
             raise typer.Exit(2)
-        load_catalog()  # a bad ~/.lockwire/parts.yaml stops here as one line, not mid-check
+        _shared_catalog()  # a bad ~/.lockwire/parts.yaml stops here as one line, not mid-check
         if servo:
             servo_stall_torque(servo)  # an unknown id stops here, before any verdict
         plan = load_plan(plan_file) if plan_file else None
@@ -1479,6 +1543,19 @@ def check(
             highlight=False,
             markup=False,
         )
+    if copy_scan is not None:
+        from lockwire import copy_finder
+
+        if copy_applied is not None:  # the lock was kept: agreeing copies are in it
+            start_cmd = cli_line("lockwire", "start", path_arg(model_file), "--out", path_arg(lock), "--force")
+            for line in copy_finder.lines_after_wrote(copy_applied, start_cmd):
+                out.print(line, highlight=False, markup=False, soft_wrap=True)
+        else:
+            start_cmd = cli_line("lockwire", "start", path_arg(model_file))
+            for line in copy_finder.lines_unlocked_agree(copy_scan.agree, start_cmd):
+                out.print(line, highlight=False, markup=False, soft_wrap=True)
+        for line in copy_finder.lines_after_verdict(copy_scan, start_cmd):
+            out.print(line, highlight=False, markup=False, soft_wrap=True)
     if model_file is not None:
         if findings.scored == 0 and code != 1:
             out.print("nothing was compared; add --mass '<datasheet mass>' to compare")
@@ -1566,9 +1643,16 @@ def _with_variants(loaded, run_kw, code, out, strict, max_not_scored):
     short_help="Compare a MuJoCo or SDF sim file with the lock.",
 )
 def check_sim_cmd(
-    sim_file: Path = typer.Argument(..., help="MJCF (.xml/.mjcf with <mujoco>) or .sdf file."),
+    sim_file: Path = typer.Argument(..., help="MJCF (.xml/.mjcf with <mujoco>) or .sdf file, or a training run folder."),
     contract: Path | None = typer.Option(
         None, "--lock", help="The lockfile; default: lockwire.yaml beside the sim file, else here."
+    ),
+    deploy: Path | None = typer.Option(
+        None,
+        "--deploy",
+        readable=False,  # an unreadable file is a refusal in the document, not a usage error
+        help="With a training run folder: a hand-written deploy file to compare with the run's settings "
+        "(a run's own params/deploy.yaml is read without this).",
     ),
     json_out: Path | None = typer.Option(
         None, "--json", help="Also write the run as JSON; '-' prints it to stdout."
@@ -1586,14 +1670,15 @@ def check_sim_cmd(
         contract = beside if beside.is_file() else DEFAULT_CONTRACT
     try:
         loaded = load_contract(contract)
-        findings, document = sim_document(sim_file, loaded, contract)
+        findings, document = sim_document(sim_file, loaded, contract, deploy)
     except (OSError, ET.ParseError, TypeError, ValueError, YAMLError) as error:
         console.print(f"[red]check-sim failed:[/] {escape(_why(error))}")
         raise typer.Exit(2) from error
     _write_document(json_out, document, contract)
     out = Console(stderr=True, emoji=False) if str(json_out) == "-" else console
     clean = not any(f.severity in ("violation", "warning") for f in findings)
-    if not verbose and clean and document["verdict"] == "GO":
+    refused = document.get("refused")  # a file that could not be read, or a run that could not be compared: never a GO
+    if not verbose and clean and document["verdict"] == "GO" and not refused:
         # Pre-launch gate: agreement is one line, so `check-sim x && simulate x` stays quiet.
         skipped = len(document["not_compared"])
         tail = f", {skipped} not scored; --verbose lists them" if skipped else ""
@@ -1604,14 +1689,35 @@ def check_sim_cmd(
             markup=False,
             soft_wrap=True,
         )
+        for note in document.get("deploy_notes", []):
+            out.print(note, highlight=False, markup=False, soft_wrap=True)
+        _print_last_lines(out, document)
         raise typer.Exit(0)
-    code = render(findings, out)
+    if refused:
+        said = f"[bold red]REFUSED[/]{VERDICT_SEP}{escape(refused)}"
+        code = 2
+        if findings:
+            render(findings, out, verdict_line="\n" + said)
+        else:
+            out.print(said, highlight=False, soft_wrap=True)
+    else:
+        code = render(findings, out)
     # render() already lists what was not scored; this adds what the format cannot hold.
     if document["cannot_express"]:
         out.print("Sim cannot express (the lock holds it, the format has no field):")
     for row in document["cannot_express"]:
         out.print(f"  {row['lock_has']}", highlight=False, markup=False)
+    _print_last_lines(out, document)
     raise typer.Exit(code)
+
+
+def _print_last_lines(out: Console, document: dict) -> None:
+    """A training run folder's check ends with a note for each actuator group whose torque limit was
+    left out, then one line on what it did not compare."""
+    for note in document.get("group_notes", []):
+        out.print(note, highlight=False, markup=False, soft_wrap=True)
+    if line := document.get("not_compared_line"):
+        out.print(line, highlight=False, markup=False, soft_wrap=True)
 
 
 @materials_app.command("compare")
@@ -1643,9 +1749,141 @@ def materials_compare(
         console.print(got["note"], highlight=False, markup=False)
 
 
+_CSV_HEAD = ["id", "quantity", "value", "unit", "kind", "scope", "source", "retrieved"]
+_SCOPE_WORDS = {
+    "with_battery": "includes the battery",
+    "dry": "dry, without battery or fluids",
+    "with_gripper": "includes the gripper",
+    "with_cable": "includes the cable",
+    "arm_only": "the arm only",
+    "unstated": "the sheet does not say what the weight includes",
+}
+
+
+_LABELS = {
+    "mass_total": "total mass",
+    "dof": "joints",
+    "reach_m": "reach",
+    "payload_kg": "payload",
+    "joint_speed_max": "max joint speed",
+    "joint_torque_max": "max joint torque",
+}
+_FIX_ROBOT = (
+    'To say a number is wrong, open a "Dispute a robot row" issue naming which number and which '
+    "published source says otherwise (see CONTRIBUTING.md in the Lockwire repository)."
+)
+# ponytail: CONTRIBUTING.md has no paragraph on correcting a part's number yet (a later docs task
+# adds it), so this line cites no section.
+_FIX_PART = (
+    "A part's number is corrected by a pull request to the Lockwire repository that changes its "
+    "row in src/lockwire/catalog_seed.yaml and cites the maker's page."
+)
+_FIX_OWN = "This row is in your own parts file, ~/.lockwire/parts.yaml; edit it there."
+
+
+def _num(v: float) -> str:
+    """The shortest text that reads back as exactly this float; a whole number has no '.0'."""
+    return str(int(v)) if float(v).is_integer() and abs(v) < 1e15 else repr(float(v))
+
+
+def _export(rows: list, as_json: bool, as_csv: bool) -> None:
+    """Write the rows as one JSON document or as CSV, one line per number, on standard output."""
+    if as_json:
+        sys.stdout.write(json.dumps([r.model_dump(mode="json") for r in rows], indent=1) + "\n")
+        return
+    out = csv.writer(sys.stdout, lineterminator="\n")
+    out.writerow(_CSV_HEAD)
+    for r in rows:
+        for quantity, n in r.numbers.items():
+            out.writerow(
+                [r.id, quantity, _num(n.value), n.unit, n.kind, getattr(n, "scope", None) or "",
+                 n.source, getattr(n, "retrieved", None) or ""]
+            )
+
+
+def _either_export(as_json: bool, as_csv: bool) -> bool:
+    if as_json and as_csv:
+        console.print("pick one of --json and --csv, not both", highlight=False, markup=False)
+        raise typer.Exit(2)
+    return as_json or as_csv
+
+
+def _say(text: str) -> None:
+    console.print(text, highlight=False, markup=False, soft_wrap=True)  # a link is never cut
+
+
+def _show_row(row, where: str) -> None:
+    variant = f" ({row.variant})" if getattr(row, "variant", None) else ""
+    _say(f"{row.name}{variant}  [{row.id}]{where}")
+    for quantity, n in row.numbers.items():
+        bits = [f"{_num(n.value)} {n.unit}", n.kind]
+        if getattr(n, "scope", None):
+            bits.append(_SCOPE_WORDS[n.scope])
+        if getattr(n, "retrieved", None):
+            bits.append(f"read {n.retrieved}")
+        _say(f"  {_LABELS.get(quantity, quantity.replace('_', ' '))}: " + ", ".join(bits))
+        link, _, quote = n.source.partition(" ") if n.source.startswith("http") else (n.source, "", "")
+        _say(f"    {link}")
+        if quote.strip(" -"):
+            quote = quote.strip(" -")
+            _say(f"    {quote}" if quote.startswith("(") or '"' in quote else f'    "{quote}"')
+    for note in getattr(row, "known_urdf_deviations", []) or []:
+        _say(f"  known difference in the vendor model: {note}")
+    if getattr(row, "note", None):
+        _say(f"  note: {row.note}")
+
+
+@catalog_app.command("show")
+def catalog_show(
+    row_id: str = typer.Argument(..., metavar="ID", help="A robot id or alias, or a part id."),
+) -> None:
+    """Show one robot or part with every number and where it came from."""
+    from difflib import get_close_matches
+
+    from lockwire.catalog import _SEED_PATH
+
+    row_id = row_id.strip()
+    want = row_id.lower()
+    robots = [
+        r for r in _shared_robots() if want == r.id.lower() or want in (a.lower() for a in r.aliases)
+    ]
+    parts = [p for p in _shared_catalog().parts if p.id.lower() == want]
+    if not robots and not parts:
+        names = [r.id for r in _shared_robots()] + [a for r in _shared_robots() for a in r.aliases]
+        names += [p.id for p in _shared_catalog().parts]
+        low = {}
+        for n in names:  # a dotted id is also matched by its last piece: "sts3251" finds feetech.sts3250
+            low.setdefault(n.lower(), n)
+            low.setdefault(n.lower().rsplit(".", 1)[-1], n)
+        near = list(dict.fromkeys(low[k] for k in get_close_matches(want, list(low), n=6, cutoff=0.8)))[:3]
+        typed = row_id if len(row_id) <= 60 else row_id[:60] + "..."
+        hint = (
+            f" Did you mean {', '.join(near)}?"
+            if near
+            else f" {cli_line('lockwire', 'catalog', 'robots')} and {cli_line('lockwire', 'catalog', 'parts')} list every id."
+        )
+        _say(f"no robot or part has the id {typed!r}.{hint}")
+        raise typer.Exit(1)
+    if robots and parts:
+        _say(f"{row_id!r} is both a robot and a part; the robot is first.")
+    shipped = {p.id for p in _shared_catalog(_SEED_PATH).parts}
+    for r in robots:
+        _show_row(r, "")
+        _say(_FIX_ROBOT)
+    for p in parts:
+        own = p.id not in shipped
+        _show_row(p, "  (from your own parts file, ~/.lockwire/parts.yaml)" if own else "")
+        _say(_FIX_OWN if own else _FIX_PART)
+
+
 @catalog_app.command("robots")
-def catalog_robots() -> None:
+def catalog_robots(
+    as_json: bool = typer.Option(False, "--json", help="Every shipped row with its numbers and sources, as JSON."),
+    as_csv: bool = typer.Option(False, "--csv", help="One line per number, as CSV."),
+) -> None:
     """List the robots 'check' compares with a vendor datasheet; pass an id as --model."""
+    if _either_export(as_json, as_csv):
+        return _export(_shared_robots(), as_json, as_csv)
     console.print(
         "Datasheet records, not models: compare a model with one by "
         f"{cli_line('lockwire', 'check', 'robot.urdf', '--model', '<id>')}",
@@ -1661,9 +1899,11 @@ def catalog_parts(
     words: list[str] = typer.Argument(
         None, help="Words the part id, name or family must all hold."
     ),
+    as_json: bool = typer.Option(False, "--json", help="Every shipped row with its numbers and sources, as JSON."),
+    as_csv: bool = typer.Option(False, "--csv", help="One line per number, as CSV."),
 ) -> None:
     """List catalog parts with their numbers; add words to narrow the list."""
-    from lockwire.catalog import load_catalog
+    from lockwire.catalog import _SEED_PATH, load_catalog
 
     parts = load_catalog().parts
     shown = [
@@ -1671,6 +1911,9 @@ def catalog_parts(
         for p in parts
         if all(w.lower() in f"{p.id} {p.name} {p.family}".lower() for w in words or [])
     ]
+    if _either_export(as_json, as_csv):  # shipped rows only, not the user's own parts file
+        shipped = {p.id for p in _shared_catalog(_SEED_PATH).parts}
+        return _export([p for p in shown if p.id in shipped], as_json, as_csv)
     if not shown:
         console.print(
             f"no part matches {' '.join(words)!r}; {cli_line('lockwire', 'catalog', 'parts')}"

@@ -1,0 +1,1 @@
+<mujoco><compiler angle="radian"/><worldbody><body name="zz"><inertial pos="0 0 0" mass="1" diaginertia="1 1 1"/><joint name="q9" type="hinge" axis="0 0 1"/></body></worldbody></mujoco>

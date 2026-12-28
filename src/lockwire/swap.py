@@ -267,6 +267,7 @@ def preview(
     runs: dict[str, dict[str, float]] = {}
     higher: set[str] = set()
     volts: set[str] = set()  # voltage range does not cover the supply
+    unranged: set[str] = set()  # the maker gives no supply range at all: not known to run
     bus: set[str] = set()
     weak: set[str] = set()  # stall below the joint's effort limit: check would fail it
     effort = j.limits.effort if j.limits else None
@@ -321,6 +322,9 @@ def preview(
         elif sup and plo and plo.value > sup:
             volts.add(p.id)
             flags.append(f"needs at least {plo.value:g} V, above your supply's {sup:g} V")
+        elif sup and plo is None and phi is None:
+            unranged.add(p.id)
+            flags.append(f"its maker gives no supply range; check it runs on your {sup:g} V")
         elif sup and rated and rated.value > sup:
             # the supply is not outside its range (both branches above): it runs, weaker
             higher.add(p.id)
@@ -349,6 +353,7 @@ def preview(
         key=lambda x: (
             x.status == "too weak",
             x.id in volts,
+            x.id in unranged,  # not known to run: after the parts that are, before the ones that do not
             x.id in bus,
             x.id in weak,
             RANK[x.status],
@@ -387,10 +392,21 @@ def preview(
         pv.notes.append(
             f"{who}, so supply voltage is unknown: stall figures are at each servo's rated voltage"
         )
-    if sup and all(x.id in volts for x in pv.candidates):
-        pv.notes.append(
-            f"none of these servos runs on your {sup:g} V supply; each needs a new supply"
-        )
+    if sup and all(x.id in volts or x.id in unranged for x in pv.candidates):
+        if not volts:  # nothing is known to fail: it is unchecked
+            pv.notes.append(
+                f"none of these servos is known to run on your {sup:g} V supply; "
+                "their makers give no supply range"
+            )
+        else:
+            pv.notes.append(
+                f"none of these servos runs on your {sup:g} V supply; "
+                + (
+                    "those with no supply range from their maker are unchecked, the rest need a new supply"
+                    if unranged
+                    else "each needs a new supply"
+                )
+            )
     pv.delta_g = pv.chosen.mass_g - (old_g - placed) if old_g is not None else pv.chosen.mass_g
     if old_g is None:
         pv.notes.append(
@@ -494,7 +510,8 @@ def swap_text(
         devices.insert(len(devices) if at is None else at, entry)
         if doc.get("devices") is None:
             doc["devices"] = devices
-    new_text = _dump(doc, style, None, contract_path)
+    moved: list[str] = []
+    new_text = _dump(doc, style, moved, contract_path)
     try:
         swapped = Contract.model_validate(doc)
     except Exception as error:  # noqa: BLE001 - refuse, never write an invalid file
@@ -513,7 +530,7 @@ def swap_text(
             "'no catalog servo'"
         )
     result = EditResult(
-        diff=diff, lines=[f"swapped {joint} to {pv.chosen.name or part_id}", *pv.notes]
+        diff=diff, lines=[f"swapped {joint} to {pv.chosen.name or part_id}", *moved, *pv.notes]
     )
     return pv, result, original_text, new_text, swapped
 
@@ -530,7 +547,8 @@ def apply_swap(
 ) -> tuple[Preview, EditResult]:
     """Write ``swap_text`` as one edit."""
     pv, result, original_text, new_text, _ = swap_text(contract_path, joint, part_id, catalog=catalog)
-    if dry_run:
+    if dry_run:  # nothing is written, so no "format moved" notice
+        result.lines = [ln for ln in result.lines if not ln.startswith("format moved to ")]
         return pv, result
     fd, tmp_name = tempfile.mkstemp(
         prefix=f".{contract_path.name}.", suffix=".tmp", dir=str(contract_path.parent)

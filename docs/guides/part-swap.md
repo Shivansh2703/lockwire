@@ -111,7 +111,7 @@ lockwire swap lockwire.yaml wrist --use feetech.sts3032
 One accepted swap is one edit to the lockfile:
 
 - the joint's `servo:` entry now names the part;
-- the file's `schema_version` line says `0.8` and the file ends with `lockfile_end: complete` (an older lock is moved up by this write);
+- the file's `schema_version` line says `0.9` and the file ends with `lockfile_end: complete` (an older lock is moved up by this write);
 - one device, `dev.<joint>-servo-swap`, carries the extra mass (new servo minus old) on the
   joint's child link; when the old servo's mass is unknown it carries the new servo's full
   mass, and the output says so. When the new servo is lighter, no device is written. Its model is the
@@ -119,7 +119,7 @@ One accepted swap is one edit to the lockfile:
   it is `mdl.part-swap.servo-mass` (mass only), added in the same edit and named in the output;
 - a second swap on the same joint replaces that device, it does not stack.
 
-Every write moves an older lock to format 0.8 (the version line and the end line change, nothing else). New files from `start` and `upgrade` are written at `0.8`.
+Every write moves an older lock to format 0.9 (the version line and the end line change, nothing else), a swap included: swapping a servo on a 0.8 lock saves it as 0.9. The swap then prints one line after the write: `format moved to 0.9: Lockwire 0.5.4 and older will refuse this file; everyone who checks it needs 0.5.5 or later` (a lock older than 0.8 also hears that it now ends with `lockfile_end: complete`). A lock that is already 0.9 prints nothing. New files from `start` and `upgrade` are written at `0.9`.
 The device is a mass difference, not a part, and its note says so. Your model file is never touched.
 
 ## Worked example

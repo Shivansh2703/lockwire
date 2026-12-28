@@ -1,6 +1,6 @@
 [project]
 name = "lockwire"
-version = "0.5.4"
+version = "0.5.5"
 description = "The physical-assumption contract for robots: checks that a robot's declared parts (power, weight, bus, torque) add up"
 readme = "README.md"
 authors = [
@@ -101,6 +101,7 @@ dev = [
     "pytest-xdist>=3.6.1",
     "ruff>=0.15.20,<0.16",  # 0.17 changes default rules
     "pytest-cov>=7.1.0",
+    "mujoco>=4.1.0",
 ]
 
 [tool.ruff]

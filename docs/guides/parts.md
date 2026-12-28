@@ -1,6 +1,6 @@
 ---
 title: The parts list
-description: What cited and unverified mean on a catalog part, how to keep private parts on your own machine, and how to contribute a part.
+description: What cited and unverified mean on a catalog part, how to look a row up and export the library, how to keep private parts on your own machine, and how to contribute a part.
 ---
 
 # The parts list
@@ -115,6 +115,101 @@ same shape as the bundled catalog's entries:
 - If the file is broken (not valid YAML, not a list, an entry with no `id`, a bad number),
   every command that reads the catalog stops with one plain line naming the file and the
   problem.
+
+## Look a row up
+
+`lockwire catalog show <id>` prints one part or one robot with every number, where it was read, and the
+words the maker printed. Use the id from `lockwire catalog parts`.
+
+```bash
+lockwire catalog show feetech.sts3215
+```
+
+```text
+Feetech STS3215 smart servo (7.4 V class)  [feetech.sts3215]
+  rotation range: 360 deg, datasheet
+    https://www.feetechrc.com/74v-19-kgcm-plastic-case-metal-tooth-magnetic-code-double-axis-ttl-series-steering-gear.html
+    (Feetech STS3215 spec: "Running degree: 360° (when 0~4096); Limit angle: NO limit"; running degree at 0-4096 position values; the page states no mechanical limit ('Limit angle: No limit')), read 2026-11-13
+  mass: 55 g, datasheet
+    https://www.feetechrc.com/74v-19-kgcm-plastic-case-metal-tooth-magnetic-code-double-axis-ttl-series-steering-gear.html
+    (Feetech ST-3215-C001, 7.4 V 19 kg*cm page: Weight 55 +/- 1 g), read 2026-11-13
+  input voltage min: 6 V, datasheet
+    https://core-electronics.com.au/feetech-sts3215-smart-servo.html
+    (retail distributor listing, not the maker: 6V - 7.4V; a wowrobo.com listing says 4-7.4V), read 2026-11-09
+...
+  note: The 7.4 V STS3215 (SO-100/SO-101 arms). The 12 V, 30 kg*cm part is feetech.st3215.
+A part's number is corrected by a pull request to the Lockwire repository that changes its row in src/lockwire/catalog_seed.yaml and cites the maker's page.
+```
+
+What each line means:
+
+- The first line is the part's name and its id in brackets.
+- Each number has one line: what it is, its value and unit, and its kind (`datasheet` or another
+  kind from [cited and unverified](#cited-and-unverified)). A robot's weight also says what the sheet's
+  weight includes. Most part numbers have none.
+- Under it, the link the number was read from, then the words quoted from that page, then the date it was read.
+  A link is never cut. Notes and conversions the row carries are on the same line as the quote.
+- `note:` is a comment on the row as a whole.
+- The last line says how to say a number is wrong. For a shipped part it is a pull request.
+  See [Add a part](../../CONTRIBUTING.md#add-a-part).
+
+The id can be written in any letter case. A part from your own parts file shows too, marked
+"from your own parts file", and its last line says to edit it there.
+
+A wrong id prints one line and exits 1. When ids are close, it suggests them:
+
+```bash
+lockwire catalog show ur5ee
+```
+
+```text
+no robot or part has the id 'ur5ee'. Did you mean ur5e?
+```
+
+A robot works the same way, and a robot's alias finds it: see
+[The robot catalog](users.md#the-robot-catalog).
+
+## Take the whole library out
+
+Two commands write the shipped library as a file for a script or a spreadsheet:
+
+```bash
+lockwire catalog parts --json > parts.json
+lockwire catalog parts --csv > parts.csv
+lockwire catalog robots --json > robots.json
+lockwire catalog robots --csv > robots.csv
+```
+
+`--json` writes one JSON list of every row with every number and its source, and nothing else, so it
+pipes into a JSON reader. This library has 477 parts and 291 robots (the installed version's counts):
+
+```bash
+lockwire catalog robots --json | python3 -c "import json,sys; print(len(json.load(sys.stdin)))"
+```
+
+```text
+291
+```
+
+`--csv` writes one header, then one line per number:
+
+```text
+id,quantity,value,unit,kind,scope,source,retrieved
+ur3e,mass_total,11.2,kg,datasheet,with_cable,"https://www.universal-robots.com/media/1807464/ur3e_e-series_datasheets_web.pdf - Weight including cable 11,2 kg",2026-11-04
+```
+
+So a row with six numbers is six lines. `scope` is filled for a robot's weight and empty otherwise. `retrieved`
+is the day a robot's number was read; for a part the date is written inside `source`
+("read 2026-12-15"), so that column can be empty.
+
+- `--json` and `--csv` together are refused in one line (exit 2).
+- With words after `parts` (`lockwire catalog parts raspberry --csv`), the file holds only the rows
+  that list would show.
+- Rows from your own parts file are left out. The file is the shipped library only, so you can share
+  it without sharing anything private.
+- It is a snapshot of the installed version. A newer Lockwire may have more rows or changed numbers,
+  so keep the version with the file.
+- Plain `lockwire catalog parts` and `lockwire catalog robots` print what they always did.
 
 ## Add a part to the public catalog
 

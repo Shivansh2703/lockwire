@@ -23,8 +23,10 @@ from pathlib import Path
 import numpy as np
 
 from lockwire.schema import (
+    MAX_MODEL_BYTES,
     Joint,
     JointLimits,
+    JointMotionLimits,
     JointOrigin,
     Link,
     MeshRef,
@@ -153,6 +155,10 @@ def read_model_bytes(
     ``UnresolvedXacroError`` carrying xacro's own message plus the manual remedy.
     ``xacro_args`` are the ``name:=value`` arguments.
     """
+    if (size := path.stat().st_size) > MAX_MODEL_BYTES:
+        raise ValueError(
+            f"the model file {path} is too large ({size} bytes; the limit is {MAX_MODEL_BYTES} bytes)"
+        )
     raw = path.read_bytes()
     stripped = _FIND_INCLUDE.sub(b"", raw)  # unchanged when there is no $(find) include
     if path.suffix.lower() != ".xacro" and not any(
@@ -761,6 +767,47 @@ def mesh_refs(root: ET.Element) -> list[MeshRef]:
     return [MeshRef(link=name, uri=uri, scale=scale) for name, uri, scale in sorted(rows)]
 
 
+def joint_motion_limits(root: ET.Element) -> dict[str, JointMotionLimits]:
+    """Each joint's acceleration, deceleration and jerk limit, only those the <limit> gives.
+    An infinite, DBL_MAX or nan value is no limit and is left out."""
+    out: dict[str, JointMotionLimits] = {}
+    for el in root.findall("joint"):
+        name, lim = el.get("name", "?"), el.find("limit")
+        got = {}
+        for key in ("acceleration", "deceleration", "jerk"):
+            raw = lim.get(key) if lim is not None else None
+            value = None if raw is None else _num(raw, f"joint {name!r} limit {key}")
+            if value is not None and abs(value) < 1e300:
+                got[key] = value
+        if got:
+            out[name] = JointMotionLimits(**got)
+    return out
+
+
+def read_joint_limit_extras(
+    path: Path, xacro_args: dict[str, str] | None = None
+) -> tuple[dict[str, str], dict[str, JointMotionLimits], list[str]]:
+    """From the file as written: each joint's type, its acceleration, deceleration and jerk
+    limits, and the moving joints (not mimic followers) whose <limit> gives no effort attribute.
+    A value written out (0, inf) is a value, not a missing one."""
+    raw = read_model_bytes(path, xacro_args)
+    _refuse_doctype_entity(raw, path)
+    root = ET.fromstring(raw)
+    joints = root.findall("joint")
+    bare = [
+        el.get("name", "?")
+        for el in joints
+        if el.get("type") in ("revolute", "continuous", "prismatic")
+        and el.find("mimic") is None
+        and (el.find("limit") is None or el.find("limit").get("effort") is None)
+    ]
+    return (
+        {el.get("name", "?"): el.get("type", "fixed") for el in joints},
+        joint_motion_limits(root),
+        bare,
+    )
+
+
 def parse_urdf(
     path: Path,
     xacro_args: dict[str, str] | None = None,
@@ -816,5 +863,6 @@ def parse_urdf(
         links=links,
         joints=joints,
         zero_mass_links=sorted(zero_mass),
+        joint_motion_limits=joint_motion_limits(root),
         provenance=Provenance(witness="w2", source=str(path), locked_at=dt.date.today()),
     )

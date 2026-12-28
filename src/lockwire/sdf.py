@@ -116,21 +116,35 @@ def _link_poses(model_el: ET.Element) -> dict[str, _Pose]:
     return poses
 
 
-def _joint_frame(joint_el: ET.Element, link_poses: dict[str, _Pose]) -> _Pose:
+def _joint_els(model_el: ET.Element) -> dict[str, ET.Element]:
+    return {el.get("name", "?"): el for el in model_el.findall("joint")}
+
+
+def _joint_frame(
+    joint_el: ET.Element,
+    link_poses: dict[str, _Pose],
+    joints: dict[str, ET.Element] | None = None,
+    _seen: tuple[str, ...] = (),
+) -> _Pose:
     """The joint frame in the model frame: its `<pose>` taken in the child link's frame, or in
-    the link named by `relative_to` (`__model__` is the model frame)."""
+    the frame named by `relative_to`: a link, another joint (its own frame, found the same way)
+    or `__model__` (the model frame)."""
+    name = joint_el.get("name", "?")
     pose_el = joint_el.find("pose")
-    base = joint_el.findtext("child") or "?"
-    if pose_el is not None and pose_el.get("relative_to"):
-        base = pose_el.get("relative_to") or base
+    written = pose_el.get("relative_to") if pose_el is not None else None
+    base = written or joint_el.findtext("child") or "?"
     if base == "__model__":
         base_pose = _IDENTITY_POSE
     elif base in link_poses:
         base_pose = link_poses[base]
-    else:
+    elif joints and base in joints and base not in (*_seen, name):
+        base_pose = _joint_frame(joints[base], link_poses, joints, (*_seen, name))
+    elif written:
         raise ValueError(
-            f"joint '{joint_el.get('name', '?')}': <pose relative_to='{base}'> is not a link"
+            f"joint '{name}': <pose relative_to='{base}'> names no link or joint in the model"
         )
+    else:
+        raise ValueError(f"joint '{name}': its child link '{base}' is not in the model")
     return _compose(base_pose, *_sdf_pose(pose_el))
 
 
@@ -141,11 +155,13 @@ def _frame_shifts(model_el: ET.Element, link_poses: dict[str, _Pose]) -> dict[st
     joint has no `<pose>`. Only a link with exactly one parent joint that carries a `<pose>` is
     shifted; a looped link's kept joint has none (`loop_cuts`), so loops are never shifted."""
     into: dict[str, list[ET.Element]] = {}
+    joints = _joint_els(model_el)
     for el in model_el.findall("joint"):
         into.setdefault(el.findtext("child") or "?", []).append(el)
     return {
         c: _pose_mul(
-            _pose_inverse(link_poses.get(c, _IDENTITY_POSE)), _joint_frame(e[0], link_poses)
+            _pose_inverse(link_poses.get(c, _IDENTITY_POSE)),
+            _joint_frame(e[0], link_poses, joints),
         )
         for c, e in into.items()
         if len(e) == 1 and e[0].find("pose") is not None
@@ -208,12 +224,13 @@ def _parse_joints(
     model_el: ET.Element, link_poses: dict[str, _Pose], shifts: dict[str, _Pose]
 ) -> list[Joint]:
     joints: list[Joint] = []
+    by_name = _joint_els(model_el)
     for joint_el in model_el.findall("joint"):
         name = joint_el.get("name", "?")
         parent = joint_el.findtext("parent") or "?"
         child = joint_el.findtext("child") or "?"
 
-        joint_frame_in_model = _joint_frame(joint_el, link_poses)
+        joint_frame_in_model = _joint_frame(joint_el, link_poses, by_name)
         parent_pose = link_poses.get(parent, _IDENTITY_POSE)
         if parent in shifts:
             parent_pose = _pose_mul(parent_pose, shifts[parent])
@@ -238,7 +255,10 @@ def _parse_joints(
                     lower=float(lower_raw) if lower_raw is not None else None,
                     upper=float(upper_raw) if upper_raw is not None else None,
                     effort=float(effort_raw) if effort_raw is not None else None,
-                    velocity=float(velocity_raw) if velocity_raw is not None else None,
+                    # -1 is SDF's own default and means no limit
+                    velocity=float(velocity_raw)
+                    if velocity_raw is not None and float(velocity_raw) != -1.0
+                    else None,
                 )
 
         joints.append(
@@ -288,9 +308,11 @@ def _flatten_includes(model_el: ET.Element, model_dir: Path, seen: tuple[Path, .
         # Containment first: nothing outside is looked at, and the Gazebo path variables are never asked.
         if folder is not None and not (sub_path.resolve().is_relative_to(folder) and sub_path.is_file()):
             raise ValueError(OUTSIDE_FOLDER)  # one answer, whether the target is outside or absent
-        if uri.startswith("model://") and not sub_path.is_file():
+        # `x500` is looked up like `model://x500`; without the scheme only a plain folder name counts, never a path
+        known = uri.startswith("model://") or not (uri in ("", ".", "..") or set(uri) & set("/\\"))
+        if known and not sub_path.is_file():
             sub_path = env_package_file(name, "model.sdf") or sub_path
-        if not uri.startswith("model://") or not sub_path.is_file():
+        if not known or not sub_path.is_file():
             raise ValueError(
                 f"could not find {uri or '<include> uri'}, looked in {model_dir.parent} and "
                 "the Gazebo model path (GZ_SIM_RESOURCE_PATH, GAZEBO_MODEL_PATH)"
@@ -301,9 +323,15 @@ def _flatten_includes(model_el: ET.Element, model_dir: Path, seen: tuple[Path, .
         raw = sub_path.read_bytes()
         _refuse_doctype_entity(raw, sub_path)
         _note_included(sub_path)
-        sub = _model_element(ET.fromstring(raw), sub_path)
+        try:
+            sub_root = ET.fromstring(raw)
+        except ET.ParseError as error:  # name the included file, not the one that includes it
+            raise ValueError(f"the included file {sub_path} is not XML ({error})") from error
+        sub = _model_element(sub_root, sub_path)
         _flatten_includes(sub, sub_dir, (*seen, sub_dir))
-        prefix = (inc.findtext("name") or sub.get("name", "?")) + "::"
+        merged = (inc.get("merge") or "").strip().lower() == "true"  # parts join the parent as they are named
+        prefix = "" if merged else (inc.findtext("name") or sub.get("name", "?")) + "::"
+        inner = {el.get("name") for el in (*sub.findall("link"), *sub.findall("joint"))}
         inc_pose = inc.find("pose")
         place = _compose(
             _IDENTITY_POSE, *_sdf_pose(sub.find("pose") if inc_pose is None else inc_pose)
@@ -317,6 +345,9 @@ def _flatten_includes(model_el: ET.Element, model_dir: Path, seen: tuple[Path, .
             pose_el.text = " ".join(str(v) for v in (*t, *_matrix_to_rpy(r_mat)))
             model_el.append(link)
         for joint in sub.findall("joint"):
+            pose_el = joint.find("pose")  # a frame the include's own parts name moves with them
+            if pose_el is not None and pose_el.get("relative_to") in inner:
+                pose_el.set("relative_to", prefix + pose_el.get("relative_to", ""))
             joint.set("name", prefix + joint.get("name", "?"))
             for end in (joint.find("parent"), joint.find("child")):
                 if end is not None and end.text and end.text.strip() != "world":
@@ -325,7 +356,25 @@ def _flatten_includes(model_el: ET.Element, model_dir: Path, seen: tuple[Path, .
         model_el.remove(inc)
 
 
-def read_sdf_root(path: Path) -> tuple[ET.Element, ET.Element]:
+def _zero_limit_joints_fixed(model_el: ET.Element, warnings: list[str] | None) -> None:
+    """A revolute joint whose lower and upper limits are both 0 is how older Gazebo files fix a
+    part in place: read it as a fixed joint."""
+    for joint in model_el.findall("joint"):
+        limit = joint.find("axis/limit")
+        if joint.get("type") != "revolute" or limit is None:
+            continue
+        lo, hi = limit.findtext("lower"), limit.findtext("upper")
+        if lo is not None and hi is not None and float(lo) == 0.0 and float(hi) == 0.0:
+            joint.set("type", "fixed")
+            if warnings is not None:
+                warnings.append(
+                    f"joint {joint.get('name')!r} was read as fixed because both its limits are zero."
+                )
+
+
+def read_sdf_root(
+    path: Path, warnings: list[str] | None = None
+) -> tuple[ET.Element, ET.Element]:
     """(root, model) of `path` with every `<include>` spliced in."""
     raw = path.read_bytes()
     _refuse_doctype_entity(raw, path)
@@ -333,6 +382,7 @@ def read_sdf_root(path: Path) -> tuple[ET.Element, ET.Element]:
     model_el = _model_element(root, path)
     model_dir = path.resolve().parent
     _flatten_includes(model_el, model_dir, (model_dir,))
+    _zero_limit_joints_fixed(model_el, warnings)
     return root, model_el
 
 
@@ -448,8 +498,10 @@ def urdf_view(path: Path) -> ET.Element:
     return robot
 
 
-def _parse(path: Path) -> tuple[ET.Element, list[Link], list[str], list[Joint]]:
-    root, model_el = read_sdf_root(path)
+def _parse(
+    path: Path, warnings: list[str] | None = None
+) -> tuple[ET.Element, list[Link], list[str], list[Joint]]:
+    root, model_el = read_sdf_root(path, warnings)
 
     link_els = model_el.findall("link")
     if not link_els:
@@ -469,10 +521,12 @@ def _parse(path: Path) -> tuple[ET.Element, list[Link], list[str], list[Joint]]:
     return root, links, sorted(zero_mass), joints
 
 
-def parse_sdf(path: Path) -> ModelRecord:
-    """First `<model>` in `path` (or the first inside a `<world>`) -> `ModelRecord`."""
+def parse_sdf(path: Path, warnings: list[str] | None = None) -> ModelRecord:
+    """First `<model>` in `path` (or the first inside a `<world>`) -> `ModelRecord`.
+
+    `warnings` collects one plain line per oddity read in a tolerant way (a zero-limit revolute joint)."""
     raw = path.read_bytes()
-    root, links, zero_mass, joints = _parse(path)
+    root, links, zero_mass, joints = _parse(path, warnings)
     return ModelRecord(
         source=str(path),
         source_sha256=hashlib.sha256(raw).hexdigest(),

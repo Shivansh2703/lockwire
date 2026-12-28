@@ -1,0 +1,99 @@
+schema_version: '0.9'
+robot:
+  name: lockgen_arm
+model:
+  source: arm.urdf
+  source_sha256: a734521017ff5d4ad6bb7426f21918a0c819e65c4a545003d63ea58fa1000c70
+  structure_hash: 3386441cedf5c24127119ad7a5c811dc7c79382fae373205ed9d079c31fd0b57
+  external_assets: []
+  mesh_refs: []
+  links:
+    - name: base
+      mass:
+        value: 2.0
+        unit: kg
+      com:
+        - 0.0
+        - 0.0
+        - 0.0
+      frame: base
+      inertia:
+        moments_kgm2:
+          - 0.011
+          - 0.012
+          - 0.013
+        axes:
+          -   - 1.0
+              - 0.0
+              - 0.0
+          -   - 0.0
+              - 1.0
+              - 0.0
+          -   - 0.0
+              - 0.0
+              - 1.0
+    - name: arm
+      mass:
+        value: 0.5
+        unit: kg
+      com:
+        - 0.0
+        - 0.0
+        - 0.15
+      frame: arm
+      inertia:
+        moments_kgm2:
+          - 0.0002
+          - 0.004
+          - 0.004
+        axes:
+          -   - 0.0
+              - 0.0
+              - 1.0
+          -   - 0.0
+              - 1.0
+              - 0.0
+          -   - 1.0
+              - 0.0
+              - 0.0
+  joints:
+    - name: j1
+      type: revolute
+      parent: base
+      child: arm
+      origin:
+        xyz:
+          - 0.0
+          - 0.0
+          - 0.1
+        rpy:
+          - 0.0
+          - 0.0
+          - 0.0
+      axis:
+        - 0.0
+        - 0.0
+        - 1.0
+      limits:
+        lower: -1.5
+        upper: 1.5
+        effort: 8.0
+        velocity: 2.0
+  zero_mass_links: []
+  joint_motion_limits:
+    j1:
+      acceleration: 10.0
+  provenance:
+    witness: w2
+    source: arm.urdf
+    locked_at: '2026-12-15'
+edges: []
+assumptions: []
+families: []
+device_models: []
+devices: []
+budgets: []
+gearboxes: []
+fitted_band_allocations: []
+actuator_cases: []
+lockfile_end: complete

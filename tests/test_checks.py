@@ -4602,9 +4602,9 @@ def test_pre_05_lock_of_an_empty_axis_warns_loads_and_upgrades_with_a_notice(tmp
     model.joints[0].axis = (0.0, 0.0, 1.0)
     model.structure_hash = _model_structure_hash(model.links, model.joints)
     old = tmp_path / "old.yaml"
-    def as_written_by_0_5_3(version):  # save_contract now writes 0.8: put back what an old lock looked like
+    def as_written_by_0_5_3(version):  # save_contract now writes 0.9: put back what an old lock looked like
         save_contract(Contract(schema_version=version, robot=RobotInfo(name="r"), model=model), old)
-        text = old.read_text().replace("schema_version: '0.8'", f"schema_version: '{version}'")
+        text = old.read_text().replace("schema_version: '0.9'", f"schema_version: '{version}'")
         old.write_text(text.removesuffix("lockfile_end: complete\n"))
 
     as_written_by_0_5_3("0.4")
@@ -4840,6 +4840,25 @@ def test_unrecorded_meshes_are_not_compared_not_silent(tmp_path):
     contract.model.mesh_refs = None  # a lock written before mesh refs were recorded
     (finding,) = check_mesh_drift(contract, contract_path=lock)
     assert finding.severity == "not_scored" and "predates" in finding.observed
+
+
+def test_an_old_lock_without_mesh_refs_prints_the_line_the_s14_t4_tip_printed(tmp_path):
+    """Printed before the re-lock hint was added, for this same lock; the newer printer must not change it."""
+    from typer.testing import CliRunner
+
+    from lockwire.cli import app
+
+    urdf, lock = tmp_path / "r.urdf", tmp_path / "lockwire.yaml"
+    urdf.write_text(_MESH_URDF)
+    runner = CliRunner()
+    assert runner.invoke(app, ["start", str(urdf), "--out", str(lock)]).exit_code == 0
+    text = re.sub(r"^  mesh_refs:.*\n(?:    .*\n|  - .*\n)*", "", lock.read_text(), flags=re.M)
+    lock.write_text(text)
+    lines = [x for x in runner.invoke(app, ["check", str(lock), "--all"]).output.splitlines()]
+    assert [x for x in lines if x.startswith("  model/meshes:")] == [
+        "  model/meshes: this lock predates recorded mesh files and scales; a mesh edit is not "
+        f"compared -> lockwire start {urdf} --out {lock} --force"
+    ]
 
 
 def test_datasheet_mass_row_sums_the_model_file_as_it_is_now(tmp_path, monkeypatch):
@@ -5593,9 +5612,15 @@ def _check_output(name: str, ext: str) -> str:
 
     from lockwire.cli import app
 
-    path = Path(__file__).parent / "fixtures/webots" / f"{name}.{ext}"
-    result = CliRunner().invoke(app, ["check", str(path), "--all"])
-    return result.output.replace(str(path.parent), "DIR").replace(f"{name}.{ext}", f"{name}.X")
+    import shutil
+    import tempfile
+
+    # alone in a folder: a first check now looks beside the model, and each twin would name the other
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / f"{name}.{ext}"
+        shutil.copy(Path(__file__).parent / "fixtures/webots" / f"{name}.{ext}", path)
+        result = CliRunner().invoke(app, ["check", str(path), "--all"])
+        return result.output.replace(str(path.parent), "DIR").replace(f"{name}.{ext}", f"{name}.X")
 
 
 @pytest.mark.parametrize("name", ["two_link", "zero_mass"])
@@ -7022,3 +7047,100 @@ def test_link_above_5000_kg_gets_one_advice_line_and_no_verdict_change(tmp_path)
         "wrong unit" in text
         and "mass_bound" not in runner.invoke(app, ["check", str(light), "--all"]).output
     )
+
+
+def _two_joint_arm(tmp_path, masses, follower="continuous"):
+    """base - l1 (revolute) - l2 (continuous) - l3 (a mimic follower of `follower` type), for ur3e."""
+    from lockwire.schema import load_contract
+    from lockwire.start_operation import model_lock
+
+    inertia = '<inertia ixx="1" iyy="1" izz="1" ixy="0" ixz="0" iyz="0"/>'
+
+    def link(n):
+        m = masses.get(n)
+        body = f'<inertial><mass value="{m}"/>{inertia}</inertial>' if m else ""
+        return f'<link name="{n}">{body}</link>'
+
+    def joint(name, kind, parent, child, extra=""):
+        lim = '<limit lower="-1" upper="1" effort="1" velocity="1"/>' if kind != "continuous" else ""
+        return (
+            f'<joint name="{name}" type="{kind}"><parent link="{parent}"/><child link="{child}"/>'
+            f'<origin xyz="0 0 0.3"/><axis xyz="0 0 1"/>{lim}{extra}</joint>'
+        )
+
+    urdf = tmp_path / "arm.urdf"
+    urdf.parent.mkdir(parents=True, exist_ok=True)
+    urdf.write_text(
+        '<robot name="arm">' + "".join(link(n) for n in ("base", "l1", "l2", "l3"))
+        + joint("j1", "revolute", "base", "l1") + joint("j2", "continuous", "l1", "l2")
+        + joint("j3", follower, "l2", "l3", '<mimic joint="j1"/>') + "</robot>"
+    )
+    (tmp_path / "lock").mkdir()
+    return load_contract(model_lock(urdf, tmp_path / "lock"))
+
+
+def test_a_continuous_mimic_follower_is_not_a_moving_joint(tmp_path):
+    from lockwire.checks import check_datasheet_agreement
+
+    c = _two_joint_arm(tmp_path, {}, follower="continuous")
+    (dof,) = [f for f in check_datasheet_agreement(c, model="ur3e") if "dof" in f.quantity]
+    assert dof.observed.endswith(": 2")  # j1 and j2; the continuous follower j3 is not counted
+
+
+def test_a_model_with_no_link_masses_is_not_weighed_but_some_masses_still_are(tmp_path):
+    from lockwire.checks import check_datasheet_agreement
+
+    def mass_line(path, masses):
+        c = _two_joint_arm(path, masses)
+        (f,) = [f for f in check_datasheet_agreement(c, model="ur3e") if "mass" in f.quantity]
+        return f
+
+    none = mass_line(tmp_path / "a", {})
+    assert none.severity == "not_scored" and "no link masses" in none.observed
+    some = mass_line(tmp_path / "b", {"l1": 0.5})  # a gap in a model with masses is compared as before
+    assert some.severity == "violation" and some.delta.startswith("-")
+
+
+# a saved pose outside its ranges is found on a first check of the file alone.
+def _pose_range_check(tmp_path, keys: str) -> tuple[int, str]:
+    from typer.testing import CliRunner
+
+    from lockwire.cli import app
+
+    body = "".join(
+        f'<body name="l{n}"><inertial pos="0 0 0" mass="1" diaginertia="0.01 0.02 0.03"/>'
+        f'<joint name="j{n}" axis="0 0 1" range="-1 1"/></body>'
+        for n in (1, 2)
+    )
+    acts = "".join(f'<position name="a{n}" joint="j{n}" ctrlrange="-2 2"/>' for n in (1, 2))
+    model = tmp_path / "robot.xml"
+    model.write_text(
+        f'<mujoco><compiler angle="radian"/><worldbody>{body}</worldbody>'
+        f"<actuator>{acts}</actuator><keyframe>{keys}</keyframe></mujoco>"
+    )
+    result = CliRunner().invoke(app, ["check", str(model)])
+    return result.exit_code, " ".join(result.output.split())
+
+
+def test_a_saved_target_outside_its_control_range_is_found_on_the_first_check(tmp_path):  # DW6
+    code, out = _pose_range_check(tmp_path, '<key name="lift" qpos="0 0" ctrl="0 2.5"/>')
+    assert code == 1, out
+    assert "saved pose lift: actuator a2 target 2.5 is outside its control range, -2 to 2" in out
+    assert "a1" not in out, out
+
+
+def test_a_saved_position_outside_its_joint_range_is_found_on_the_first_check(tmp_path):  # DW6
+    code, out = _pose_range_check(tmp_path, '<key name="lift" qpos="-1.5 0.5" ctrl="0 0"/>')
+    assert code == 1, out
+    assert "saved pose lift: joint j1 position -1.5 is outside its range, -1 to 1" in out, out
+    assert "j2" not in out, out
+
+
+def test_a_saved_pose_inside_its_ranges_and_a_file_without_poses_stay_clean(tmp_path):  # DW6
+    inside, out_in = _pose_range_check(tmp_path, '<key name="ok" qpos="1 -1" ctrl="2 -2"/>')
+    none, out_none = _pose_range_check(tmp_path, "")
+    assert inside == none != 1, (out_in, out_none)  # the verdict of a file with no poses
+    left = "the velocities, actuator activations, mocap values and time in a saved pose"  # the static model/mjcf line names it; nothing else may mention a pose
+    assert "saved pose" not in out_in.replace(left, "") and "saved pose" not in out_none.replace(
+        left, ""
+    ), (out_in, out_none)

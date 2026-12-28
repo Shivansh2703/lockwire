@@ -26,8 +26,11 @@ from pydantic import BaseModel
 
 from lockwire import plugins, standing, statics, units
 from lockwire.advice import build_rail_alternatives
-from lockwire.catalog import SourcedNumber, belt_pitch, load_catalog, recognise, tied_rows, wire_ohm_per_m
-from lockwire.cli_line import cli_line
+from lockwire.catalog import SourcedNumber, belt_pitch, recognise, tied_rows, wire_ohm_per_m
+# The library this returns is SHARED and read-only: never assign into it, append to it or hand a part of it
+# to a caller without a copy. (Tests patch this name to inject a fake library.)
+from lockwire.catalog import _shared_catalog as load_catalog
+from lockwire.cli_line import cli_line, option_value, path_arg
 from lockwire.edit import resolve_source, source_is_absolute, witness_words
 from lockwire.report import (
     CGContributor,
@@ -44,10 +47,15 @@ from lockwire.scene_urdf import resolve_asset, sibling_hint, sibling_package
 from lockwire.scene_view import resolve_scene
 from lockwire.presets import NOT_SOURCED, choose_preset
 from lockwire.schema import (
+    MAX_MODEL_BYTES,
     ArtifactRef,
     Band,
     Contract,
     DeviceInstance,
+    ActuatorRecord,
+    JointDynamics,
+    JointSpring,
+    PoseRecord,
     JointLimits,
     SCHEMA_VERSION,
     ModelRecord,
@@ -69,6 +77,7 @@ from lockwire.urdf import (
     locked_record_hash,
     mesh_refs,
     parse_urdf,
+    read_joint_limit_extras,
     read_model_bytes,
     read_urdf_topology,
     UnresolvedXacroError,
@@ -320,12 +329,13 @@ def _with_mjcf_effort(c: Contract, contract_path: Path | None) -> Contract:
     path = named and _model_on_disk(contract_path, named)
     from lockwire.mjcf import is_mjcf, parse_mjcf  # mjcf -> check_sim -> checks
 
-    efforts: dict[str, float] = {}
+    dynamics: dict[str, JointDynamics] = {}
     try:
         if path and is_mjcf(path):
-            parse_mjcf(path, efforts=efforts)
+            parse_mjcf(path, dynamics=dynamics)
     except (OSError, ET.ParseError, ValueError, TypeError):
         return c
+    efforts = {n: d.effort for n, d in dynamics.items() if d.effort}
     joints = (
         [
             j.model_copy(
@@ -416,12 +426,18 @@ def run_record_checks(
     findings += check_bulk_capacitance(contract)
     findings += check_mechanisms(contract, scores=scores)
     findings += check_urdf_drift(contract, scores=scores, contract_path=contract_path)
-    findings += check_model_values(contract, scores=scores, contract_path=contract_path)
+    findings += _one_old_lock_line(
+        check_mjcf_joint_drift(contract, contract_path=contract_path),
+        check_model_values(contract, scores=scores, contract_path=contract_path),
+    )
+    findings += check_urdf_joint_limits(contract, contract_path=contract_path)
+    findings += check_mjcf_pose_ranges(contract, contract_path=contract_path)
     findings += check_mesh_drift(contract, scores=scores, contract_path=contract_path)
     findings += check_datasheet_agreement(
         contract, scores=scores, model=model, contract_path=contract_path
     )
     findings += check_cross_file_agreement(contract, contract_path=contract_path)
+    findings += check_model_copies(contract, scores=scores, contract_path=contract_path)
     for pack_check in (
         *CHECK_PACK_1,
         *CHECK_PACK_2,
@@ -555,6 +571,22 @@ _OLD_WORDS: tuple[tuple[re.Pattern[str], Any], ...] = (
         r"1 mesh file in a sibling package was not recorded at lock \1; its bytes",
     ),
     (re.compile(r" \(Espressif ESP32 datasheet Table 3-1\)$"), ""),
+    (  # the MJCF "does not compare" line no longer lists what a lock now records
+        re.compile(
+            r"^an MJCF lock does not compare joint damping, armature or friction; "
+            r"actuators \(gear, ctrlrange, forcerange\); tendons;"
+        ),
+        "an MJCF lock does not compare tendons; actuators that drive a tendon, a site or "
+        "anything but a joint;",
+    ),
+    (  # S14: the line also names sensors and equality constraints
+        re.compile(r"^an MJCF lock does not compare tendons; actuators that drive"),
+        "an MJCF lock does not compare tendons; sensors; equality constraints; actuators that drive",
+    ),
+    (  # and the saved-pose values a lock still leaves out
+        re.compile(r"^(an MJCF lock does not compare tendons; sensors; .*zaxis)(?=$|; MuJoCo computes)"),
+        r"\1; the velocities, actuator activations, mocap values and time in a saved pose",
+    ),
     (
         re.compile(r"^not scored: this loop is a four-bar whose joint axes the contract does not record,"),
         "not scored: this loop is a four-bar whose joint axes the lockfile does not record,",
@@ -626,7 +658,7 @@ def _catalog_part_mass(ref: str) -> tuple[str, SourcedNumber] | None:
         mass = part.numbers.get("mass")
         if mass is None:
             return None
-        return f"catalog part {part.id}", mass
+        return f"catalog part {part.id}", mass.model_copy(deep=True)
     return None
 
 
@@ -4685,7 +4717,7 @@ def servo_stall_torque(servo: str) -> SourcedNumber:
     parts = [p for p in load_catalog().parts if "stall_torque" in p.numbers]
     for part in parts:
         if part.id == servo:
-            return part.numbers["stall_torque"]
+            return part.numbers["stall_torque"].model_copy(deep=True)
     known = ", ".join(sorted(p.id for p in parts))
     raise ValueError(f"no catalog servo {servo!r} with a stall torque (known: {known})")
 
@@ -5327,8 +5359,12 @@ def outside_folder_note(contract: Contract, contract_path: Path | None) -> str |
     path = named and contract_path and _model_on_disk(contract_path, named)
     if not path:
         return None
-    folder = contract_path.resolve().parent
-    if path.resolve().is_relative_to(folder):  # real locations: a file that will not travel
+    return _outside_line(named, path, contract_path)
+
+
+def _outside_line(named: str, path: Path, contract_path: Path) -> str | None:
+    """The outside-the-folder note for one file the lock names (its model, or a listed copy)."""
+    if path.resolve().is_relative_to(contract_path.resolve().parent):  # real locations: a file that will not travel
         return None
     return (
         f"Note: this lock reads its model from outside its folder ({named}). That is fine if "
@@ -5533,6 +5569,20 @@ def check_urdf_drift(
     # report.render shows it as its own "model check" bucket.
     if disk_hash == c.model.structure_hash:
         return []
+    from lockwire.mjcf import is_mjcf  # mjcf -> check_sim -> checks
+
+    if is_mjcf(path):  # the record never holds effort: do not call it a limit change
+        model = c.model.model_copy(
+            update={
+                "joints": [
+                    j.model_copy(update={"limits": j.limits.model_copy(update={"effort": None})})
+                    if j.limits
+                    else j
+                    for j in c.model.joints
+                ]
+            }
+        )
+        c = c.model_copy(update={"model": model})
     # A lock written before 0.5 read an <axis/> with no xyz as 0 0 1; 0.5 and later read 1 0 0.
     legacy = c.schema_version in {"0.2", "0.3", "0.4"}
     locked = c.model.structure_hash
@@ -5591,6 +5641,440 @@ def check_urdf_drift(
             next_command=relock,
         )
     ]
+
+
+_SPRINGS = (  # JointSpring field -> how a finding says it; a hinge's positions are angles
+    ("stiffness", "stiffness", False),
+    ("spring_ref", "spring reference (springref)", True),
+    ("ref_pos", "reference position (ref)", True),
+)
+
+
+_DYNAMICS = (  # JointDynamics field -> how a finding says it, unit for a rotary joint
+    ("effort", "torque limit", "N*m"),
+    ("damping", "damping", ""),
+    ("armature", "armature", ""),
+    ("friction_loss", "friction loss", ""),
+    ("gear", "gear", ""),
+    ("ctrl_range", "control range", ""),
+)
+
+
+def _one_old_lock_line(dyn: list[Finding], values: list[Finding]) -> list[Finding]:
+    """An old MuJoCo lock gets one extra not-scored line, not two: the shape-mass line joins the
+    per-joint-values line (quantity model/joints/dynamics), naming the bodies."""
+    shaped = [f for f in values if f.quantity == "model/links/shape_mass"]
+    first = next((f for f in dyn if f.quantity == "model/joints/dynamics"), None)
+    if not (shaped and first):
+        return dyn + values
+    names = shaped[0].observed.split(": the mass is written")[0]
+    first.observed += f"; nor was the mass written on the shapes of {names}"
+    return dyn + [f for f in values if f is not shaped[0]]
+
+
+def _float_same(a: float, b: float) -> bool:
+    """The one tolerance for every recorded joint value: float noise is not a change."""
+    return math.isclose(a, b, rel_tol=1e-9, abs_tol=1e-12)
+
+
+def _dynamics_text(v: float | tuple[float, float] | None, unit: str) -> str:
+    if v is None:
+        return "not set"
+    if isinstance(v, tuple):
+        return f"{v[0]:g} to {v[1]:g}"
+    return f"{v:g} {unit}".strip()
+
+
+def _gain_text(v: str | list[float] | None) -> str:
+    if v is None:
+        return "not set"
+    return " ".join(f"{t:g}" for t in v) if isinstance(v, list) else v
+
+
+def _actuator_findings(
+    was: list[ActuatorRecord],
+    now: list[ActuatorRecord],
+    path: Path,
+    contract_path: Path | None,
+    xacro_args: dict[str, str] | None,
+) -> list[Finding]:
+    """Actuators that changed place (only those that moved) and changed gain or bias numbers."""
+    relock = _relock_command(path, contract_path, xacro_args)
+
+    def found(quantity: str, observed: str, expected: str) -> Finding:
+        return Finding(
+            severity="violation",
+            quantity=quantity,
+            observed=observed,
+            expected=expected,
+            source=str(path),
+            action=_RELOCK_ACTION,
+            next_command=relock,
+        )
+
+    old = {a.name: a for a in was}
+    new = {a.name: a for a in now}
+    both = [a.name for a in was if a.name in new]
+    at = {x.name: i for i, x in enumerate(now)}
+    # place counts every actuator, so an add or a remove shows the ones after it that shifted
+    moved = [(x.name, i, at[x.name]) for i, x in enumerate(was) if x.name in new and at[x.name] != i]
+    added = [x.name for x in now if x.name not in old]
+    removed = [x.name for x in was if x.name not in new]
+    parts = [f"actuator {n} added" for n in added] + [f"actuator {n} removed" for n in removed]
+    if moved:
+        said = ", ".join(f"{n} (was place {i + 1}, now place {j + 1})" for n, i, j in moved)
+        parts.append(f"actuators changed place: {said}")
+    out = []
+    if parts:
+        out.append(
+            found(
+                "model/actuators/order",
+                "; ".join(parts),
+                "the actuator order recorded in the lock",
+            )
+        )
+    for name in both:
+        a, b = old[name].gains, new[name].gains
+        for key in sorted(a.keys() | b.keys()):
+            x, y = a.get(key), b.get(key)
+            if isinstance(x, list) and isinstance(y, list):
+                same = len(x) == len(y) and all(_float_same(p, q) for p, q in zip(x, y))
+            else:
+                same = x == y
+            if not same:
+                out.append(
+                    found(
+                        f"model/actuators/{name}/{key}",
+                        f"actuator {name} {key}: was {_gain_text(x)}, now {_gain_text(y)}",
+                        f"the {key} recorded in the lock",
+                    )
+                )
+    return out
+
+
+def _numbers(v: list[float] | float | None) -> str:
+    if v is None:
+        return "not set"
+    return " ".join(f"{t:g}" for t in (v if isinstance(v, list) else [v]))
+
+
+def _pose_findings(
+    was: list[PoseRecord], now: list[PoseRecord], path: Path, relock: str
+) -> list[Finding]:
+    """A saved pose added, removed or changed (any joint position or actuator target in it)."""
+
+    def found(pose: str, observed: str) -> Finding:
+        return Finding(
+            severity="violation",
+            quantity=f"model/poses/{pose}",
+            observed=observed,
+            expected="the saved poses recorded in the lock",
+            source=str(path),
+            action="fix the model file; if the saved pose was changed on purpose, a person "
+            "reviews it and re-locks (the command below updates the lock from the file and "
+            "keeps what you declared)",
+            next_command=relock,
+        )
+
+    old, new = {p.name: p for p in was}, {p.name: p for p in now}
+    # a pose is reset to by its number, so a changed place matters; place counts every pose, so
+    # an add or a remove shows the ones after it that shifted, in the one finding
+    at = {p.name: i for i, p in enumerate(now)}
+    moved = [(p.name, i, at[p.name]) for i, p in enumerate(was) if p.name in at and at[p.name] != i]
+    parts = [f"saved pose {p.name} added" for p in now if p.name not in old]
+    parts += [f"saved pose {p.name} removed" for p in was if p.name not in new]
+    if moved:
+        said = ", ".join(f"{n} (was place {i + 1}, now place {j + 1})" for n, i, j in moved)
+        parts.append(f"saved poses changed place: {said}")
+    out = [found("order", "; ".join(parts))] if parts else []
+    for name in old.keys() & new.keys():
+        for kind, label, a, b in (
+            ("positions", "joint", old[name].positions, new[name].positions),
+            ("targets", "actuator", old[name].targets, new[name].targets),
+        ):
+            for key in sorted(a.keys() | b.keys()):
+                x, y = a.get(key), b.get(key)
+                xs, ys = ([] if x is None else x), ([] if y is None else y)
+                xs, ys = (v if isinstance(v, list) else [v] for v in (xs, ys))
+                if len(xs) == len(ys) and all(_float_same(p, q) for p, q in zip(xs, ys)):
+                    continue
+                word = "position" if kind == "positions" else "target"
+                out.append(
+                    found(
+                        name,
+                        f"saved pose {name}, {label} {key} {word}: was {_numbers(x)}, "
+                        f"now {_numbers(y)}",
+                    )
+                )
+    return out
+
+
+def check_mjcf_pose_ranges(c: Contract, *, contract_path: Path | None = None) -> list[Finding]:
+    """A saved pose in a MuJoCo file holds an actuator target outside that actuator's control
+    range, or a joint position outside that joint's range. Needs no lock: the file alone."""
+    from lockwire.mjcf import PoseReading, is_mjcf, parse_mjcf  # mjcf -> check_sim -> checks
+
+    named = _urdf_path_candidate(c.model) if c.model and c.model.joints else None
+    path = named and _model_on_disk(contract_path, named)
+    read = PoseReading()
+    try:
+        if not (path and path.is_file() and is_mjcf(path)):
+            return []
+        parse_mjcf(path, poses=read)
+    except (OSError, ET.ParseError, ValueError, TypeError):
+        return []
+    out: list[Finding] = []
+    for pose in read.poses:
+        for label, word, values, ranges in (
+            ("joint", "position", pose.positions, read.joint_ranges),
+            ("actuator", "target", pose.targets, read.target_ranges),
+        ):
+            for key, v in values.items():
+                if isinstance(v, list):
+                    if len(v) != 1:  # a free joint's seven and a ball joint's four are not range-checked
+                        continue
+                    v = v[0]
+                lo, hi = ranges.get(key, (-math.inf, math.inf))
+                if (v < lo and not _float_same(v, lo)) or (v > hi and not _float_same(v, hi)):
+                    kind = "control range" if label == "actuator" else "range"
+                    out.append(
+                        Finding(
+                            severity="violation",
+                            quantity=f"model/poses/{pose.name}/{key}",
+                            observed=f"saved pose {pose.name}: {label} {key} {word} "
+                            f"{v:g} is outside its {kind}, {lo:g} to {hi:g}",
+                            expected=f"{label} {key} {word} inside {lo:g} to {hi:g}",
+                            source=str(path),
+                            action=f"change the saved pose, or widen the {kind}, in the model file",
+                        )
+                    )
+    return out
+
+
+def check_mjcf_joint_drift(c: Contract, *, contract_path: Path | None = None) -> list[Finding]:
+    """A MuJoCo joint's torque limit, damping, armature, friction loss, gear or control range
+    differs from the lock: each recorded value is compared with the model file, joint by joint.
+
+    A lock made before they were recorded gets one not-scored line, never a verdict.
+    """
+    from lockwire.mjcf import PoseReading, is_mjcf, parse_mjcf  # mjcf -> check_sim -> checks
+
+    named = _urdf_path_candidate(c.model) if c.model and c.model.joints else None
+    path = named and _model_on_disk(contract_path, named)
+    now: dict[str, JointDynamics] = {}
+    acts: list[ActuatorRecord] = []
+    springs: dict[str, JointSpring] = {}
+    read = PoseReading()
+    try:
+        if not (path and path.is_file() and is_mjcf(path)):
+            return []
+        on_disk = {
+            j.name for j in parse_mjcf(
+                path, dynamics=now, actuators=acts, poses=read, springs=springs
+            ).joints
+        }
+    except (OSError, ET.ParseError, ValueError, TypeError):
+        return []
+    relock = _relock_command(path, contract_path, c.model.xacro_args)
+    # What this lock does not hold yet, in one line: never a verdict, never two lines.
+    missing = [
+        text
+        for text, absent in (
+            (
+                "joint torque limit, damping, armature, friction loss, gear and control range",
+                c.model.joint_dynamics is None and bool(now),
+            ),
+            ("actuator order and gains", c.model.actuators is None and bool(acts)),
+            ("saved poses", c.model.poses is None and bool(read.poses)),
+            (
+                "joint stiffness, spring reference and reference position",
+                c.model.joint_springs is None and bool(springs),
+            ),
+        )
+        if absent
+    ]
+    out: list[Finding] = []
+    if missing:
+        said = missing[0] if len(missing) == 1 else ", ".join(missing[:-1]) + ", and " + missing[-1]
+        out.append(
+            Finding(
+                severity="not_scored",
+                quantity="model/joints/dynamics",
+                observed=f"{said} are not in this lock, so they were not compared" + _relock_tail(relock),
+                expected="the lock to record the actuators in file order, with their gains"
+                if missing == ["actuator order and gains"]
+                else "the lock to record the saved poses"
+                if missing == ["saved poses"]
+                else "the lock to record these values",
+                source=str(path),
+                action="re-lock to add them (review the model's values first)",
+                next_command=relock,
+            )
+        )
+    if c.model.poses is not None:
+        out += _pose_findings(c.model.poses, read.poses, path, relock)
+    out += [
+        Finding(
+            severity="not_scored",
+            quantity="model/poses",
+            observed=note,
+            expected="a saved pose with one number for every joint and actuator",
+            source=str(path),
+            action="fix the saved pose in the model file",
+        )
+        for note in read.notes
+    ]
+    kinds = {j.name: j.type for j in c.model.joints}
+    locked = c.model.joint_springs
+    for name in sorted(locked.keys() | springs.keys()) if locked is not None else ():
+        if name not in kinds or name not in on_disk:
+            continue
+        was, is_ = locked.get(name), springs.get(name)
+        for field, label, angle in _SPRINGS:
+            old, new = (getattr(x, field) if x else None for x in (was, is_))
+            same = old is new if old is None or new is None else _float_same(old, new)
+            if same:
+                continue
+            unit = "rad" if angle and kinds[name] in ("revolute", "continuous") else ""
+            a, b = (_dynamics_text(v, unit) for v in (old, new))
+            if a == b:
+                a, b = repr(old), repr(new)
+            out.append(
+                Finding(
+                    severity="violation",
+                    quantity=f"model/joints/{name}/{field}",
+                    observed=f"joint {name} {label}: was {a}, now {b}",
+                    expected=f"the {label} recorded in the lock",
+                    source=str(path),
+                    action=_RELOCK_ACTION,
+                    next_command=relock,
+                )
+            )
+    if c.model.joint_dynamics is None:
+        return out
+    if c.model.actuators is not None:
+        out += _actuator_findings(c.model.actuators, acts, path, contract_path, c.model.xacro_args)
+    for name in sorted(c.model.joint_dynamics.keys() | now.keys()):
+        if name not in kinds or name not in on_disk:
+            continue  # a joint added, removed or renamed is the structure finding's to name
+        was, is_ = c.model.joint_dynamics.get(name), now.get(name)
+        for field, label, unit in _DYNAMICS:
+            old, new = (getattr(x, field) if x else None for x in (was, is_))
+            if old is None or new is None:
+                same = old is new
+            elif isinstance(old, tuple):
+                same = all(_float_same(a, b) for a, b in zip(old, new))
+            else:
+                same = _float_same(old, new)
+            if same:
+                continue
+            unit = "N" if unit and kinds[name] == "prismatic" else unit
+            a, b = (_dynamics_text(v, unit) for v in (old, new))
+            if a == b:  # the change would vanish at 6 digits: print both in full
+                a, b = repr(old), repr(new)
+            quantity = f"model/joints/{name}/" + ("limits/effort" if field == "effort" else field)
+            out.append(
+                Finding(
+                    severity="violation",
+                    quantity=quantity,
+                    observed=f"joint {name} {label}: was {a}, now {b}",
+                    expected=f"the {label} recorded in the lock",
+                    source=str(path),
+                    action=_RELOCK_ACTION,
+                    next_command=_relock_command(path, contract_path, c.model.xacro_args),
+                )
+            )
+    return out
+
+
+_MOTION = (  # JointMotionLimits field -> how a finding says it, unit for a turning joint
+    ("acceleration", "acceleration limit", "rad/s^2"),
+    ("deceleration", "deceleration limit", "rad/s^2"),
+    ("jerk", "jerk limit", "rad/s^3"),
+)
+
+
+def _joint_list(names: list[str]) -> str:
+    return ", ".join(names[:-1]) + " and " + names[-1] if len(names) > 1 else names[0]
+
+
+def check_urdf_joint_limits(c: Contract, *, contract_path: Path | None = None) -> list[Finding]:
+    """URDF joints, read from the model file: a changed, added or removed acceleration,
+    deceleration or jerk limit is a violation; a moving joint with no effort limit is one
+    not-scored line (never read as zero or as unlimited).
+
+    A lock made before the three limits were recorded gets one not-scored line, never a verdict,
+    and only when the file sets one.
+    """
+    named = _urdf_path_candidate(c.model) if c.model and c.model.joints else None
+    path = named and _model_on_disk(contract_path, named)
+    try:
+        if not (path and path.is_file() and path.suffix.lower() in (".urdf", ".xacro")):
+            return []
+        types, disk, bare = read_joint_limit_extras(path, c.model.xacro_args)
+    except (OSError, ET.ParseError, ValueError, TypeError):
+        return []
+    out: list[Finding] = []
+    unit = {n: "m" if t == "prismatic" else "rad" for n, t in types.items()}
+    if bare:
+        many = len(bare) > 1
+        out.append(
+            Finding(
+                severity="not_scored",
+                quantity="model/joints/no_effort_limit",
+                observed=(
+                    f"{'joints' if many else 'joint'} {_joint_list(bare)} "
+                    f"{'have' if many else 'has'} no effort limit in the model file, so the torque "
+                    f"checks had no limit to use for {'them' if many else 'it'}"
+                ),
+                expected="an effort limit on each joint a motor drives (N*m for a turning joint, N for a sliding one)",
+                source=str(path),
+                action=f"if a motor drives {'a joint' if many else 'it'}, give it an effort=\"...\" on its <limit> in the model file; a joint that turns freely needs none",
+            )
+        )
+    relock = _relock_command(path, contract_path, c.model.xacro_args)
+    locked = c.model.joint_motion_limits
+    if locked is None:
+        if disk:
+            out.append(
+                Finding(
+                    severity="not_scored",
+                    quantity="model/joints/motion_limits",
+                    observed="joint acceleration, deceleration and jerk limits are not in this lock, so they were not compared"
+                    + _relock_tail(relock),
+                    expected="the lock to record these values",
+                    source=str(path),
+                    action="re-lock to add them (review the model's values first)",
+                    next_command=relock,
+                )
+            )
+        return out
+    kinds = {j.name for j in c.model.joints} & unit.keys()
+    for name in sorted(locked.keys() | disk.keys()):
+        if name not in kinds:
+            continue  # a joint added, removed or renamed is the structure finding's to name
+        was, is_ = locked.get(name), disk.get(name)
+        for field, label, rot in _MOTION:
+            old, new = (getattr(x, field) if x else None for x in (was, is_))
+            same = old is new if old is None or new is None else _float_same(old, new)
+            if same:
+                continue
+            u = rot if unit[name] == "rad" else rot.replace("rad", "m")
+            a, b = (_dynamics_text(v, u) for v in (old, new))
+            if a == b:
+                a, b = repr(old), repr(new)
+            out.append(
+                Finding(
+                    severity="violation",
+                    quantity=f"model/joints/{name}/limits/{field}",
+                    observed=f"joint {name} {label}: was {a}, now {b}",
+                    expected=f"the {label} recorded in the lock",
+                    source=str(path),
+                    action=_RELOCK_ACTION,
+                    next_command=relock,
+                )
+            )
+    return out
 
 
 def _values_not_compared_note(c: Contract, path: Path, topology: UrdfTopology) -> str:
@@ -5700,6 +6184,11 @@ def _relock_command(
     return cli_line("lockwire", "start", urdf, *out, *args, "--force")
 
 
+def _relock_tail(relock: str | None) -> str:
+    """The default screen hides a finding's own command, so a "not in this lock" line carries it."""
+    return f"; re-lock once to record them: {relock}" if relock else ""
+
+
 def _mass_band(mass: Quantity, tol: Tolerance) -> tuple[float, float, str]:
     """The (low, high) corners in kg of a mass under its tolerance, widened by the 1e-6 slack
     model comparisons already use, and the band as a person reads it."""
@@ -5744,12 +6233,13 @@ def check_model_values(
             if mjcf
             else read_urdf_topology(path, c.model.xacro_args)
         )
+        shaped: set[str] = set()  # MJCF bodies whose mass is the sum of their shapes' masses
         parsed = (
             parse_webots(path)
             if wbt
             else parse_sdf(path)
             if sdf
-            else parse_mjcf(path)
+            else parse_mjcf(path, shape_mass=shaped)
             if mjcf
             else parse_urdf(path, c.model.xacro_args)
         )
@@ -5786,15 +6276,18 @@ def check_model_values(
             Finding(
                 severity="not_scored",
                 quantity="model/mjcf",
-                observed="an MJCF lock does not compare joint damping, armature or friction; "
-                "actuators (gear, ctrlrange, forcerange); tendons; joint anchor positions (pos); "
+                observed="an MJCF lock does not compare tendons; sensors; equality constraints; "
+                "actuators that drive a tendon, a site or "
+                "anything but a joint; joint anchor positions (pos); "
                 "geoms, sites, cameras, lights, contacts and meshes; "
-                "rotations written as axisangle, xyaxes or zaxis"
+                "rotations written as axisangle, xyaxes or zaxis; "
+                "the velocities, actuator activations, mocap values and time in a saved pose"
                 + (f"; MuJoCo computes the mass of {', '.join(bare)} from geoms" if bare else ""),
                 expected="every model quantity compared",
                 action="review edits to these by hand; give each body an <inertial> with a mass",
             )
         )
+    unread: list[str] = []  # locked before Lockwire read mass written on shapes
     for link in c.model.links:
         now = disk[link.name]
         zero = (0.0, 0.0, 0.0)
@@ -5813,6 +6306,10 @@ def check_model_values(
         unit = {"mass": "kg", "com": "m", "inertia": "kg*m^2"}
         for what, (locked, current) in values.items():
             quantity = f"model/links/{link.name}/{what}"
+            if what == "mass" and mjcf and link.name in shaped and not locked[0]:
+                if differs(locked, current):
+                    unread.append(link.name)
+                continue
             if what == "mass" and band and band[0] <= current[0] <= band[1]:
                 if scores is not None:
                     scores.passed(
@@ -5845,6 +6342,19 @@ def check_model_values(
                 )
                 if scores is not None:
                     scores.record(quantity)
+    if unread:
+        findings.append(
+            Finding(
+                severity="not_scored",
+                quantity="model/links/shape_mass",
+                observed=f"{', '.join(unread)}: the mass is written on shapes, and this lock was "
+                "made before Lockwire read mass written on shapes, so it was not compared",
+                expected="the lock to record these masses",
+                source=str(path),
+                action="re-lock to record them (review the model's values first)",
+                next_command=relock,
+            )
+        )
     return findings
 
 
@@ -5859,12 +6369,14 @@ def check_mesh_drift(
     named = _urdf_path_candidate(c.model) if c.model else None
     path = named and _model_on_disk(contract_path, named)
     try:
-        if not path:
-            now = []
-        elif path.suffix.lower() == ".sdf":  # includes spliced in, as the lock read it
-            now = mesh_refs(read_sdf_root(path)[0])
-        else:
-            now = mesh_refs(ET.fromstring(read_model_bytes(path, c.model.xacro_args)))
+        now, on_disk = [], set()
+        if path:
+            root = (
+                read_sdf_root(path)[0]  # includes spliced in, as the lock read it
+                if path.suffix.lower() == ".sdf"
+                else ET.fromstring(read_model_bytes(path, c.model.xacro_args))
+            )
+            now, on_disk = mesh_refs(root), {el.get("name", "") for el in root.iter("link")}
     except (OSError, ET.ParseError, ValueError, TypeError):
         return []  # the drift check already says why the model can't be read
     locked = c.model.mesh_refs if c.model else None
@@ -5904,6 +6416,7 @@ def check_mesh_drift(
         ]
     if locked != now:
         found = []
+        in_both = on_disk & {link.name for link in c.model.links}
         for link in sorted({m.link for m in locked + now}):
             before, after = (
                 ", ".join(f"{m.uri} scale {m.scale}" for m in refs if m.link == link) or "no mesh"
@@ -5916,6 +6429,15 @@ def check_mesh_drift(
                         f"model/links/{link}/mesh",
                         f"model has {after}",
                         f"locked {before}",
+                        *(
+                            []
+                            if link in in_both
+                            else [
+                                "this link was added, removed or renamed, so its mesh file is not the cause; if the "
+                                "model file is right, a person reviews it and re-locks (the command below updates the "
+                                "lock from the file and keeps what you declared)"
+                            ]
+                        ),
                     )
                 )
         return found
@@ -5974,6 +6496,7 @@ _SCOPE_WORDS = {
     "with_gripper": "includes the gripper",
     "arm_only": "is the arm alone, no controller or tool",
     "dry": "is dry, no battery or fluids",
+    "unstated": "comes with no word on what it includes",
 }
 
 
@@ -6073,6 +6596,191 @@ def _file_joint_limits(
         return {}
 
 
+def held_efforts(c: Contract) -> dict[str, float]:
+    """A MuJoCo lock's recorded torque limit per joint (S14), N*m or N; empty for any other lock."""
+    return {n: d.effort for n, d in (c.model.joint_dynamics or {}).items() if d.effort}
+
+
+def lock_torque_limits(c: Contract) -> dict[str, float | None]:
+    """The lock's torque limit for each joint, as the copies check takes it: the recorded MuJoCo
+    limit when there is one, else the model's own effort (a URDF's <limit effort>); None if neither."""
+    held = held_efforts(c)
+    return {
+        j.name: held.get(j.name) or (j.limits.effort_limit if j.limits else None)
+        for j in c.model.joints
+    }
+
+
+def check_model_copies(
+    c: Contract, *, scores: _ScoreBook, contract_path: Path | None = None, called: str | None = None
+) -> list[Finding]:
+    """Each file the lock lists as a copy is compared with the lock, value by value (masses, centres of mass, inertias, joint limits and torque limits), within 1 % (1 mm for a centre of mass; a mass uses the lock's own tolerance when it declares one). A difference, or a moving joint the file lacks, is a violation named `copies/<file>/...`; a file that is missing, unreadable or not this robot gives one not-scored line, and so do parts only one side has.
+
+    The files are the lock's `model.other_files`, read with check-sim's comparison.
+    A difference is a finding grouped under the file; a copy that agrees is one note.
+    `called`: the name the words use for the (one) file, when it is not a listed one.
+    """
+    from lockwire.check_sim import UnsupportedSim, Words, check_sim  # noqa: PLC0415  # -> checks
+
+    if c.model is None or not c.model.other_files or contract_path is None:
+        return []
+    out: list[Finding] = []
+    kinds = {j.name: j.type for j in c.model.joints}
+    # A MuJoCo lock records each torque limit in joint_dynamics (S14); `check` fills the joint's
+    # limit from the model file instead, which may have moved since. The copy is held to the record.
+    held = held_efforts(c)
+    if held:
+        c = c.model_copy(deep=True)
+        for j in c.model.joints:
+            if j.name in held:
+                j.limits = (j.limits or JointLimits()).model_copy(update={"effort": held[j.name]})
+
+    def said(names: list[str], what: str) -> str:
+        shown = ", ".join(sorted(names)[:5])
+        more = f" and {len(names) - 5} more" if len(names) > 5 else ""
+        return f"{what} {shown}{more}"
+
+    def plural(n: int, word: str, many: str | None = None) -> str:
+        return f"{n} {word if n == 1 else many or word + 's'}"
+
+    for name in c.model.other_files:
+        path = _model_on_disk(contract_path, name)
+        name = called or name
+        group = f"copies/{name}/"
+
+        def not_compared(why: str, name: str = name) -> Finding:
+            return Finding(
+                severity="not_scored",
+                quantity=f"copies/{name}",
+                observed=f"not compared: {name} {why}",
+                expected="the lock",
+                source=name,
+                action="nothing to do if the copy was moved or dropped on purpose; else fix the path in the lock",
+            )
+
+        if path is None or not path.exists():
+            out.append(not_compared("was not found"))
+            continue
+        if note := _outside_line(name, path, contract_path):
+            scores.notes.append(note)
+        left: dict = {}
+        try:
+            if path.stat().st_size > MAX_MODEL_BYTES:
+                raise ValueError("too large")
+            # the sentences are built with the copy's name; the line to run again is the plain check
+            # (the copies are compared on every check, and check-sim cannot read every copy)
+            words = Words(name, cli_line("lockwire", "check", path_arg(contract_path)))
+            report, _cannot = check_sim(path, c, contract_path, copy=True, unmatched=left, words=words)
+        except UnsupportedSim as why:
+            xacro = why.root == "robot"  # a plain URDF is read now; only xacro gets here
+            kind = "a xacro file" if xacro else f"a <{why.root}> file"
+            out.append(
+                Finding(
+                    severity="not_scored",
+                    quantity=f"copies/{name}",
+                    observed=f"not compared: {name} is {kind}, and Lockwire compares a copy only when it is a URDF, MuJoCo or SDF file"
+                    + ("; expand it to a URDF and list that file instead" if xacro else ""),
+                    expected="the lock",
+                    source=name,
+                    action="expand it to a URDF and list that file instead"
+                    if xacro
+                    else "list a URDF, MuJoCo or SDF file of this robot instead",
+                )
+            )
+            continue
+        except ET.ParseError:
+            out.append(not_compared("is not a readable XML model file (empty, cut short or another kind of file)"))
+            continue
+        except (OSError, ValueError):
+            big = path.is_file() and path.stat().st_size > MAX_MODEL_BYTES
+            out.append(
+                not_compared(
+                    f"is over the {MAX_MODEL_BYTES // 1024 // 1024} MB model size limit"
+                    if big
+                    else "could not be read as a model file"
+                )
+            )
+            continue
+        moving = [j for j in left["lock_joints"] if kinds.get(j) not in ("fixed", "floating")]
+        if not report.scored and moving and len(moving) == sum(1 for t in kinds.values() if t not in ("fixed", "floating")):
+            out.append(not_compared("has none of the lock's joints by name, so it does not look like the same robot"))
+            continue
+        for key in report.scored_keys:
+            scores.record(group + key)
+        for rec in report.scored_records:
+            scores.passed(group + rec.quantity, rec.observed, rec.expected, rec.margin)
+        found = [f.model_copy(update={"quantity": group + f.quantity, "source": name}) for f in report]
+        merged = [f for f in report if f.quantity.startswith("sim/merged/")]
+        model_file = os.path.normpath(os.path.join(os.path.dirname(contract_path), c.model.source))
+        drop = cli_line(
+            "lockwire", "start", path_arg(model_file), "--out", path_arg(contract_path),
+            "--force", option_value("--remove-copy", name),
+        )  # fmt: skip
+        for joint in sorted(moving):
+            found.append(
+                Finding(
+                    severity="violation",
+                    quantity=f"{group}model/joints/{joint}",
+                    observed=f"{name} has no joint {joint}",
+                    expected=f"the lock has joint {joint}",
+                    source=name,
+                    action="the file is listed as a copy of this robot: add the joint to it, or fix the lock; "
+                    f"if it is another robot, take it off the list: {drop}",
+                )
+            )
+        lost = left["lock_links"]
+        if lost:
+            found.append(
+                Finding(
+                    severity="not_scored",
+                    quantity=f"{group}missing",
+                    observed=f"not compared: {name} does not have "
+                    + said(left["lock_links"], "link"),
+                    expected="the lock has them",
+                    source=name,
+                    action="nothing to do if the copy renamed or dropped this link on purpose",
+                )
+            )
+        extra = left["sim_bodies"] + left["sim_joints"]
+        if extra:
+            found.append(
+                Finding(
+                    severity="not_scored",
+                    quantity=f"{group}extra",
+                    observed=f"not compared: {name} has "
+                    + said(left["sim_bodies"], "body") * bool(left["sim_bodies"])
+                    + (" and " if left["sim_bodies"] and left["sim_joints"] else "")
+                    + said(left["sim_joints"], "joint") * bool(left["sim_joints"])
+                    + " that the lock does not have",
+                    expected="a name match in the lock",
+                    source=name,
+                    action="nothing to do if the extra part is not on the real robot",
+                )
+            )
+        out += found
+        equal = len(report.scored_records)
+        if moving or lost or extra or merged:
+            what = [
+                x
+                for x in (
+                    plural(len(moving), "joint") + " missing" if moving else "",
+                    plural(len(left["lock_links"]), "link") + " not found" if left["lock_links"] else "",
+                    plural(len(merged), "merged body", "merged bodies")
+                    + ": centre of mass and inertia not compared"
+                    if merged
+                    else "",
+                    f"{len(extra)} extra in the file" if extra else "",
+                )
+                if x
+            ]
+            scores.notes.append(
+                f"{name}: {equal} values compared and equal; {', '.join(what)} (below)"
+            )
+        elif not any(f.severity in ("violation", "warning") for f in report):
+            scores.notes.append(f"{name} agrees with the lock ({report.scored} values compared)")
+    return out
+
+
 def check_cross_file_agreement(c: Contract, *, contract_path: Path | None = None) -> list[Finding]:
     """Warns when the same joint limit is written differently in two files the lock names.
 
@@ -6135,8 +6843,12 @@ def check_datasheet_agreement(
     if robot is None:
         if scores is not None and (tied := tied_rows(links)):
             ids = ", ".join(r.id for r in tied)
+            many = "several"
+            if len(tied) > 6:  # a family of 40 rows must not print 40 ids
+                many = str(len(tied))
+                ids = ", ".join(r.id for r in tied[:6]) + f" and {len(tied) - 6} more"
             scores.notes.append(
-                f"Note: these link names fit several catalog robots ({ids}). To compare with one datasheet, run {cli_line('lockwire', 'check')} <your model> --model <id> in a terminal."
+                f"Note: these link names fit {many} catalog robots ({ids}). To compare with one datasheet, run {cli_line('lockwire', 'check')} <your model> --model <id> in a terminal."
             )
         return []
     joints = c.model.joints
@@ -6144,7 +6856,7 @@ def check_datasheet_agreement(
     moving = [
         j
         for j in joints
-        if j.type == "continuous" or (j.type in ("revolute", "prismatic") and j.limits and not j.mimic)
+        if not j.mimic and (j.type == "continuous" or (j.type in ("revolute", "prismatic") and j.limits))
     ]
     by_child = {j.child: j for j in joints}
     poses: dict[str, _Transform] = {}
@@ -6163,8 +6875,10 @@ def check_datasheet_agreement(
 
     payloads = [link.payload.base() for link in c.model.links if link.payload]
     mass_sum = sum(link.mass.base() for link in c.model.links if link.mass)
+    no_masses = not any(link.mass for link in c.model.links)
     if live := _model_file_links(c, contract_path):  # the file as it is now, not as it was locked
         mass_sum = sum(link.mass.base() for link in live if link.mass)
+        no_masses = not any(link.mass for link in live)
     speeds = [
         j.limits.velocity
         for j in moving
@@ -6246,6 +6960,18 @@ def check_datasheet_agreement(
                 expected=expected,
                 source=row.url,
                 action="none; the catalog row names why",
+                next_command=rerun,
+            )
+            ranked.append(((2, 0.0), finding))
+            continue
+        if key == "mass_total" and no_masses and key not in who:  # nothing to weigh: not a 0 kg robot
+            finding = Finding(
+                severity="not_scored",
+                quantity=quantity,
+                observed="not compared: the model file has no link masses",
+                expected=expected,
+                source=row.url,
+                action="none; give the links masses to compare the weight with the sheet",
                 next_command=rerun,
             )
             ranked.append(((2, 0.0), finding))
@@ -7222,7 +7948,8 @@ _OTHER_SIDE = {"left": "right", "l": "r", "fl": "fr", "rl": "rr"}
 def _mirror_values(x: Any) -> dict[str, float]:
     if hasattr(x, "limits"):
         lim = x.limits
-        return {"effort": lim and lim.effort or 0, "velocity": lim and lim.velocity or 0}
+        got = {"effort": lim and lim.effort, "velocity": lim and lim.velocity}
+        return {k: v for k, v in got.items() if v is not None}  # a missing limit is not a 0
     moments = x.inertia.moments_kgm2 if x.inertia else (0, 0, 0)
     return {
         "mass": x.mass.base() if x.mass else 0,
@@ -7251,7 +7978,7 @@ def check_mirror(c: Contract, *, contract_path: Path | None = None) -> list[Find
             ):
                 continue  # a mimic follower or fixed joint is not compared
             va, vb = _mirror_values(a), _mirror_values(b)
-            bad = [f"{k} {va[k]:g} vs {vb[k]:g}" for k in va if off(va[k], vb[k])]
+            bad = [f"{k} {va[k]:g} vs {vb[k]:g}" for k in va if k in vb and off(va[k], vb[k])]
             if bad:
                 out.append(
                     Finding(

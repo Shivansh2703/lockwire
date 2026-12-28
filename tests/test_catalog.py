@@ -17,7 +17,7 @@ def test_load_catalog_reads_the_seeded_file():
     catalog = load_catalog()
     assert isinstance(catalog, Catalog)
     # "about 40" — not pinned exact, just in the expected ballpark.
-    assert 30 <= len(catalog.parts) <= 260
+    assert 30 <= len(catalog.parts) <= 477
 
 
 def test_every_seeded_number_has_a_kind_and_a_source():
@@ -143,15 +143,16 @@ def test_no_module_straddles_catalog_and_registry_vocabularies():
 
 
 def test_every_robot_number_is_a_fetched_datasheet_figure_and_assumed_is_refused():
-    from lockwire.catalog import RobotNumber, load_robots, recognise
+    from lockwire.catalog import RobotNumber, _distinctive, load_robots, recognise
 
     robots = load_robots()
-    assert len(robots) == 16
+    assert len(robots) == 290
     for number in (n for r in robots for n in r.numbers.values()):
         assert number.kind == "datasheet" and number.url.startswith("https://") and number.retrieved
     assert all(r.numbers["mass_total"].scope for r in robots)
     assert "dof" not in {r.id: r for r in robots}["unitree-b2"].numbers  # the page gives none
-    assert all(recognise("x", r.fingerprint).id == r.id for r in robots if "unitree" in r.id)
+    # a row whose link names are all generic (unitree-z1-air, unitree-r1-7a) is recognised by name, never by links
+    assert all(recognise("x", r.fingerprint).id == r.id for r in robots if "unitree" in r.id and _distinctive(r))
     with pytest.raises(ValidationError, match="datasheet"):
         RobotNumber(value=1, unit="kg", kind="assumed", source="https://x", retrieved="2026-11-04")
 
@@ -437,8 +438,8 @@ def _family_parts(match):
 def test_maker_cited_regulator_and_driver_counts_are_pinned():
     regulators = _family_parts(lambda f: f in _REGULATOR_FAMILIES)
     drivers = _family_parts(lambda f: f.startswith("fam.driver."))
-    assert len(regulators) == 24
-    assert len(drivers) == 14
+    assert len(regulators) == 25
+    assert len(drivers) == 22
 
 
 def test_every_power_and_drive_number_is_a_datasheet_with_an_https_source():
@@ -779,7 +780,7 @@ def test_actobotics_mass_uses_the_ounce_figure_not_the_rounded_grams():
     assert "3.62 oz (103g)" in mass.source
 
 
-ROTATION_300 = {"dynamixel.ax-12a", "feetech.scs0009"}
+ROTATION_300 = {"dynamixel.ax-12a", "feetech.scs0009", "feetech.scs215"}
 ROTATION_360 = {
     *(f"dynamixel.{s}" for s in "xc330-m288 xc330-t288 xc430-w150 xh430-v350 xl330-m077".split()),
     *(f"dynamixel.{s}" for s in "xl330-m288 xl430-w250 xm430-w210 xm430-w350 xm540-w270".split()),
@@ -975,3 +976,179 @@ def test_motor_dynamics_constants_are_the_makers_printed_figures():
     ak, go = parts["cubemars.ak70-10"].numbers, parts["unitree.go-m8010-6"].numbers
     assert (ak["inertia"].value, ak["inertia"].unit) == (7.534788e-05, "kg*m^2")
     assert (ak["back_emf_constant"].value, go["torque_constant"].value) == (11.2, 0.63895)
+
+
+def test_no_alias_sits_on_two_robot_rows():
+    from collections import Counter
+
+    from lockwire.catalog import load_robots
+
+    seen = Counter(a.lower() for r in load_robots() for a in r.aliases)
+    assert [a for a, n in seen.items() if n > 1] == []
+
+
+def test_plain_ros_industrial_link_names_recognise_nothing():
+    from lockwire.catalog import recognise, tied_rows
+
+    links = ["base_link", *(f"link_{i}" for i in range(1, 7)), "tool0"]
+    assert recognise("a_name_no_row_knows", links) is None
+    assert tied_rows(links) == []  # only generic names: no family is named either
+
+
+def test_a_row_that_leaves_mass_unscored_still_carries_a_scope():
+    from lockwire.catalog import load_robots
+
+    unscored = [r for r in load_robots() if any(d.startswith("mass_total") for d in r.known_urdf_deviations)]
+    assert unscored
+    assert all(r.numbers["mass_total"].scope for r in unscored)
+
+
+def test_a_weight_scope_is_unstated_only_when_the_row_says_the_sheet_does_not_say():
+    from lockwire.catalog import load_robots
+
+    said = "mass_total: the maker's sheet does not say what the weight includes"
+    for r in load_robots():
+        assert (r.numbers["mass_total"].scope == "unstated") == (said in r.known_urdf_deviations), r.id
+
+
+def test_the_older_rosbot_2_model_is_not_scored_as_the_rosbot_3():
+    from lockwire.catalog import load_robots, recognise
+
+    rows = {r.id: r for r in load_robots()}
+    assert recognise("rosbot", rows["husarion-rosbot-2-legacy"].fingerprint).id == "husarion-rosbot-2-legacy"
+    assert recognise("rosbot", rows["husarion-rosbot-3"].fingerprint).id == "husarion-rosbot-3"  # by its links
+
+
+def test_the_limx_tron1_fingerprint_names_no_link_the_maker_only_comments_out():
+    from lockwire.catalog import load_robots
+
+    (row,) = [r for r in load_robots() if r.id == "limx-tron1"]
+    assert not {"world", "d435_Link"} & set(row.fingerprint)
+
+
+# Link names that sit only inside an XML comment in the maker's own file (checked at each row's pinned commit)
+_COMMENTED_OUT_LINKS = {
+    **{i: {"tool0"} for i in "m0617 m1509 h2017 h2515 a0509 a0912 e0509".split()},
+    **{i: {"world"} for i in "unitree-go1 unitree-h1 unitree-h1-2 unitree-g1-23dof unitree-r1 unitree-a2 unitree-h2".split()},
+    "limx-oli": {"root_link", "waist_camera_link", "head_camera_link"},
+    "limx-tron1": {"world", "d435_Link"},
+    "elephant-myarm-c650": {"endeffector"},
+    "wolfgang-op": {"camera_optical_frame"},
+}
+
+
+def test_no_fingerprint_lists_a_link_that_only_a_comment_in_the_makers_file_names():
+    from lockwire.catalog import load_robots, recognise
+
+    rows = {r.id: r for r in load_robots()}
+    assert len(_COMMENTED_OUT_LINKS) == 18
+    for rid, names in _COMMENTED_OUT_LINKS.items():
+        row = rows[rid]
+        assert not names & set(row.fingerprint), rid
+        assert recognise(row.aliases[0] if row.aliases else "no_such_name", row.fingerprint).id == rid
+
+
+_GENERIC_LINKS = ["base", "world", *(f"link{i}" for i in range(1, 8))]  # the MuJoCo Menagerie iiwa14 body names
+
+
+def test_a_model_with_only_generic_link_names_and_a_plain_name_is_not_recognised_by_links():
+    from lockwire.catalog import recognise
+
+    # these names are the whole fingerprint of a Flexiv row and nearly that of a KUKA row: neither may be picked
+    assert recognise("robot", _GENERIC_LINKS) is None
+
+
+def test_the_same_generic_links_with_the_real_name_still_recognise_the_own_row():
+    from lockwire.catalog import recognise
+
+    assert recognise("iiwa14", _GENERIC_LINKS).id == "kuka-lbr-iiwa-14-r820-menagerie"
+    assert recognise("flexiv_rizon4", _GENERIC_LINKS).id == "flexiv-rizon4-mjcf"
+
+
+@pytest.mark.parametrize("row_id", ["unitree-go1", "limx-tron1", "wolfgang-op"])
+def test_a_row_with_distinctive_link_names_still_recognises_by_links_alone(row_id):
+    from lockwire.catalog import load_robots, recognise
+
+    row = next(r for r in load_robots() if r.id == row_id)
+    assert recognise("a_name_no_row_knows", row.fingerprint).id == row_id
+
+
+def test_no_row_is_recognised_by_links_alone_as_a_robot_of_another_maker():
+    from lockwire.catalog import _distinctive, load_robots, recognise
+
+    rows = load_robots()
+    maker = lambda r: r.name.split()[0].lower()  # noqa: E731
+    for row in rows:
+        # a model file often adds its own world or base body; rows of only generic names are the ones that fit every maker
+        for extra in ([[], ["world"], ["world", "base"]] if not _distinctive(row) else [[]]):
+            got = recognise("a_name_no_row_knows", [*row.fingerprint, *extra])
+            assert got is None or maker(got) == maker(row), (row.id, extra, got and got.id)
+
+
+def test_every_robot_row_has_one_provenance_line_and_every_line_names_a_row():
+    import csv
+    from pathlib import Path
+
+    from lockwire.catalog import load_robots
+
+    path = Path(__file__).resolve().parents[1] / "docs" / "library-provenance.csv"
+    lines = list(csv.DictReader(path.open(encoding="utf-8")))
+    ids = [line["row_id"] for line in lines]
+    rows = {r.id for r in load_robots() if r.fingerprint}
+    assert len(ids) == len(set(ids)), "a row has two lines"
+    assert set(ids) == rows
+    assert all(line["licence_as_repository_states_it"] and line["date_read"] for line in lines)
+
+
+def test_one_borrowed_distinctive_name_does_not_recognise_a_row():
+    from lockwire.catalog import recognise, tied_rows
+
+    arm = ["base_link", *(f"link{i}" for i in range(1, 7)), "tool0"]
+    assert recognise("zz_no_alias", [*arm, "bat_center"]) is None  # was hightorque-panthera-ht
+    assert tied_rows([*arm, "bat_center"]) == []
+
+
+@pytest.mark.parametrize("stem", ["L", "J", "joint", "body", "joint_", "link_"])
+def test_numbered_generic_link_names_recognise_nothing(stem):
+    from lockwire.catalog import recognise, tied_rows
+
+    links = [f"{stem}{i}" for i in range(1, 7)]
+    for model in (links, ["base_link", *links], ["link"], ["base_link", "link"]):
+        assert recognise("zz_no_alias", model) is None
+        assert tied_rows(model) == []
+
+
+def test_real_rows_keep_their_own_recognition_and_families_still_tie():
+    from lockwire.catalog import load_robots, recognise, tied_rows
+
+    rows = {r.id: r for r in load_robots()}
+    for rid in ("franka-panda", "unitree-go2"):
+        assert recognise("zz_no_alias", rows[rid].fingerprint).id == rid
+    ur = rows["ur5e"].fingerprint
+    assert recognise("zz_no_alias", ur) is None
+    assert "ur5e" in {r.id for r in tied_rows(ur)} and len(tied_rows(ur)) > 1
+
+
+def test_no_row_is_recognised_as_a_different_row_from_its_own_links():
+    from lockwire.catalog import load_robots, recognise
+
+    for r in load_robots():
+        got = recognise("zz_no_alias", r.fingerprint)
+        assert got is None or got.id == r.id, r.id
+
+
+def test_links_need_half_of_the_rows_distinctive_names_not_only_two(monkeypatch):
+    from lockwire import catalog
+
+    real = catalog.load_robots()[0]
+    generic = ["base_link", *(f"link{i}" for i in range(1, 29)), "tool0"]
+    own = [f"zq_part_{i}" for i in range(6)]
+    rows = [
+        real.model_copy(update={"id": "big", "aliases": [], "fingerprint": [*generic, *own]}),
+        real.model_copy(update={"id": "other", "aliases": [], "fingerprint": ["qq_a", "qq_b"]}),
+    ]
+    monkeypatch.setattr(catalog, "load_robots", lambda: rows)
+    two, three = [*generic, *own[:2]], [*generic, *own[:3]]  # 32/36 = 0.89 overlap with 2 of 6; 33/36 with 3 of 6
+    assert catalog.recognise("zz_no_alias", two) is None  # two shared names, under half of six
+    assert catalog.tied_rows(two) == []
+    assert catalog.recognise("zz_no_alias", three).id == "big"  # exactly half is enough

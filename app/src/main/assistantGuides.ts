@@ -10,7 +10,7 @@ const GUIDES = new Map(named(import.meta.glob<string>("./guides/*.md", { query: 
 // Lockwire's own pages: an explicit allow-list of the public ones, so a page added to docs/guides stays out of a free build until it is named here
 // (main/pro/guides.test.ts fails until a new page is named as public or paid). Pro's pages arrive through `registerDocs` from main/pro/guides.ts.
 // A Vite glob must be literal, so the list is written once, here.
-const DOCS = new Map(named(import.meta.glob<string>("../../../docs/guides/{agents,app,checks,ci,closed-loops,index,onshape,part-swap,parts,servo-recorder,upgrading,users}.md", { query: "?raw", import: "default", eager: true }), "docs/"));
+const DOCS = new Map(named(import.meta.glob<string>("../../../docs/guides/{agents,app,checks,ci,closed-loops,index,isaac,lerobot,mujoco,onshape,part-swap,parts,servo-recorder,upgrading,users}.md", { query: "?raw", import: "default", eager: true }), "docs/"));
 
 /** Pro's pages join the same map, the way a Pro tool joins the tool table (a glob's result: path to text). */
 export const registerDocs = (found: Record<string, string>): void => { for (const [name, text] of named(found, "docs/")) DOCS.set(name, text); };

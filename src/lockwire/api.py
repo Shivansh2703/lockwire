@@ -44,7 +44,9 @@ from ruamel.yaml import YAMLError
 from lockwire import blame as blame_history
 from lockwire import gitref, units
 from lockwire.urdf import INCLUDED_FILES
-from lockwire.catalog import load_catalog
+# The library this returns is SHARED and read-only: never assign into it, append to it or hand a part of it
+# to a caller without a copy. (Tests patch this name to inject a fake library.)
+from lockwire.catalog import _shared_catalog as load_catalog
 from lockwire.checks import (
     ModelFileRefusal,
     check_urdf_drift,
@@ -1463,9 +1465,9 @@ def upgrade(
         raise ValueError("legacy lockfile changed since its revision was selected")
     upgraded = upgrade_contract_text(raw.decode("utf-8")).encode("utf-8")
     legacy = load_contract_bytes(raw, upgrading=True, name=contract_path.name)
-    if legacy.schema_version not in {"0.2", "0.3", "0.4", "0.5", "0.6", "0.7"}:
+    if legacy.schema_version not in {"0.2", "0.3", "0.4", "0.5", "0.6", "0.7", "0.8"}:
         raise ValueError(
-            "upgrade requires an explicit legacy schema_version 0.2, 0.3, 0.4, 0.5, 0.6 or 0.7"
+            "upgrade requires an explicit legacy schema_version 0.2, 0.3, 0.4, 0.5, 0.6, 0.7 or 0.8"
         )
     load_contract_bytes(upgraded)
     if contract_path.read_bytes() != raw:

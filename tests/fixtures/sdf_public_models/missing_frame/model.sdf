@@ -1,0 +1,8 @@
+<?xml version="1.0"?>
+<sdf version="1.9">
+  <model name="missing_frame">
+    <link name="base_link"><inertial><mass>1.0</mass><inertia><ixx>0.01</ixx><iyy>0.02</iyy><izz>0.03</izz></inertia></inertial></link>
+    <link name="a"><inertial><mass>1.0</mass><inertia><ixx>0.01</ixx><iyy>0.02</iyy><izz>0.03</izz></inertia></inertial></link>
+    <joint name="j1" type="fixed"><parent>base_link</parent><child>a</child><pose relative_to="nope">0 0 0 0 0 0</pose></joint>
+  </model>
+</sdf>

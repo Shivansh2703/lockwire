@@ -23,10 +23,13 @@ machine, in CI and inside your AI coding agent.
 - [CI](ci.md): the GitHub Action and every input, adopt mode, pre-commit.
 - [AI coding agents](agents.md): MCP setup for each agent, the edit hook, the plugin, the rules.
 - [Every check](checks.md): what each check compares, generated from the code.
-- [The parts list](parts.md): cited and unverified parts, your own parts, adding one.
+- [The parts list](parts.md): cited and unverified parts, your own parts, looking a row up, exporting the library, adding a part.
 - [Closed loops](closed-loops.md): which linkages are scored and which are not yet.
 - [Part swap](part-swap.md): which servo can replace the one on a joint, and what it does to the joints above.
 - [From Onshape](onshape.md): get an Onshape robot into a URDF, check it, and export it back out.
+- [With MuJoCo](mujoco.md): lock a MuJoCo file and stop a run when it changes; mjlab and Newton load the same file.
+- [With Isaac Sim and Isaac Lab](isaac.md): lock the URDF or MuJoCo file the USD is made from; Lockwire does not read the USD.
+- [With LeRobot arms](lerobot.md): check and lock your arm's model, and read its servos.
 - [Upgrading Lockwire](upgrading.md): what to re-lock or accept again when you move from 0.5.1, and what changes in 0.5.4.
 - [Servo recorder](servo-recorder.md): record Feetech and Dynamixel servos, read-only.
 - [The MCP server](../mcp_server.md): the tools an agent can call.

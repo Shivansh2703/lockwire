@@ -322,10 +322,17 @@ def build_server() -> MCPServer:
 
     @server.tool()
     def check_sim_config(
-        path: Annotated[str, _arg("The sim file: a MuJoCo .xml (MJCF) or .sdf path.")],
+        path: Annotated[
+            str,
+            _arg("The sim file (a MuJoCo .xml (MJCF) or .sdf path), or a training run folder."),
+        ],
         lock: Annotated[str | None, _arg("The lockwire.yaml to compare with.")] = None,
+        deploy: Annotated[
+            str | None,
+            _arg("With a training run folder: a hand-written deploy file to compare with the run's settings."),
+        ] = None,
     ) -> dict[str, Any]:
-        """Compare a MuJoCo (MJCF) or SDF sim file with the lock (default ./lockwire.yaml):
+        """Compare a MuJoCo (MJCF) or SDF sim file, or a training run folder, with the lock (default ./lockwire.yaml):
         masses, COM, inertia and joint limits, each disagreement naming the sim value and the
         lock value; `cannot_express` lists what the lock holds that the format has no field
         for. Same document as `lockwire check-sim --json -`. Never runs a simulation."""
@@ -334,10 +341,12 @@ def build_server() -> MCPServer:
         lock_path = lock or "lockwire.yaml"
         loaded = _load_contract(lock_path)
         try:
-            _report, document = sim_document(Path(path), loaded, Path(lock_path))
+            _report, document = sim_document(Path(path), loaded, Path(lock_path), Path(deploy) if deploy else None)
         except (OSError, SyntaxError, TypeError, ValueError) as error:
             raise ToolError(_plain(error, reading=True)) from error
-        return _with_cli_line(document, _cli_line("check-sim", path, "--lock", lock_path))
+        return _with_cli_line(
+            document, _cli_line("check-sim", path, "--lock", lock_path, *(("--deploy", deploy) if deploy else ()))
+        )
 
     @server.tool()
     def list_robots() -> dict[str, Any]:

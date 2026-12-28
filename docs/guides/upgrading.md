@@ -1,6 +1,6 @@
 ---
 title: Upgrading Lockwire
-description: What to do with your lockfiles when you move from Lockwire 0.5.1, and what changes in 0.5.4: the commands that clear each one.
+description: What to do with your lockfiles when you move from Lockwire 0.5.1, and what changes in 0.5.4 and 0.5.5: the commands that clear each one.
 ---
 
 # Upgrading Lockwire
@@ -120,14 +120,14 @@ Restore the file from git. If you removed the line yourself, put it back as the 
 A 0.2 to 0.4 lock whose model has a joint with an empty `<axis/>` is not moved by an edit. Lockwire 0.5 and later read that axis as 1 0 0, where earlier versions read 0 0 1, so moving the lock would change the check. Lockwire says so, writes nothing and prints a command like this:
 
 ```bash
-lockwire upgrade lockwire.yaml --out lockwire.0.8.yaml --expected-revision <sha256 of the file>
+lockwire upgrade lockwire.yaml --out lockwire.0.9.yaml --expected-revision <sha256 of the file>
 ```
 
-It writes a 0.8 copy beside the old file, never over it, and prints what changes. Read that, then make your edit on the copy. `lockwire upgrade` also takes a 0.7 lock. The sha256 is printed in the refusal; `shasum -a 256 lockwire.yaml` gives it too.
+It writes a 0.9 copy beside the old file, never over it, and prints what changes. Read that, then make your edit on the copy. `lockwire upgrade` also takes a 0.7 or 0.8 lock. The sha256 is printed in the refusal; `shasum -a 256 lockwire.yaml` gives it too.
 
-In the desktop app the same refusal has an "Upgrade a copy" button that does this for you: it saves the 0.8 copy beside the lock, shows what changes and offers to open the copy.
+In the desktop app the same refusal has an "Upgrade a copy" button that does this for you: it saves the 0.9 copy beside the lock, shows what changes and offers to open the copy.
 
-This refusal needs the model file. An older lock edited while its model file is missing is saved as 0.8 with no refusal, so put the model back before the first edit.
+This refusal needs the model file. An older lock edited while its model file is missing is saved as 0.9 with no refusal, so put the model back before the first edit.
 
 ### A lock whose model file is missing
 
@@ -176,3 +176,43 @@ lockwire check lockwire.yaml
 ```
 
 Expect a verdict line that starts with `GO`. Commit the new lock, and the upgraded `rev:` in `.pre-commit-config.yaml`.
+
+## From 0.5.4
+
+**Before you upgrade.** Upgrade every machine and CI job that reads the lock before anyone re-locks. A lock made by this version says `schema_version: 0.9`, and Lockwire 0.5.4 and older refuse it: `lockwire check` prints `REFUSED: lockfile declares schema_version '0.9'; this lockwire supports 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8; the file comes from a newer Lockwire: upgrade with pip install -U lockwire` and exits 2 with no verdict. This holds for MuJoCo and URDF locks alike. A lock made by 0.5.4 still reads fine in the new version. There is nothing to undo: upgrade the reader and the same lock checks again.
+
+Upgrade with `pip install -U lockwire`. Re-lock once to record the new values (for a MuJoCo file: actuator order and gains, saved poses, joint stiffness and spring values; for a URDF: acceleration, deceleration and jerk limits):
+
+```bash
+lockwire start robot.xml --out lockwire.yaml --force
+lockwire check lockwire.yaml
+```
+
+Re-locking keeps what you declared. If you do not re-lock, the missing values change no verdict and `check` says so in one "not scored" line that names the values it does not hold and ends with the re-lock command. Nothing turns red because a value is missing.
+
+### More robots are recognised
+
+The library grew from 16 robots to 290. `check` compares a robot it recognises with the maker's published weight and joint count, so a robot 0.5.4 did not know can turn from `GO` to `NO-GO` with no change to your files, when its model and the maker's sheet disagree. The finding is named `datasheet/<robot>/mass_total` or `datasheet/<robot>/dof`, shows both numbers and links the sheet.
+
+- If the sheet is right, fix the model.
+- If the gap is known (the maker's sheet counts a cable or a battery your model leaves out), run the `lockwire accept` command that `check` prints under the finding, with your reason.
+- To see what the library holds for the robot, and where each number was read: `lockwire catalog show ID`.
+
+### A model file over 1 MiB is refused
+
+A model file over 1 MiB (1,048,576 bytes) is now refused with exit 2 and no verdict; 0.5.4 read it. There is no option to raise the limit. It counts the file you name, not the files it includes, so moving part of the model into an included file (MuJoCo `<include>`, xacro) or deleting comments gets it under. A plain URDF has no include: make it a xacro file first.
+
+### The lock format is now 0.9
+
+A lock made or re-locked by 0.5.5 says `schema_version: 0.9`. The format gained entries for the new values (joint motion limits, joint dynamics and springs, actuators, saved poses, other files), and a lock that holds them says 0.9 so an older Lockwire does not misread it.
+
+- Lockwire 0.5.4 and earlier stop on a 0.9 lock and say "the file comes from a newer Lockwire: upgrade with pip install -U lockwire". Upgrade every place that reads the lock (teammates, CI, the `rev:` pinned in `.pre-commit-config.yaml`) before the first write by 0.5.5.
+- Reading and checking never change a file. A lock from 0.2 to 0.8 loads in 0.5.5 as it is, with one "not scored" line for the values it does not hold, until something writes to it. Its verdict stays the same unless the robot is newly recognised (above) or one of the readers changed (see the changelog's "Before you upgrade").
+- A write by 0.5.5 (an edit, `declare`, `add`, a part swap, `start --force`) saves the lock as 0.9 and changes no other line. It says so once, after the write: `format moved to 0.9: Lockwire 0.5.4 and older will refuse this file; everyone who checks it needs 0.5.5 or later` (a lock older than 0.8 also hears that the end line was added). It does not ask first. A lock that is already 0.9 prints nothing. A lock of format 0.9 keeps an empty entry (`joint_motion_limits: {}`) to say "recorded, and the file sets none", which is not the same as an older lock.
+- `lockwire upgrade lockwire.yaml --out lockwire.0.9.yaml --expected-revision <sha256 of the file>` takes a 0.8 lock to a 0.9 copy beside it. It records no new values; only `lockwire start MODEL --force` reads the model again.
+
+### A lock can list other model files of the robot
+
+A lock gains an optional list of copies (`other_files`): the robot's other model files, such as a MuJoCo file beside the URDF. A lock without the list is checked as before. An older lock gains the list the next time it is written from its model with `lockwire start MODEL --force`, which looks for copies and lists the ones that agree. A plain `check` of an existing lock never looks for copies and never changes the lock.
+
+This is not what makes 0.5.4 stop. Lockwire 0.5.4 refuses any 0.9 lock, with or without the list, with the `REFUSED: lockfile declares schema_version '0.9'; ...` line quoted above (run on a lock made by 0.5.5 with no copies, and on one with a copy: exit code 2 both times). See "More than one model file of the same robot" in [Using Lockwire](users.md) to add or remove a copy.

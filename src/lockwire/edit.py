@@ -58,6 +58,7 @@ from lockwire.schema import (
     LockfileCutShort,
     plain_end_line_refusal,
     _V07_ON,
+    _V08_ON,
     _check_end_line,
     _declared_version,
     load_contract,
@@ -919,7 +920,7 @@ class EditProposal:
 
 
 def _refuse_a_move_that_changes_the_check(doc: dict, was: str, contract_path: Path) -> None:
-    """A write moves a 0.2 to 0.4 lock to 0.8, and 0.5 and later read a bare ``<axis/>`` as 1 0 0
+    """A write moves a 0.2 to 0.4 lock to 0.9, and 0.5 and later read a bare ``<axis/>`` as 1 0 0
     where these read 0 0 1. When that would change the robot's check, nothing is written."""
     from lockwire.checks import legacy_move_blocker  # checks imports this module
 
@@ -931,13 +932,27 @@ def _refuse_a_move_that_changes_the_check(doc: dict, was: str, contract_path: Pa
     if why is None:
         return
     name = contract_path.name
-    copy = f"{contract_path.stem}.0.8{contract_path.suffix}"
+    copy = f"{contract_path.stem}.0.9{contract_path.suffix}"
     sha = hashlib.sha256(contract_path.read_bytes()).hexdigest()
     command = cli_line("lockwire", "upgrade", name, "--out", copy, "--expected-revision", sha)
     raise EditRefusal(
         f"{name} is in an older format ({was}) and {why}. "
         f"Run `{command}` to see what changes, then make this edit."
     )
+
+
+_REFUSED_BY_OLDER = "Lockwire 0.5.4 and older will refuse this file; everyone who checks it needs 0.5.5 or later"
+
+
+def format_moved_line(was: object) -> str | None:
+    """The one notice a save prints, after the write, when it moves a lock up to the current
+    format. ``was`` is the version the lock declared (a keyless lock reads as 0.7). A lock already
+    current gets none. A lock that was 0.8 already ended with the end line, so it is not mentioned."""
+    if was == SCHEMA_VERSION:
+        return None
+    if was in _V08_ON:
+        return f"format moved to {SCHEMA_VERSION}: {_REFUSED_BY_OLDER}"
+    return f"format moved to {SCHEMA_VERSION}: this file now ends with lockfile_end: complete. {_REFUSED_BY_OLDER}"
 
 
 def _dump(
@@ -958,8 +973,8 @@ def _dump(
         raise EditRefusal(
             f"this lock cannot be moved up to format {SCHEMA_VERSION}, so Lockwire will not write to it: {error}"
         ) from error
-    if moved and lines is not None:
-        lines.append(f"format moved to {SCHEMA_VERSION}: this file now ends with lockfile_end: complete")
+    if moved and lines is not None and (notice := format_moved_line(was)):
+        lines.append(notice)
     buf = io.StringIO()
     _yaml(*style).dump(doc, buf)
     return buf.getvalue()

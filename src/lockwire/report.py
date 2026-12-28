@@ -595,6 +595,12 @@ def _here(text: str) -> str:
     return text.replace(here + os.sep, "") if here else text  # run from "/": nothing is "inside" it
 
 
+def _tagged(console: Console, tag: str, text: str, *, end: str = "\n") -> None:
+    """The tag is the report's own markup; `text` came from a file and is printed as it is."""
+    console.print(f"{tag} ", end="")
+    console.print(text, markup=False, end=end)
+
+
 def _render_finding_detail(
     finding: Finding,
     console: Console,
@@ -609,16 +615,16 @@ def _render_finding_detail(
     )
     if finding.delta:
         line += delta_text(finding.delta)
-    console.print(line)
+    console.print(line, markup=False)  # text from a file is printed as it is, never parsed
     if why and finding.unsolved_poses:
         console.print(f"{metadata_indent}{unsolved_line(finding.unsolved_poses)}", highlight=False)
     if finding.dependent:
-        console.print(f"{metadata_indent}dependent: {finding.dependent}")
+        console.print(f"{metadata_indent}dependent: {finding.dependent}", markup=False)
     if finding.owner:
-        console.print(f"{metadata_indent}owner: {finding.owner}")
+        console.print(f"{metadata_indent}owner: {finding.owner}", markup=False)
     if finding.source:
-        console.print(f"{metadata_indent}source: {_here(finding.source)}")
-    console.print(f"{metadata_indent}action: {finding.action}")
+        console.print(f"{metadata_indent}source: {_here(finding.source)}", markup=False)
+    console.print(f"{metadata_indent}action: {finding.action}", markup=False)
     if finding.next_command and _here(finding.next_command) not in {_here(c) for c in commands_below}:
         # soft_wrap: a command stays one pasteable line at any width
         console.print(
@@ -627,6 +633,11 @@ def _render_finding_detail(
             markup=False,
             soft_wrap=True,
         )
+
+
+def _copy_file(f: Finding) -> str | None:
+    """The listed copy a finding is about; two copies' lines never merge into one."""
+    return f.source if f.quantity.startswith("copies/") else None
 
 
 def _render_finding_groups(
@@ -642,7 +653,7 @@ def _render_finding_groups(
     for group in groups:
         f = group[0]
         if f.cluster_root is None and len(group) == 1:
-            key = (f.severity, f.observed, f.expected, f.delta, f.advice_unsourced)
+            key = (f.severity, f.observed, f.expected, f.delta, f.advice_unsourced, _copy_file(f))
             count[key] = count.get(key, 0) + 1
     for group in groups:
         finding = group[0]
@@ -653,6 +664,7 @@ def _render_finding_groups(
                 finding.expected,
                 finding.delta,
                 finding.advice_unsourced,
+                _copy_file(finding),
             )
             if count[key] > 1:
                 if key in seen:
@@ -663,7 +675,7 @@ def _render_finding_groups(
                     if finding.advice_unsourced
                     else _severity_tag(finding.severity)
                 )
-                console.print(f"{tag} {count[key]} findings (first: {finding.quantity}): ", end="")
+                _tagged(console, tag, f"{count[key]} findings (first: {finding.quantity}): ", end="")
                 _render_finding_detail(finding, console, why=why, commands_below=commands_below)
                 continue
         tag = _severity_tag(finding.severity)
@@ -671,12 +683,13 @@ def _render_finding_groups(
             tag = "[dim]advice: not yet sourced[/]"
         members = _cluster_members(group)
         if finding.cluster_root is not None and len(members) > 1:
-            console.print(
-                f"{tag} {finding.cluster_root} subsystem: {len(members)} members affected"
-                f": {', '.join(members)}"
+            _tagged(
+                console,
+                tag,
+                f"{finding.cluster_root} subsystem: {len(members)} members affected: {', '.join(members)}",
             )
             for member_finding in group:
-                console.print(f"  {member_finding.quantity}:")
+                console.print(f"  {member_finding.quantity}:", markup=False)
                 _render_finding_detail(
                     member_finding,
                     console,
@@ -686,7 +699,7 @@ def _render_finding_groups(
                     commands_below=commands_below,
                 )
         else:
-            console.print(f"{tag} {finding.quantity}: ", end="")
+            _tagged(console, tag, f"{finding.quantity}: ", end="")
             _render_finding_detail(finding, console, why=why, commands_below=commands_below)
 
 
@@ -958,8 +971,8 @@ EXIT_CODE_TABLE: dict[str, dict[int, str]] = {
     },
     "start": {
         0: "the lockfile was written (or an existing one kept); no page is written",
-        1: "the URDF/SDF could not be parsed, no robot has that name, or the lockfile could not be read or written",
-        2: "the URDF/SDF file was not found",
+        1: "the model file could not be parsed or is not a model file, no robot or example has that name, no model or example was given, --mass or --witness is not valid, or the lockfile could not be read, replaced or written (not a lockfile, from a newer Lockwire, read-only, or in a folder you cannot write to)",
+        2: "the model file was not found, the output folder does not exist, or an example file could not be written",
     },
 }
 
@@ -976,6 +989,35 @@ def accepted_scored(findings: RecordReport) -> int:
     The rest are "other accepted". The app's count line takes this number from here."""
     passed = {r.quantity for r in findings.scored_records}  # an accepted pass is in "add up"
     return sum(f.quantity in (findings.scored_keys or frozenset()) - passed for f in findings.accepted)
+
+
+_COPY_AGREES = re.compile(r"^.+ agrees with the lock \((\d+) values compared\)$")
+_COPIES_SHOWN = 3
+
+
+def _fold_agreeing_copies(notes) -> list[str]:
+    """The text report's notes with agreeing copies folded: the first three are named, the rest
+    become one line with their count and total values compared. Nothing else is touched (a copy
+    that differs, is missing or was not compared is a finding or another note and prints in
+    full). Only this text output folds: JSON, GitHub, CSV, TSV and the page keep every note."""
+    agree = [n for n in notes if _COPY_AGREES.match(n)]
+    if len(agree) <= _COPIES_SHOWN:
+        return list(notes)
+    rest = agree[_COPIES_SHOWN:]
+    total = sum(int(_COPY_AGREES.match(n)[1]) for n in rest)
+    word = "copy agrees" if len(rest) == 1 else "copies agree"
+    line = f"{len(rest)} more {word} with the lock ({total} values compared)"
+    out, seen = [], 0
+    for n in notes:
+        if not _COPY_AGREES.match(n):
+            out.append(n)
+            continue
+        seen += 1
+        if seen <= _COPIES_SHOWN:
+            out.append(n)
+        elif seen == _COPIES_SHOWN + 1:
+            out.append(line)
+    return out
 
 
 def render(
@@ -1143,7 +1185,7 @@ def render(
                 soft_wrap=True,
             )
     console.print(decision.summary if verdict_line is None else verdict_line)
-    for note in getattr(findings, "notes", ()):
+    for note in _fold_agreeing_copies(getattr(findings, "notes", ())):
         console.print(note, highlight=False, markup=False, soft_wrap=True)
     gaps = not_compared(findings)
     if gaps:
@@ -1159,8 +1201,8 @@ def render(
                 f"  {len(same[gap['reason']])} checks: {plain_text(gap['reason'])} (first: {gap['quantity']})"
             )
         else:
-            line = f"  {gap['quantity']}: {plain_text(gap['reason'])}"
-        if gap["next_command"] and not more and _here(gap["next_command"]) not in {_here(c) for c in commands_below}:
+            line = f"  {gap['quantity']}: {_here(plain_text(gap['reason']))}"
+        if gap["next_command"] and not more and _here(gap["next_command"]) not in _here(gap["reason"]) and _here(gap["next_command"]) not in {_here(c) for c in commands_below}:
             line += f" -> {_here(gap['next_command'])}"
         console.print(line, highlight=False, markup=False, soft_wrap=True if " -> " in line else None)
     if more and decision.warnings:
@@ -1370,6 +1412,9 @@ def github_output(findings: list[Finding], contract: Path) -> list[str]:
         if f.severity not in ("violation", "warning"):
             continue
         source = Path(f.source) if f.source and os.path.isfile(f.source) else None
+        if source is None and f.quantity.startswith("copies/") and f.source:
+            beside = contract.resolve().parent / f.source  # a listed copy is named from the lock's folder
+            source = beside if beside.is_file() else None
         path = (source or contract).resolve()
         rel = path.relative_to(Path.cwd()) if path.is_relative_to(Path.cwd()) else path
         line = None if source else _lockfile_line(contract, f.quantity)

@@ -945,7 +945,7 @@ def _walk_cli_commands(command, prefix=()):
 # unlisted top-level command.
 _KNOWN_SUBCOMMANDS = {
     "scene": {"import"},
-    "catalog": {"robots", "parts"},
+    "catalog": {"robots", "parts", "show"},
     "materials": {"compare"},
     "bag": {"inspect", "check"},
     "release": {"tag", "record", "show"},

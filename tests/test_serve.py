@@ -2416,7 +2416,7 @@ def test_anonymous_serve_declare_records_the_source_and_no_name(
     assert _run("declare", _gripper_mass(path, note="weighed", **witness))["refusal"] is None
     text, prov = path.read_text(), load_contract(path).device("dev.gripper").provenance
     assert "notes/scale.md" in text and login_sentinel not in text
-    assert load_contract(path).schema_version == "0.8" and prov.witness is None and prov.source == "notes/scale.md"
+    assert load_contract(path).schema_version == "0.9" and prov.witness is None and prov.source == "notes/scale.md"
 
 
 def test_anonymous_declare_with_no_source_drops_the_old_name_and_records_nothing(tmp_path: Path):

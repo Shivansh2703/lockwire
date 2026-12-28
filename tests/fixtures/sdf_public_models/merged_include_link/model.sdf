@@ -1,0 +1,9 @@
+<?xml version="1.0"?>
+<sdf version="1.9">
+  <model name="merged_include_link">
+    <link name="base_link"><inertial><mass>1.0</mass><inertia><ixx>0.01</ixx><iyy>0.01</iyy><izz>0.01</izz></inertia></inertial></link>
+    <!-- a joint to a link that arrives through a merged include, as PX4's tiltrotor does with its airspeed sensor -->
+    <include merge="true"><uri>model://pitot</uri></include>
+    <joint name="pitot_joint" type="fixed"><parent>base_link</parent><child>pitot_link</child></joint>
+  </model>
+</sdf>

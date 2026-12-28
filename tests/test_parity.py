@@ -26,6 +26,7 @@ NAMED_GAPS = {
     "agent-setup": "writes files into the user's repo; no MCP door by the no-public-door rule",
     "hook-check": "reads a Claude Code hook payload on stdin; an agent's MCP door is check_model",
     "help": "lists the CLI's own commands; an agent has the MCP tool list",
+    "catalog show": "CLI first; one row with its sources, no MCP tool yet",
     "materials compare": "CLI first; compare_materials is a library door, no MCP tool yet",
 }
 for _names, _why in {

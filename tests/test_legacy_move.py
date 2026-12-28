@@ -1,4 +1,4 @@
-"""A write moves an older lock to 0.8, EXCEPT a 0.2 to
+"""A write moves an older lock to 0.9, EXCEPT a 0.2 to
 0.4 lock whose model would then be read differently (a joint with an empty `<axis/>`, which 0.4
 read as 0 0 1 and 0.5 and later read as 1 0 0). That write is refused with the upgrade command,
 nothing written. Reading and `lockwire upgrade` are unchanged."""
@@ -39,7 +39,7 @@ def _old_lock(tmp_path: Path, version: str = "0.4", axis: str = BARE, model_file
     model.structure_hash = _model_structure_hash(model.links, model.joints)
     path = tmp_path / "lockwire.yaml"
     save_contract(Contract(robot=RobotInfo(name="r"), model=model), path)
-    text = path.read_text().replace("schema_version: '0.8'", f"schema_version: '{version}'")
+    text = path.read_text().replace("schema_version: '0.9'", f"schema_version: '{version}'")
     path.write_text(text.removesuffix(END))
     if not model_file:
         urdf.unlink()
@@ -72,7 +72,7 @@ def test_legacy_move_reviewers_repro_the_write_is_refused_and_the_check_does_not
     assert "lockwire.yaml is in an older format (0.4) and its model has a joint with an empty axis (j)" in said
     assert "which newer Lockwire reads differently, so saving it in the new format would change this robot's check" in said
     sha = hashlib.sha256(before_bytes).hexdigest()
-    assert f"lockwire upgrade lockwire.yaml --out lockwire.0.8.yaml --expected-revision {sha}" in said
+    assert f"lockwire upgrade lockwire.yaml --out lockwire.0.9.yaml --expected-revision {sha}" in said
     assert path.read_bytes() == before_bytes  # nothing written
     assert _check(path) == before  # and the check says what it said
 
@@ -86,7 +86,7 @@ def test_legacy_move_upgrade_still_moves_the_same_lock_and_says_what_changes(tmp
     )
     assert result.exit_code == 0, result.output
     assert "reads 1 0 0" in _words(result.output) and path.read_bytes() == original
-    assert load_contract(out).schema_version == "0.8" and out.read_text().endswith(END)
+    assert load_contract(out).schema_version == "0.9" and out.read_text().endswith(END)
 
 
 def test_legacy_move_a_0_4_lock_without_such_a_joint_moves_up_and_its_check_is_unchanged(tmp_path):
@@ -97,7 +97,7 @@ def test_legacy_move_a_0_4_lock_without_such_a_joint_moves_up_and_its_check_is_u
     )
     assert result.exit_code == 0, result.output
     text = path.read_text()
-    assert "schema_version: '0.8'" in text and text.endswith(END)
+    assert "schema_version: '0.9'" in text and text.endswith(END)
     assert _check(path) == before
 
 
@@ -121,7 +121,7 @@ def test_legacy_move_a_model_file_that_is_not_read_takes_the_write_and_the_check
     )
     assert result.exit_code == 0, result.output
     text = path.read_text()
-    assert "schema_version: '0.8'" in text and text.endswith(END)
+    assert "schema_version: '0.9'" in text and text.endswith(END)
     assert _check(path) == before
     if model == "missing":
         assert before[0] == 2 and before[1] is None  # check gives no verdict, before and after
@@ -222,7 +222,7 @@ def test_legacy_move_the_end_line_is_the_only_text_change_when_it_is_allowed(tmp
     before = path.read_text()
     edit.add_entry(path, "param", {"name": "p", "value": 1.0}, source="s", witness="Pat")
     changed = [x for x in path.read_text().splitlines() if x not in before.splitlines()]
-    assert "schema_version: '0.8'" in changed and "lockfile_end: complete" in changed and re.search("name: p", " ".join(changed))
+    assert "schema_version: '0.9'" in changed and "lockfile_end: complete" in changed and re.search("name: p", " ".join(changed))
 
 
 def _serve_upgrade(path: Path, out: Path, revision: str | None = None) -> dict:
@@ -234,13 +234,13 @@ def _serve_upgrade(path: Path, out: Path, revision: str | None = None) -> dict:
 
 def test_served_upgrade_writes_a_0_8_copy_beside_and_leaves_the_original_bytes(tmp_path):
     path = _old_lock(tmp_path)
-    original, out = path.read_bytes(), tmp_path / "lockwire.0.8.yaml"
+    original, out = path.read_bytes(), tmp_path / "lockwire.0.9.yaml"
     reply = _serve_upgrade(path, out)
     assert reply["refusal"] is None and reply["payload"]["written"] is True
     assert reply["payload"]["path"] == str(out.resolve())
     assert any("reads 1 0 0" in n for n in reply["payload"]["notes"])  # the engine's own what-changes line
     assert path.read_bytes() == original
-    assert load_contract(out).schema_version == "0.8" and out.read_text().endswith(END)
+    assert load_contract(out).schema_version == "0.9" and out.read_text().endswith(END)
 
 
 def test_served_upgrade_refuses_a_stale_revision_an_existing_file_and_a_far_target(tmp_path):

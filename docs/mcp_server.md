@@ -37,7 +37,7 @@ Then ask the agent: "Check my robot's lockwire.yaml and explain the NO-GO."
 
 - **`check_contract`**: run every check on a lockfile; returns the verdict, exit code and findings, each with a `next_command` where one applies. The bulky `forces` block (masses, joint torques, standing rows) is left out unless you pass `include_forces: true`.
 - **`check_model`**: check a URDF, xacro or SDF on its own, no lockfile needed, optionally against a datasheet mass. Writes nothing. `path` (required) is the model file; `model` is an optional `list_robots` id to compare with, recognised from the file when left out. `include_forces: true` also returns the `forces` block, as for `check_contract`.
-- **`check_sim_config`**: compare a MuJoCo (MJCF) or SDF sim file with the lock, value by value. Never runs a simulation.
+- **`check_sim_config`**: compare a MuJoCo (MJCF) or SDF sim file, or a training run folder, with the lock, value by value. `deploy` names a hand-written deploy file for a run folder. Never runs a simulation.
 - **`list_robots`**: the catalog robots whose vendor datasheet the checks compare with.
 - **`list_parts`**: the catalog parts (private ones too) with their sourced numbers, then the stock shapes (`kind` "stock": `recipe`, `dimensions`, `named_dimensions`, `mass_basis`, `material_required`); `query` words narrow the list.
 - **`upgrade_contract`**: write a current-format lockfile from an older one, leaving the old file unchanged.

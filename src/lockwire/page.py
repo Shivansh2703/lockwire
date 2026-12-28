@@ -256,9 +256,75 @@ def _plain_ids(text: str) -> str:
     return re.sub(r"\b(?:dev|rail|w|bus)\.[\w-]+(?:\.[\w-]+)*", lambda m: human_name(m[0]), text)
 
 
+_COPY_WHAT = {
+    "mass": "mass",
+    "com": "centre of mass",
+    "effort": "torque limit",
+    "lower": "lower joint limit",
+    "upper": "upper joint limit",
+    "velocity": "speed limit",
+}
+
+
+def _copy_of(contract: Contract, finding: Finding) -> tuple[str, str] | None:
+    """(the copy as the lock lists it, what follows it in the quantity) for a listed copy's finding.
+
+    The quantity is `copies/<listed name>/...`; the listed name is read from the lock's own list,
+    never rebuilt from the finding's `source` (which can be shortened). None: not about a copy.
+    """
+    if not finding.quantity.startswith("copies/") or contract.model is None:
+        return None
+    for name in sorted(contract.model.other_files or [], key=len, reverse=True):
+        rest = finding.quantity[len(f"copies/{name}") :]
+        if finding.quantity.startswith(f"copies/{name}") and (rest == "" or rest.startswith("/")):
+            return name, rest
+    return None
+
+
+def _copy_shown(contract: Contract, name: str) -> str:
+    """The file as the user listed it. Its base name instead when the listed name is over 40
+    characters and no other listed copy has that base name (else two cards would read alike)."""
+    base = name.replace("\\", "/").rsplit("/", 1)[-1]
+    others = [n for n in (contract.model.other_files if contract.model else []) if n != name]
+    alike = any(n.replace("\\", "/").rsplit("/", 1)[-1] == base for n in others)
+    return name if len(name) <= 40 or alike else base
+
+
+def _copy_sentence(contract: Contract, first: Finding, name: str, rest: str, body: str) -> tuple[str, str]:
+    """A listed copy's card: its file name first, then what differs (title, body)."""
+    shown = _copy_shown(contract, name)
+    if rest == "":
+        title = f"{shown}: not compared"
+    elif rest == "/missing":
+        title = f"{shown}: parts of the lock are not in it"
+    elif rest == "/extra":
+        title = f"{shown}: has parts the lock does not have"
+    elif " has no joint " in first.observed:
+        title = f"{shown}: joint {rest.removeprefix('/model/joints/')} is missing"
+    else:
+        last = rest.rsplit("/", 1)[-1]
+        what = "merged body" if rest.startswith("/sim/merged/") else _COPY_WHAT.get(last, last.replace("_", " "))
+        joint = rest.removeprefix("/model/joints/").rsplit("/", 1)[0]
+        if last == "effort" and any(j.name == joint and j.type == "prismatic" for j in contract.model.joints):
+            what = "force limit"
+        title = f"{shown}: {what} " + ("not compared" if first.severity == "not_scored" else "differs from the lock")
+    if first.severity != "not_scored":
+        saw = first.observed.split(": ", 1)[-1]
+        has = first.expected
+        has = "The " + has if has.startswith("lock ") else has if has.startswith(name) else _upper_first(has)
+        body = f"{saw}. {has}."
+    if shown != name:  # display only: a listed name over 40 characters shows as its base name
+        body = body.replace(name, shown)
+    # a sentence opens with a capital, except when it opens with the file's name: that keeps its case
+    return title, body if body.startswith(shown) else _upper_first(body)
+
+
 def _sentence(contract: Contract, group: list[Finding]) -> tuple[str, str]:
     """The card's (title, body), field words said plainly (``report.plain_text``)."""
     title, body = _sentence_words(contract, group)
+    if (copy := _copy_of(contract, group[0])) is not None:
+        title, body = _copy_sentence(contract, group[0], *copy, body)
+        return title, body  # the file's name is printed as listed: no word swap inside it
     return _upper_first(plain_text(title)), plain_text(body)  # a title opens with a capital
 
 
@@ -933,7 +999,9 @@ def _grouped(findings: list[Finding]) -> list[list[Finding]]:
         # (no bitrate at all vs. a bitrate with no declared traffic) - same shape,
         # different blind spot, so they must not collapse into one card.
         key = (
-            (finding.severity, shape, finding.observed)
+            (finding.severity, finding.quantity)  # a listed copy's line stays its own card
+            if finding.quantity.startswith("copies/")
+            else (finding.severity, shape, finding.observed)
             if finding.severity == "not_scored" and shape == "topology/buses/*/bandwidth"
             # one card per voltage window, so its title can quote the numbers
             else (finding.severity, shape, finding.observed, finding.expected)
@@ -1074,10 +1142,16 @@ def _cards(
         fix = fix_text(group[0].action)
         # a part's shown name, not its raw id; a line with a command keeps real ids after its
         # first clause (the exact model edit and `lockwire swap <file> <joint>` get pasted).
-        head, sep, rest = fix.partition("; ") if "lockwire " in fix else (fix, "", "")
-        for t in sorted(targets or [], key=lambda t: -len(t["id"])):
-            head = re.sub(rf"(?<![\w.]){re.escape(t['id'])}(?![\w.])", t["label"], head)
-        fix = head + sep + rest
+        if (copy := _copy_of(contract, group[0])) is not None:
+            # a copy's fix line names the file and never a joint, so no label swap: it would
+            # reach inside the file's name. Only the display name (see _copy_shown) is put in.
+            head, sep, rest = fix.partition("; ") if "lockwire " in fix else (fix, "", "")
+            fix = head.replace(copy[0], _copy_shown(contract, copy[0])) + sep + rest  # a command keeps the real name
+        else:
+            head, sep, rest = fix.partition("; ") if "lockwire " in fix else (fix, "", "")
+            for t in sorted(targets or [], key=lambda t: -len(t["id"])):
+                head = re.sub(rf"(?<![\w.]){re.escape(t['id'])}(?![\w.])", lambda _m, t=t: t["label"], head)
+            fix = head + sep + rest
         cards.append(
             _card(
                 severity=group[0].severity,

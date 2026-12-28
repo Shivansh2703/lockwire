@@ -19,6 +19,8 @@ from __future__ import annotations
 
 import datetime as dt
 import re
+import hashlib
+import json
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Literal
@@ -442,6 +444,33 @@ def _stamp(p: Path) -> tuple | None:
     return (str(p.resolve()), st.st_mtime_ns, st.st_size)
 
 
+def _read_doc(p: Path):
+    """The parsed YAML at `p`. The two files shipped with lockwire have a JSON twin beside them
+    (`uv run python -m lockwire.catalog` writes it) that reads about 100x faster; the twin
+    carries the YAML's sha256 and is used only while that still matches. Missing, unreadable or
+    stale twin: parse the YAML, never fail."""
+    text = p.read_text(encoding="utf-8")
+    if p in (_SEED_PATH, _ROBOTS_PATH):
+        try:
+            twin = json.loads(p.with_suffix(".json").read_text(encoding="utf-8"))
+            if twin["sha256"] == hashlib.sha256(text.encode()).hexdigest():
+                return twin["data"]
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+    return YAML(typ="safe").load(text)
+
+
+def _write_twins() -> None:
+    """Regenerate catalog_seed.json and catalog_robots.json from their YAML (the one source)."""
+    for p in (_SEED_PATH, _ROBOTS_PATH):
+        text = p.read_text(encoding="utf-8")
+        doc = {"sha256": hashlib.sha256(text.encode()).hexdigest(), "data": YAML(typ="safe").load(text)}
+        out = p.with_suffix(".json")
+        # ascii-only on purpose: tests/test_no_long_dash.py scans every shipped file
+        out.write_text(json.dumps(doc, default=str) + "\n", encoding="utf-8")
+        print(f"wrote {out}")
+
+
 def _cached(key: tuple, build):
     """Build once per key; hand each caller its own deep copy so nobody can corrupt the cache.
     Errors are not cached (build raises before the store)."""
@@ -548,7 +577,7 @@ def _load_catalog(path: Path | str | None = None) -> Catalog:
     yaml = YAML(typ="safe")
     p = Path(path) if path is not None else _SEED_PATH
     try:
-        data = yaml.load(p.read_text(encoding="utf-8"))
+        data = _read_doc(p)
     except (YAMLError, UnicodeDecodeError):
         data = None
     if not isinstance(data, dict):
@@ -588,7 +617,7 @@ def _load_catalog(path: Path | str | None = None) -> Catalog:
 
 
 # What a whole-robot sheet's mass figure includes; a URDF often models less.
-Scope = Literal["with_battery", "dry", "with_gripper", "with_cable", "arm_only"]
+Scope = Literal["with_battery", "dry", "with_gripper", "with_cable", "arm_only", "unstated"]
 RobotQuantity = Literal[
     "mass_total", "dof", "reach_m", "payload_kg", "joint_speed_max", "joint_torque_max"
 ]
@@ -640,49 +669,87 @@ class Robot(BaseModel):
         return self
 
 
+def _shared_robots(path: Path | str | None = None) -> list[Robot]:
+    """The cached robot rows themselves, no copy: read-only, for callers that return copies of
+    the rows they pick."""
+    key = ("robots", _stamp(Path(path or _ROBOTS_PATH)))
+    return _cached(key, lambda: _load_robots(path))
+
+
 def load_robots(path: Path | str | None = None) -> list[Robot]:
     """The robot rows (default: the ones shipped with lockwire); parsed once per file state."""
-    key = ("robots", _stamp(Path(path or _ROBOTS_PATH)))
-    return [r.model_copy(deep=True) for r in _cached(key, lambda: _load_robots(path))]
+    return [r.model_copy(deep=True) for r in _shared_robots(path)]
+
+
+_REAL_LOAD_ROBOTS = load_robots
+
+
+def _robot_rows() -> list[Robot]:
+    """The rows `recognise` and `tied_rows` read, without a copy; a test that replaces
+    `load_robots` with a fake library still gets its fake."""
+    return _shared_robots() if load_robots is _REAL_LOAD_ROBOTS else load_robots()
 
 
 def _load_robots(path: Path | str | None = None) -> list[Robot]:
-    data = YAML(typ="safe").load(Path(path or _ROBOTS_PATH).read_text(encoding="utf-8"))
+    data = _read_doc(Path(path or _ROBOTS_PATH))
     robots = [Robot.model_validate(row) for row in data["robots"]]
     if len({r.id for r in robots}) != len(robots):
         raise ValueError("duplicate robot id in the catalog")
     return robots
 
 
+_GENERIC_LINK = re.compile(r"(base|base_link|base_footprint|world|root|tool0|flange|ee_link|ee|end_effector|tcp|link|link_?\d+|[lj]_?\d+|joint_?\d+|body_?\d+)", re.I)
+
+
+def _distinctive(robot: Robot) -> set[str]:
+    """The row's link names that are not generic (`base`, `link1`..., `tool0`): generic names fit
+    every maker's arm alike, so a row is recognised by links only through these."""
+    return {n for n in robot.fingerprint if not _GENERIC_LINK.fullmatch(n)}
+
+
+def _enough_shared(have: set[str], row: Robot) -> bool:
+    """Links alone name a row only when the model shares at least two of the row's distinctive
+    names and at least half of them: one borrowed name proves nothing."""
+    d = _distinctive(row)
+    n = len(have & d)
+    return n >= 2 and 2 * n >= len(d)
+
+
 def recognise(name: str, links: Iterable[str], model: str | None = None) -> Robot | None:
     """`model` (a row id) wins; else an exact alias of the URDF's robot name; else the one row
-    whose link names overlap >= 80 % (Jaccard); else None. An unknown `model` is refused."""
-    robots = load_robots()
+    whose link names overlap >= 80 % (Jaccard) and that the model shares a distinctive link name
+    with (at least two of its distinctive names and half of them; so a row with fewer than two is
+    never picked by links); else None. An unknown `model`
+    is refused."""
+    robots = _robot_rows()
     if model is not None:
         for robot in robots:
             if robot.id == model:
-                return robot
+                return robot.model_copy(deep=True)
         known = ", ".join(r.id for r in robots)
         raise ValueError(f"no robot {model!r} in the catalog; known: {known}")
     for robot in robots:
         if name.lower() in (a.lower() for a in robot.aliases):
-            return robot
+            return robot.model_copy(deep=True)
     have = set(links)
     scored = sorted(
         ((len(have & set(r.fingerprint)) / len(have | set(r.fingerprint)), r) for r in robots),
         key=lambda pair: -pair[0],
     )
     best, runner_up = scored[0][0], scored[1][0] if len(scored) > 1 else 0.0
-    return scored[0][1] if best >= 0.8 and runner_up < best else None
+    row = scored[0][1]
+    if best >= 0.8 and runner_up < best and _enough_shared(have, row):
+        return row.model_copy(deep=True)
+    return None
 
 
 def tied_rows(links: Iterable[str]) -> list[Robot]:
     """The rows whose link names match >= 80 % and tie for best: the model fits a family
     (every UR arm shares link names) but no one row; `--model <id>` picks one."""
     have = set(links)
-    scored = [(len(have & set(r.fingerprint)) / len(have | set(r.fingerprint)), r) for r in load_robots()]
+    scored = [(len(have & set(r.fingerprint)) / len(have | set(r.fingerprint)), r) for r in _robot_rows() if _enough_shared(have, r)]
     best = max((s for s, _ in scored), default=0.0)
-    tied = [r for s, r in scored if s == best]
+    tied = [r.model_copy(deep=True) for s, r in scored if s == best]
     return tied if best >= 0.8 and len(tied) > 1 else []
 
 
@@ -768,3 +835,7 @@ def listing(words: list[str], family: str | None = None) -> list[dict]:
         for r in stock()
         if all(w in f"{r.id} {r.name} {r.shape}".lower() for w in words)
     ]
+
+
+if __name__ == "__main__":
+    _write_twins()

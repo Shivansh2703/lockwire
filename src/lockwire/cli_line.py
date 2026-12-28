@@ -37,6 +37,20 @@ def quote(part: object) -> str:
     return shlex.quote(str(part))
 
 
+def path_arg(path: object) -> str:
+    """A path as a command argument: one that starts with a dash is written `./-name`, so it
+    cannot be read as an option. For file arguments and option values, never for an option name."""
+    text = str(path)
+    return "./" + text if text.startswith("-") else text
+
+
+def option_value(option: str, value: object) -> str:
+    """`--option=value` as one argument: whatever the value starts with (a dash, say) it is read as
+    the option's value, and it is never rewritten, so a name that is relative to a lock's folder
+    stays that name. For options that take a path or name the program matches as typed."""
+    return f"{option}={value}"
+
+
 def cli_line(*parts: object) -> str:
     """Shell-quote every part and join with spaces.
 

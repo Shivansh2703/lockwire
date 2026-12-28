@@ -7,6 +7,7 @@ the `<include file>` entries directly under `<mujoco>`, each inside the model's 
 """
 
 import datetime as dt
+from dataclasses import dataclass, field
 import hashlib
 import math
 import xml.etree.ElementTree as ET
@@ -17,10 +18,14 @@ import numpy as np
 from lockwire.check_sim import _classes, _floats, _read_mjcf, _resolve
 from lockwire.schema import (
     Joint,
+    ActuatorRecord,
+    JointDynamics,
+    JointSpring,
     JointLimits,
     JointOrigin,
     Link,
     ModelRecord,
+    PoseRecord,
     Provenance,
     Quantity,
     _model_structure_hash,
@@ -104,14 +109,100 @@ def _name_all(el: ET.Element, parent: str) -> None:
         _name_all(body, name)
 
 
+@dataclass
+class PoseReading:
+    """Out-parameter of `parse_mjcf`: the saved poses and the ranges they are checked against."""
+
+    poses: list[PoseRecord] = field(default_factory=list)
+    joint_ranges: dict[str, tuple[float, float]] = field(default_factory=dict)
+    target_ranges: dict[str, tuple[float, float]] = field(default_factory=dict)
+    notes: list[str] = field(default_factory=list)  # poses whose numbers could not be mapped
+
+
+def _read_poses(root, classes, slots, degrees, autolimits, out: PoseReading) -> None:
+    """Each <key>: joint positions by joint (file order; a free joint takes 7 numbers, a ball 4)
+    and actuator targets by actuator (file order, tendon and site ones counted but not named)."""
+    joints: list[tuple[str, int]] = []
+
+    def walk(el: ET.Element, body: str, cc: str | None) -> None:
+        for child in el:
+            if child.tag == "body":
+                walk(child, child.get("name", ""), child.get("childclass", cc))
+            elif child.tag in ("joint", "freejoint"):
+                j = _resolve(classes, child, cc)
+                kind = "free" if child.tag == "freejoint" else j.get("type", "hinge")
+                name = child.get("name") or f"{body} free joint"
+                joints.append((name, {"free": 7, "ball": 4}.get(kind, 1)))
+                rng = _floats(j.get("range"))
+                limited = j.get("limited") == "true" or (autolimits and j.get("limited") != "false")
+                if kind in ("hinge", "slide") and len(rng) == 2 and rng != [0.0, 0.0] and limited:
+                    k = math.pi / 180 if degrees and kind == "hinge" else 1.0
+                    out.joint_ranges[name] = (rng[0] * k, rng[1] * k)
+                # a free or ball joint's numbers are not range-checked: they are a position and
+                # a turn (quaternion), not one value with a range
+
+    walk(root.find("worldbody"), "world", None)
+    # MuJoCo reads a saved pose's angles as radians even when the file is in degrees
+    reserved = {k.get("name") for k in root.findall("keyframe/key") if k.get("name")}
+    taken: set[str] = set()
+    total = sum(n for _, n in joints)
+    for i, key in enumerate(root.findall("keyframe/key"), 1):
+        name = key.get("name") or f"saved pose {i}"
+        if not key.get("name") or name in taken:  # generated names never meet any other name
+            base, n = name, 1
+            while name in reserved or name in taken:
+                n += 1
+                name = f"{base} #{n}"
+        taken.add(name)
+        positions: dict[str, list[float]] = {}
+        targets: dict[str, float] = {}
+        qpos, ctrl = _floats(key.get("qpos")), _floats(key.get("ctrl"))
+        if qpos and len(qpos) == total:
+            at = 0
+            for jn, n in joints:
+                positions[jn] = qpos[at : at + n]
+                at += n
+        elif qpos:
+            out.notes.append(
+                f"saved pose {name} gives {len(qpos)} joint position number"
+                f"{'' if len(qpos) == 1 else 's'} but the model has {total}, "
+                "so its positions were not read"
+            )
+        if ctrl and len(ctrl) == len(slots):
+            targets = {x: v for x, v in zip(slots, ctrl) if x is not None}
+        elif ctrl:
+            out.notes.append(
+                f"saved pose {name} gives {len(ctrl)} actuator target"
+                f"{'' if len(ctrl) == 1 else 's'} but the model has {len(slots)} "
+                f"actuator{'' if len(slots) == 1 else 's'}, so its targets were not read"
+            )
+        out.poses.append(PoseRecord(name=name, positions=positions, targets=targets))
+
+
+_POSE_UNREAD = (
+    ("qvel", "saved-pose velocities"),
+    ("act", "saved-pose actuator activations"),
+    ("mpos", "saved-pose mocap positions"),
+    ("mquat", "saved-pose mocap orientations"),
+    ("time", "saved-pose times"),
+)
+
+
 def parse_mjcf(
-    path: Path, warnings: list[str] | None = None, efforts: dict[str, float] | None = None
+    path: Path,
+    warnings: list[str] | None = None,
+    dynamics: dict[str, JointDynamics] | None = None,
+    shape_mass: set[str] | None = None,
+    actuators: list[ActuatorRecord] | None = None,
+    poses: "PoseReading | None" = None,
+    springs: dict[str, JointSpring] | None = None,
 ) -> ModelRecord:
     """`warnings` gets one line naming what the file has that `check` does not compare.
 
-    `efforts` gets joint -> N*m from the actuators (forcerange x gear). The record never
-    holds them: an effort in a joint's limits is part of the structure hash, which would
-    drift every MJCF lock written before.
+    `dynamics` gets joint -> its torque limit (forcerange x gear), damping, armature, friction
+    loss, gear and control range, only the ones the file gives. The record never holds them: an
+    effort in a joint's limits is part of the structure hash, which would drift every MJCF lock
+    written before.
     """
     raw = path.read_bytes()
     root = _read_root(path)
@@ -143,6 +234,8 @@ def parse_mjcf(
             at, rf, fcc = list(el).index(fr), rot(fr), fr.get("childclass", cc)
             pf = np.array(_floats(fr.get("pos")) or (0.0, 0.0, 0.0))
             el.remove(fr)
+            if fr.find("geom") is not None or fr.get("_lw_frame_geom"):
+                el.set("_lw_frame_geom", "1")  # its geoms are dropped: the body's mass stays unscored
             held = [c for c in fr if c.tag in ("body", "inertial", "joint", "freejoint")]
             for i, c in enumerate(held):
                 pc, rc = np.array(_floats(c.get("pos")) or (0.0, 0.0, 0.0)), rot(c)
@@ -160,8 +253,54 @@ def parse_mjcf(
     fold_frames(world, None)
     _name_all(world, "world")
     bodies, joint_values, _ = _read_mjcf(root)
-    if efforts is not None:
-        efforts.update({n: v.effort for n, v in joint_values.items() if v.effort})
+    if shape_mass is not None:  # bodies whose mass is the sum of their shapes' masses
+        shape_mass.update(n for n, b in bodies.items() if b.shapes)
+    if actuators is not None or poses is not None:  # joint-driving actuators in file order
+        reserved = {e.get("name") for e in root.findall("actuator/*") if e.get("name")}
+        taken: set[str] = set()
+        slots: list[str | None] = []  # one per actuator in the file: its name, None if no joint
+        compiler_el = root.find("compiler")
+        autolimits = compiler_el is None or compiler_el.get("autolimits", "true") != "false"
+        for el in root.findall("actuator/*"):
+            act = _resolve(classes, el, None)
+            if act.get("joint") not in joint_values:
+                slots.append(None)
+                continue
+            gains = {
+                k: act[k] if k.endswith("type") else _floats(act[k])
+                for k in ("kp", "kv", "gaintype", "gainprm", "biastype", "biasprm")
+                if k in act
+            }
+            name = act.get("name") or f"{el.tag}:{act['joint']}"
+            if not act.get("name") or name in taken:  # generated names never meet any other name
+                base, n = name, 1
+                while name in reserved or name in taken:
+                    n += 1
+                    name = f"{base} #{n}"
+            taken.add(name)
+            slots.append(name)
+            if actuators is not None:
+                actuators.append(ActuatorRecord(name=name, joint=act["joint"], gains=gains))
+            cr, on = _floats(act.get("ctrlrange")), act.get("ctrllimited", "auto")
+            if poses is not None and len(cr) == 2 and cr != [0.0, 0.0]:
+                if on == "true" or (on == "auto" and autolimits and cr[0] < cr[1]):
+                    poses.target_ranges[name] = (cr[0], cr[1])
+        if poses is not None:
+            _read_poses(root, classes, slots, degrees, autolimits, poses)
+    if springs is not None:
+        springs.update({n: JointSpring(**v.spring) for n, v in joint_values.items() if v.spring})
+    if dynamics is not None:
+        for n, v in joint_values.items():
+            got = JointDynamics(
+                effort=v.effort or None,
+                damping=v.extras.get("damping"),
+                armature=v.extras.get("armature"),
+                friction_loss=v.extras.get("friction"),
+                gear=v.gear,
+                ctrl_range=v.ctrl_range,
+            )
+            if got.model_dump(exclude_none=True):
+                dynamics[n] = got
     links: dict[str, Link] = {}
     joints: list[Joint] = []
 
@@ -232,7 +371,6 @@ def parse_mjcf(
         every = list(root.iter("body"))
         has = {
             "tendons": root.find("tendon") is not None,
-            "joint damping, armature and friction": any(j.extras for j in joint_values.values()),
             "rotations as axisangle, xyaxes or zaxis": any(
                 e.get(a)
                 for e in root.iter()
@@ -242,6 +380,10 @@ def parse_mjcf(
             "masses MuJoCo computes from geoms": any(not bodies[b.get("name")].mass for b in every),
             "mesh files": root.find("asset/mesh") is not None,
         }
+        # a saved pose is read for qpos and ctrl only; name the rest when a pose sets one
+        for attr, said in _POSE_UNREAD:
+            if any(k.get(attr) for k in root.findall("keyframe/key")):
+                has[said] = True
         if skipped := [k for k, v in has.items() if v]:
             warnings.append(f"MJCF file: not compared: {', '.join(skipped)}.")
     rows = list(links.values())
@@ -310,11 +452,12 @@ def urdf_view(path: Path) -> ET.Element:
     normalises them) and a missing velocity limit is -1, unlimited, as the SDF view does.
     A body's second joint gets its own child name so it never reads as a kinematic loop.
     """
-    model = parse_mjcf(path)
+    shaped: set[str] = set()  # mass summed from shapes: no <inertial> there, as before 0.5.5
+    model = parse_mjcf(path, shape_mass=shaped)
     robot = ET.Element("robot", name=path.stem)
     for k in model.links:
         link = ET.SubElement(robot, "link", name=k.name)
-        if k.mass:
+        if k.mass and k.name not in shaped:
             inertial = ET.SubElement(link, "inertial")
             ET.SubElement(inertial, "mass", value=str(k.mass.base()))
             ET.SubElement(inertial, "origin", xyz=" ".join(map(str, k.com or (0, 0, 0))))

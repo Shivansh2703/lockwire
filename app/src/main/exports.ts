@@ -132,7 +132,7 @@ async function modelWitness(contract: string): Promise<string | null> {
 }
 
 const REPOINTED = "The model path was updated so the copy still finds its model.";
-const NEWER_FORMAT = " The copy is saved in the newer 0.8 format, which Lockwire 0.5.3 and older cannot open.";
+const NEWER_FORMAT = " The copy is saved in the newer 0.9 format, which Lockwire 0.5.4 and older cannot open.";
 
 /** `a` exists and is the very file `b` is (device and inode): a symlink, a hard link or another spelling on a case-insensitive disk. */
 function sameFile(a: string, b: string): boolean {
@@ -155,7 +155,7 @@ export async function saveCopy(contract: string): Promise<void> {
       const witness = await modelWitness(contract);
       const reply = await runSidecarCommand({ command: "declare", args: { contract: out, path: "model/source", value: path, source: "Save a Copy", ...(witness === null ? {} : { witness }), expected_revision: createHash("sha256").update(readFileSync(out)).digest("hex") } });
       if (reply.refusal !== null) throw new Error(reply.refusal);
-      repointed = REPOINTED + NEWER_FORMAT; // any write by this version saves the lock as 0.8
+      repointed = REPOINTED + NEWER_FORMAT; // any write by this version saves the lock as 0.9
     }
   } catch (error) {
     if (copied) rmSync(out, { force: true }); // never leave a copy that cannot find its model

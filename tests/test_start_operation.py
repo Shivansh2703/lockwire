@@ -1368,7 +1368,7 @@ def test_a_cleanup_that_fails_does_not_hide_the_original_error(tmp_path: Path, m
         assert run.exit_code == code and "lock write failed" in " ".join(run.output.split()), run.output
 
 
-# ---- S10: `start` writes lock format 0.8 (the end line last); a re-lock moves an older lock up.
+# ---- S10: `start` writes lock format 0.9 (the end line last); a re-lock moves an older lock up.
 
 
 def test_lockfile_end_a_new_start_writes_08_with_the_line_last(tmp_path: Path):
@@ -1376,8 +1376,8 @@ def test_lockfile_end_a_new_start_writes_08_with_the_line_last(tmp_path: Path):
     source.write_text('<robot name="robot"><link name="base"/></robot>')
     api.start(source)
     text = (tmp_path / "lockwire.yaml").read_text()
-    assert text.startswith("schema_version: '0.8'\n") and text.endswith("lockfile_end: complete\n")
-    assert load_contract(tmp_path / "lockwire.yaml").schema_version == "0.8"
+    assert text.startswith("schema_version: '0.9'\n") and text.endswith("lockfile_end: complete\n")
+    assert load_contract(tmp_path / "lockwire.yaml").schema_version == "0.9"
 
 
 def test_lockfile_end_start_force_over_a_0_7_lock_writes_08_with_the_line_last(tmp_path: Path):
@@ -1385,11 +1385,11 @@ def test_lockfile_end_start_force_over_a_0_7_lock_writes_08_with_the_line_last(t
     source.write_text('<robot name="robot"><link name="base"/></robot>')
     result = api.start(source)
     target = tmp_path / "lockwire.yaml"
-    target.write_text(target.read_text().replace("'0.8'", "'0.7'").removesuffix("lockfile_end: complete\n"))
+    target.write_text(target.read_text().replace("'0.9'", "'0.7'").removesuffix("lockfile_end: complete\n"))
     revision = hashlib.sha256(target.read_bytes()).hexdigest()
     api.start(source, overwrite=True, expected_revision=revision)
     text = target.read_text()
-    assert text.startswith("schema_version: '0.8'\n") and text.endswith("lockfile_end: complete\n")
+    assert text.startswith("schema_version: '0.9'\n") and text.endswith("lockfile_end: complete\n")
     assert result["revision"] != revision
 
 
@@ -1398,13 +1398,13 @@ def test_lockfile_end_start_example_writes_08_with_the_line_last_and_nothing_els
     tmp_path: Path, name: str
 ):
     """The bundled examples are stored as older locks (0.2 to 0.5, or no version line): copying
-    one is a write, so it lands as 0.8. Only the version line and the end line differ."""
+    one is a write, so it lands as 0.9. Only the version line and the end line differ."""
     folder = start_operation.EXAMPLES / name
     source = folder / "contract.yaml" if folder.is_dir() else start_operation.EXAMPLES / f"{name}.yaml"
     out = tmp_path / "lock.yaml"
     start_operation.write_example(name, out)
     text = out.read_text()
-    assert text.endswith("lockfile_end: complete\n") and load_contract(out).schema_version == "0.8"
+    assert text.endswith("lockfile_end: complete\n") and load_contract(out).schema_version == "0.9"
     kept = [ln for ln in source.read_text().splitlines() if not ln.startswith("schema_version:")]
     wrote = [ln for ln in text.splitlines() if not ln.startswith("schema_version:")]
     assert wrote == [*kept, "lockfile_end: complete"]
@@ -1430,3 +1430,53 @@ def test_lockfile_end_a_plan_file_is_not_a_lock_and_gets_no_end_line(tmp_path: P
     plan = Path(start_operation.start_plan(lock)["path"])
     assert plan.name.endswith(".plan.yaml") and "lockfile_end" not in plan.read_text()
     assert lock.read_text().endswith("lockfile_end: complete\n")
+
+
+def _urdf_of(links: int, path: Path) -> Path:
+    body = "".join(
+        f'<link name="l{i}"><inertial><mass value="1.0"/>'
+        '<inertia ixx="0.01" ixy="0" ixz="0" iyy="0.01" iyz="0" izz="0.01"/></inertial></link>'
+        f'<joint name="j{i}" type="fixed"><parent link="l0"/><child link="l{i}"/></joint>\n'
+        for i in range(1, links)
+    )
+    path.write_text(f'<robot name="big"><link name="l0"/>\n{body}</robot>')
+    return path
+
+
+def test_a_robot_file_of_850_kb_is_started_and_checked(tmp_path: Path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    model = _urdf_of(1000, tmp_path / "big.urdf")  # the lock is just over 512 KiB; a comment pads the file
+    model.write_text(model.read_text().replace("</robot>", f"<!--{'x' * 640_000}--></robot>"))
+    assert 800_000 < model.stat().st_size < 900_000
+    started = CliRunner().invoke(app, ["start", str(model)])
+    assert started.exit_code == 0, started.output
+    lock = tmp_path / "lockwire.yaml"
+    assert lock.stat().st_size > 512 * 1024  # the lock outgrows the old cap, and still loads
+    checked = CliRunner().invoke(app, ["check", str(lock)])
+    assert checked.exit_code == 0, checked.output
+    assert "size limit" not in plain(checked.output)
+
+
+def test_a_robot_file_over_1_mb_is_refused_as_a_model_file(tmp_path: Path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    model = tmp_path / "robot.urdf"
+    model.write_text('<robot name="r"><link name="a"/></robot>')
+    assert CliRunner().invoke(app, ["start", str(model)]).exit_code == 0
+    model.write_text('<robot name="r"><link name="a"/>' + " " * (1024 * 1024) + "</robot>")
+    limit = "1048576 bytes"
+    lock = str(tmp_path / "lockwire.yaml")
+    for args in (["start", str(model), "--force"], ["check", lock], ["check", str(model)]):
+        result = CliRunner().invoke(app, args)
+        out = " ".join(plain(result.output).split())
+        assert result.exit_code in (1, 2), result.output
+        assert "the model file" in out and "is too large" in out, out
+        assert f"{model.stat().st_size} bytes; the limit is {limit}" in out, out
+        assert "lockfile" not in out, out
+    assert CliRunner().invoke(app, ["check", str(model)]).exit_code == 2
+
+
+def test_a_lockfile_over_its_limit_is_still_refused_as_a_lockfile(tmp_path: Path):
+    lock = tmp_path / "lockwire.yaml"
+    lock.write_bytes(b"#" * (schema.MAX_CONTRACT_BYTES + 1))
+    with pytest.raises(ValueError, match=r"lockfile exceeds size limit \(4194305 bytes > 4194304\)"):
+        load_contract(lock)

@@ -73,6 +73,10 @@ uv run pytest tests/test_catalog.py
 
 `tests/test_catalog.py` checks every part has a kind and a source.
 
+To correct a part's number, open a pull request that changes its row in
+`src/lockwire/catalog_seed.yaml` and cites the maker's page with the words it prints. A number
+with no source is refused.
+
 ## Add a robot row
 
 A robot row is one whole robot and the numbers its vendor publishes, in

@@ -411,12 +411,12 @@ async function handlePlanStart(args: unknown): Promise<{ path: string; written: 
   return { path: made.path, written: made.written };
 }
 
-/** `lockwire.0.8.yaml` beside the lock, or the next free `lockwire.0.8.2.yaml`: never a name already taken. */
+/** `lockwire.0.9.yaml` beside the lock, or the next free `lockwire.0.9.2.yaml`: never a name already taken. */
 export function copyBeside(lock: string, taken: (path: string) => boolean = existsSync): string {
   const ext = /\.[^./\\]*$/.exec(lock)?.[0] ?? "";
   const stem = lock.slice(0, lock.length - ext.length);
   for (let n = 1; ; n++) {
-    const out = `${stem}.0.8${n > 1 ? `.${n}` : ""}${ext}`;
+    const out = `${stem}.0.9${n > 1 ? `.${n}` : ""}${ext}`;
     if (!taken(out)) return out;
   }
 }
@@ -571,9 +571,12 @@ let opensBegun = 0;
 const beginOpen = () => ++opensBegun;
 
 async function openContract(path: string, mine: number): Promise<FileOpenResult> {
-  pendingUrdf = null; // the earlier robot's model is not this one's: only a lockfile that opens and names its model (lockedModel) sets it again
-  const reply = await runSidecarCommand({ command: "check", args: { contract: path } });
+  // A re-check of the robot on screen keeps its own model, so "Update from model file" works while it runs. Any other
+  // open forgets the earlier robot's: only a lockfile that opens and names its model (lockedModel) sets it again.
+  if (currentRobot() === path) lockedModel(path); else pendingUrdf = null;
+  const reply = await runSidecarCommand({ command: "check", args: { contract: path } }).catch((error: unknown) => { pendingUrdf = null; throw error; });
   if (reply.refusal || !reply.payload) {
+    pendingUrdf = null;
     return { opened: true, path, error: reply.refusal ?? "the engine returned no check result" };
   }
   const checked = proMain ? await proValid(proMain.validators.check, reply.payload) : validateCheckPayload(reply.payload);

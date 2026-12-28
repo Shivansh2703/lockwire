@@ -640,9 +640,10 @@ def _suggest(path: Path, finding: str, limit: int, start: float) -> dict[str, An
     checked, longest, rows_base = 0, 0.0, _rows(base, contract)
     # verified parts first, then the catalog's "unverified" ones; in each, the smallest change first
     for cand in sorted(found, key=lambda x: (_unverified(x.part) is not None, x.size)):
-        # ponytail: at most limit + 2 full checks, so a search stays a few seconds; a longer
-        # candidate list is cut there and `tried` says how far it got
-        if len(doc["fixes"]) >= limit or checked >= limit + 2:
+        # ponytail: once a fix is found, at most limit + 2 full checks, so a search stays a few
+        # seconds; a longer candidate list is cut there and `tried` says how far it got. With no
+        # fix yet the search goes on, and only the time budget below ends it (it says so)
+        if len(doc["fixes"]) >= limit or (doc["fixes"] and checked >= limit + 2):
             break
         if time.monotonic() - start + longest > BUDGET_S:  # the next candidate would not fit the budget
             doc["stopped_early"] = (

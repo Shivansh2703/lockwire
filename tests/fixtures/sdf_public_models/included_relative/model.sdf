@@ -1,0 +1,7 @@
+<?xml version="1.0"?>
+<sdf version="1.9">
+  <model name="included_relative">
+    <!-- no merge: the inner joint's relative_to="base_link" must follow the prefixed link, as ArduPilot's bicopter needs -->
+    <include><uri>model://inner</uri></include>
+  </model>
+</sdf>

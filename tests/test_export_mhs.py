@@ -234,7 +234,8 @@ def test_bom_unverified_note_uses_the_flag_not_the_source_text() -> None:
 
 
 def test_bom_notes_flag_uncited_and_duplicate_rows(tmp_path: Path) -> None:
-    bench = Path(api.__file__).parent / "examples/servo-bench.yaml"
+    bench = tmp_path / "bench.yaml"  # the servo's model renamed, so no catalog part gives it a mass
+    bench.write_text((Path(api.__file__).parent / "examples/servo-bench.yaml").read_text().replace("mdl.servo.mg996r", "mdl.servo.zz-unlisted"))  # fmt: skip
     res = _bom([str(bench)])
     rows = _csv_rows(res.stdout)
     assert list(rows[0])[-1] == "notes" and [r["notes"] for r in rows] == ["no cited mass"] * 2

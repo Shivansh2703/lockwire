@@ -59,10 +59,11 @@ def test_tsv_uses_tabs_not_commas():
 def test_json_output_is_byte_identical_to_before(monkeypatch):
     monkeypatch.chdir(X500.parent)
     out = CliRunner().invoke(app, ["check", "contract.yaml", "--json", "-"]).stdout
-    assert hashlib.sha256(out.encode()).hexdigest() == JSON_PINNED
-    # the one difference from the pre-0.8 recording is the header's lockfile version
-    assert out.count('"schema_version": "0.8"') == 1
-    before = out.replace('"schema_version": "0.8"', '"schema_version": "0.7"')
+    # the only differences from the 0.8 and pre-0.8 recordings are the header's lockfile version
+    assert out.count('"schema_version": "0.9"') == 1
+    as_08 = out.replace('"schema_version": "0.9"', '"schema_version": "0.8"')
+    assert hashlib.sha256(as_08.encode()).hexdigest() == JSON_PINNED
+    before = out.replace('"schema_version": "0.9"', '"schema_version": "0.7"')
     assert hashlib.sha256(before.encode()).hexdigest() == JSON_PINNED_BEFORE_08
 
 

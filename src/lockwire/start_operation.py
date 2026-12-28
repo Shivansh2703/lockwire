@@ -20,6 +20,7 @@ from ruamel.yaml.error import YAMLError
 
 from lockwire.edit import (
     EditRefusal,
+    format_moved_line,
     refuse_read_only,
     _contract_lock,
     _dump,
@@ -36,13 +37,18 @@ from lockwire.scene_urdf import _resolve_mesh_path, mesh_root, sibling_hint, sib
 from lockwire.schema import (
     ArtifactRef,
     Contract,
+    ActuatorRecord,
+    JointDynamics,
+    JointSpring,
     ModelRecord,
     RobotInfo,
+    SUPPORTED_SCHEMA_VERSIONS,
+    _declared_version,
     load_contract,
     save_contract,
     seal_text,
 )
-from lockwire.mjcf import parse_mjcf
+from lockwire.mjcf import PoseReading, parse_mjcf
 from lockwire.sdf import parse_sdf
 from lockwire.webots import parse_webots
 from lockwire.urdf import _refuse_doctype_entity, parse_urdf, read_model_bytes
@@ -306,6 +312,8 @@ def _merge_update(doc: Any, contract: Contract) -> list[str]:
         except ValueError:
             pass  # the final load refuses the update and says why
     _move_trailing_comment(old, new)
+    if old.get("other_files"):  # the robot's other files are declared, not read from the model
+        new["other_files"] = old["other_files"]
     doc["model"] = new
     lines += _dangling(doc, old, links, joints)
     # What would make the lock unloadable goes, each with its line.
@@ -365,6 +373,10 @@ def start_contract(
         notes: list[str] = []
         warned = warnings if warnings is not None else []
         update: list[str] = []  # the lines an update says, beside the model's own notes
+        springs: dict[str, JointSpring] = {}
+        dynamics: dict[str, JointDynamics] = {}  # a MuJoCo file's per-joint values, filled by parse_mjcf
+        actuators: list[ActuatorRecord] = []  # a MuJoCo file's actuators, filled by parse_mjcf
+        saved = PoseReading()  # a MuJoCo file's saved poses, filled by parse_mjcf
         merge = exists and not fresh
         if merge:  # an update: the old lock is the document the new model goes into
             fresh_hint = "pass --force --fresh to start over from the model"
@@ -398,9 +410,9 @@ def start_contract(
             model = (
                 parse_webots(source)
                 if webots
-                else parse_sdf(source)
+                else parse_sdf(source, warned)
                 if xml.tag == "sdf"
-                else parse_mjcf(source, warned)
+                else parse_mjcf(source, warned, dynamics, actuators=actuators, poses=saved, springs=springs)
                 if xml.tag == "mujoco"
                 else parse_urdf(source, xacro_args, notes, warned)
             )
@@ -420,6 +432,7 @@ def start_contract(
                 "external_assets": meshes,
                 **({"asset_root": "workspace"} if sibling else {}),
                 "xacro_args": xacro_args or None,
+                **({"joint_dynamics": dynamics, "joint_springs": springs, "actuators": actuators, "poses": saved.poses} if not webots and xml.tag == "mujoco" else {}),
                 "source": spelling,
                 "provenance": model.provenance.model_copy(update={"source": spelling}),
             }
@@ -442,6 +455,12 @@ def start_contract(
                 raise EditRefusal(f"{error}; {fresh_hint}") from error
             note = "\n".join([note, *written.lines] if note else written.lines)
         else:  # a new lock, or --fresh: the model alone, nothing kept
+            was_version = None
+            if exists:  # --fresh over a lock: say once, after the write, if that moves it up
+                try:
+                    was_version = _declared_version(_load_doc_bytes_guarded(target.read_bytes(), name=target.name)[1])
+                except Exception:  # noqa: BLE001 - an unreadable lock is replaced as before, no notice
+                    was_version = None
             fd, temporary = tempfile.mkstemp(prefix=f".{target.name}.", dir=target.parent)
             os.close(fd)
             try:
@@ -453,6 +472,8 @@ def start_contract(
                 if exists:
                     shutil.copymode(target, temporary)
                     os.replace(temporary, target)
+                    if was_version in SUPPORTED_SCHEMA_VERSIONS and (moved := format_moved_line(was_version)):
+                        note = "\n".join([note, moved] if note else [moved])
                 else:
                     _plain_mode(Path(temporary))
                     # Installing a new file must never replace a writer racing this start.
@@ -553,6 +574,20 @@ def add_mass_check(
         return f"set the mass budget to {mass}"
     add_entry(lock, "budget", fields, source=source, witness=witness)
     return None
+
+
+def set_other_files(lock: Path, names: list[str]) -> None:
+    """Write the lock's list of the robot's other model files (empty: no list). One write through
+    the lock writer, so its validation, read-only refusal and undo journal all apply."""
+    from lockwire.edit import _load_doc_guarded, _write_add
+
+    with _contract_lock(lock):
+        old_text, doc, style = _load_doc_guarded(lock)
+        if names:
+            doc["model"]["other_files"] = list(names)
+        else:
+            doc["model"].pop("other_files", None)
+        _write_add(lock, doc, style, old_text, lock.name, "copies", [], False, "update")
 
 
 def add_payload(lock: Path, link: str, payload: str, out) -> None:

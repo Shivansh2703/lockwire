@@ -1,0 +1,7 @@
+<?xml version="1.0"?>
+<sdf version="1.9">
+  <model name="bare_include">
+    <!-- include by bare folder name, as PX4's x500_depth does with <uri>x500</uri> -->
+    <include merge="true"><uri>base</uri></include>
+  </model>
+</sdf>

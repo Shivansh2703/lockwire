@@ -62,11 +62,11 @@ describe("Save a copy keeps the model reachable", { timeout: 90_000 }, () => {
     expect(verdict(own)).toContain("violation,Model file vs the lock");
   });
 
-  it("a witnessed model keeps its witness and the copy is saved as 0.8 with the end line", async () => {
+  it("a witnessed model keeps its witness and the copy is saved as 0.9 with the end line", async () => {
     const copy = join(dir, "elsewhere", "copy.yaml");
     pick.mockResolvedValue(copy);
     await saveCopy(own);
-    expect(readFileSync(copy, "utf8")).toContain('schema_version: "0.8"\n');
+    expect(readFileSync(copy, "utf8")).toContain('schema_version: "0.9"\n');
     expect(readFileSync(copy, "utf8").endsWith("lockfile_end: complete\n")).toBe(true);
     expect(readFileSync(copy, "utf8")).toMatch(/provenance:\n {4}witness: w0\n {4}source: testbot\.urdf; source from Save a Copy/);
     expect(readFileSync(copy, "utf8")).not.toContain(LOGIN);
@@ -80,18 +80,18 @@ describe("Save a copy keeps the model reachable", { timeout: 90_000 }, () => {
     expect(readFileSync(copy, "utf8")).not.toContain(LOGIN);
   });
 
-  it("with nobody on record the copy is 0.8 and says so in plain words", async () => {
+  it("with nobody on record the copy is 0.9 and says so in plain words", async () => {
     const copy = join(dir, "elsewhere", "copy.yaml");
     pick.mockResolvedValue(copy);
     await saveCopy(bare);
-    expect(readFileSync(copy, "utf8")).toContain('schema_version: "0.8"\n');
-    expect(showMessageBox.mock.calls[0]![0].detail).toBe("The model path was updated so the copy still finds its model. The copy is saved in the newer 0.8 format, which Lockwire 0.5.3 and older cannot open.");
+    expect(readFileSync(copy, "utf8")).toContain('schema_version: "0.9"\n');
+    expect(showMessageBox.mock.calls[0]![0].detail).toBe("The model path was updated so the copy still finds its model. The copy is saved in the newer 0.9 format, which Lockwire 0.5.4 and older cannot open.");
   });
 
   it("says in plain words that the model path was updated", async () => {
     pick.mockResolvedValue(join(dir, "elsewhere", "copy.yaml"));
     await saveCopy(own);
-    expect(showMessageBox.mock.calls[0]![0].detail).toBe("The model path was updated so the copy still finds its model. The copy is saved in the newer 0.8 format, which Lockwire 0.5.3 and older cannot open.");
+    expect(showMessageBox.mock.calls[0]![0].detail).toBe("The model path was updated so the copy still finds its model. The copy is saved in the newer 0.9 format, which Lockwire 0.5.4 and older cannot open.");
   });
 
   it("a copy in the same folder stays byte-identical and says nothing", async () => {

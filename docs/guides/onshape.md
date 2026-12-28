@@ -10,7 +10,8 @@ Lockwire reads a URDF, so your Onshape model has to be exported to one first.
 1. Export a URDF from your Onshape assembly with the community tool
    [onshape-to-robot](https://github.com/Rhoban/onshape-to-robot). Follow its README for
    installing it and for giving it access to your document. That step belongs to the tool;
-   Lockwire never talks to Onshape and needs no Onshape keys.
+   Lockwire never talks to Onshape and needs no Onshape keys. The exporter can also write MuJoCo and
+   SDF files, and Lockwire reads those too: run the same commands on the `.xml` or `.sdf` file.
 2. Check the model:
 
    ```bash

@@ -646,7 +646,7 @@ def test_no_mcp_tool_exposes_undo():
 
 
 def test_lockfile_end_undo_puts_back_the_old_lock_byte_for_byte(tmp_path):
-    """A write moves an old lock to 0.8; undo restores the exact bytes it replaced, so the old
+    """A write moves an old lock to 0.9; undo restores the exact bytes it replaced, so the old
     lock (no end line) comes back as it was."""
     from lockwire.edit import undo_edit
 
@@ -779,7 +779,7 @@ def test_lockfile_end_restoring_an_older_format_version_brings_back_its_exact_by
     three_saves,
 ):
     """S10: History's "Go back to an older version" is not sealed, like undo: the old-format lock
-    (no end line) comes back byte for byte, loads, and the next write moves it to 0.8."""
+    (no end line) comes back byte for byte, loads, and the next write moves it to 0.9."""
     root, _ = three_saves
     lock = root / "lockwire.yaml"
     old = X500_CONTRACT.read_bytes()  # a 0.2 lock with no end line
@@ -796,4 +796,4 @@ def test_lockfile_end_restoring_an_older_format_version_brings_back_its_exact_by
     assert lock.read_bytes() == old  # exact bytes, no end line added
     assert load_contract(lock).schema_version == "0.2"
     apply_changes(lock, [Change("topology/rails/rail.pm02-5v/capacity", "21 W", "spec.pdf", "Pat")])
-    assert 'schema_version: "0.8"' in lock.read_text() and lock.read_text().endswith("lockfile_end: complete\n")
+    assert 'schema_version: "0.9"' in lock.read_text() and lock.read_text().endswith("lockfile_end: complete\n")

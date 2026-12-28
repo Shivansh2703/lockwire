@@ -1,0 +1,23 @@
+<mujoco model="lockgen_arm">
+  <compiler angle="radian"/>
+  <worldbody>
+    <body name="base">
+      <inertial pos="0 0 0" mass="2" diaginertia="0.011 0.012 0.013"/><geom type="box" size="0.1 0.1 0.05"/>
+      <body name="link1" pos="0 0 0.1">
+        <joint name="j1" type="hinge" axis="0 0 1" range="-1.5 1.5" stiffness="2" springref="0.1" damping="0.5" armature="0.01"/>
+        <geom type="capsule" size="0.02" fromto="0 0 0 0 0 0.3"/><inertial pos="0 0 0.15" mass="0.5" diaginertia="0.004 0.0041 0.0002"/>
+        <body name="link2" pos="0 0 0.3">
+          <joint name="j2" type="hinge" axis="0 1 0" range="-1.0 1.0" damping="0.2" armature="0.005"/>
+          <geom type="capsule" size="0.02" fromto="0 0 0 0 0 0.25"/><inertial pos="0 0 0.12" mass="0.4" diaginertia="0.003 0.0031 0.0002"/>
+        </body>
+      </body>
+    </body>
+  </worldbody>
+  <actuator>
+    <position name="a1" joint="j1" kp="40" kv="2" forcerange="-8 8" ctrlrange="-1.5 1.5"/>
+    <motor name="a2" joint="j2" gear="10" ctrlrange="-1 1" forcerange="-5 5"/>
+  </actuator>
+  <keyframe>
+    <key name="home" qpos="0.1 0.2" ctrl="0.1 0.2"/>
+  </keyframe>
+</mujoco>

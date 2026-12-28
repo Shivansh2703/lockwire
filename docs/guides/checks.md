@@ -16,6 +16,9 @@ A check with nothing to compare says so under "Not scored" instead of passing.
 - **`urdf_sanity`**: Structural mistakes a tolerant lock accepted: inverted or missing limits, non-unit axes, loops, mimic ranges past the follower's limits, mesh name clashes.
 - **`link_values`**: Link values no simulator accepts: a NaN or negative mass, a mass with no inertia, a mesh scale that is NaN, zero or not three numbers.
 - **`urdf_drift`**: Compare the links and joints recorded in the lockfile with the model file on disk.
+- **`urdf_joint_limits`**: URDF joints, read from the model file: a changed, added or removed acceleration, deceleration or jerk limit is a violation; a moving joint with no effort limit is one not-scored line (never read as zero or as unlimited).
+- **`mjcf_joint_drift`**: A MuJoCo joint's torque limit, damping, armature, friction loss, gear or control range differs from the lock: each recorded value is compared with the model file, joint by joint.
+- **`mjcf_pose_ranges`**: A saved pose in a MuJoCo file holds an actuator target outside that actuator's control range, or a joint position outside that joint's range. Needs no lock: the file alone.
 - **`model_values`**: Locked link mass (inside its `mass_tolerance` band when it has one) / COM / principal inertia vs the on-disk URDF or SDF.
 - **`mesh_drift`**: Mesh file/scale per link, then recorded mesh bytes, vs the on-disk model.
 - **`zero_mass`**: A link with no mass, or a mass of zero or less, read from the link records themselves, so no link is left out of the inertia.
@@ -102,6 +105,7 @@ A check with nothing to compare says so under "Not scored" instead of passing.
 - **`envelopes_vs_hard_limits`**: A signal envelope declared outside its device's hard limits (envelopes come from Lockwire Pro recordings): the hard limits win, and the envelope must be measured again.
 - **`driver_watchdog_marker`**: Actuators with no observed reset/watchdog marker: a disclosure, never a pass or fail.
 - **`cross_file_agreement`**: Warns when the same joint limit is written differently in two files the lock names.
+- **`model_copies`**: Each file the lock lists as a copy is compared with the lock, value by value (masses, centres of mass, inertias, joint limits and torque limits), within 1 % (1 mm for a centre of mass; a mass uses the lock's own tolerance when it declares one). A difference, or a moving joint the file lacks, is a violation named `copies/<file>/...`; a file that is missing, unreadable or not this robot gives one not-scored line, and so do parts only one side has.
 
 ## Charging, wiring and settings
 

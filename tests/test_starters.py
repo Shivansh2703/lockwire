@@ -300,14 +300,14 @@ def test_start_example_copy_differs_from_the_shipped_file_by_the_version_and_end
         folder = ops.EXAMPLES / name
         src = folder / "contract.yaml" if folder.is_dir() else ops.EXAMPLES / f"{name}.yaml"
         a, b = src.read_text().splitlines(), out.read_text().splitlines()
-        assert b[-1] == "lockfile_end: complete", name  # a copy is a write: 0.8, the end line last
+        assert b[-1] == "lockfile_end: complete", name  # a copy is a write: 0.9, the end line last
         b = b[:-1]
         if any(x.startswith("schema_version:") for x in a):  # shipped at 0.2 or 0.5: the line is changed
             assert len(a) == len(b), name
             assert [x for x, y in zip(a, b) if x != y] == [x for x in a if x.startswith("schema_version:")], name
         else:  # shipped with no version line: one is added on top
             assert b[1:] == a and b[0].startswith("schema_version:"), name
-        assert sum("0.8" in x for x in b if x.startswith("schema_version:")) == 1, name
+        assert sum("0.9" in x for x in b if x.startswith("schema_version:")) == 1, name
 
 
 @pytest.mark.parametrize(

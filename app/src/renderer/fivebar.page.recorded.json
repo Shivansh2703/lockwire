@@ -1325,7 +1325,7 @@
    "drawers": [
     {
      "title": "Reference sheets",
-     "content": "# Fivebar\n\n- schema_version: 0.8\n\n## Joints\n\n| name | type | parent | child |\n| --- | --- | --- | --- |\n| A | Rotates | Base | Crank a |\n| B | Rotates | Base | Crank b |\n| Link | Rotates | Crank a | Short |\n| Knee | Rotates | Crank b | Shin |\n| Closure | Rotates | Short | Shin |\n| Tail | Rotates | Base | Tail |\n\n## Forces\n\n- Total mass: 1.5 kg\n- Centre of gravity: (-0.008, 0, -0.00467) m\n- Gravity: 9.81 m/s\u00b2\n",
+     "content": "# Fivebar\n\n- schema_version: 0.9\n\n## Joints\n\n| name | type | parent | child |\n| --- | --- | --- | --- |\n| A | Rotates | Base | Crank a |\n| B | Rotates | Base | Crank b |\n| Link | Rotates | Crank a | Short |\n| Knee | Rotates | Crank b | Shin |\n| Closure | Rotates | Short | Shin |\n| Tail | Rotates | Base | Tail |\n\n## Forces\n\n- Total mass: 1.5 kg\n- Centre of gravity: (-0.008, 0, -0.00467) m\n- Gravity: 9.81 m/s\u00b2\n",
      "provenance": "generated from the lockfile",
      "cli_line": "lockwire describe lockwire.yaml"
     },
@@ -1346,7 +1346,7 @@
   }
  },
  "cli_line": "lockwire check lockwire.yaml",
- "document_identity": "lockwire.yaml \u00b7 hash e2b3bddf3e7d \u00b7 lockwire 0.1.0 \u00b7 generated 2026-01-01T00:00:00Z",
+ "document_identity": "lockwire.yaml \u00b7 hash 8e5ce0f09e02 \u00b7 lockwire 0.1.0 \u00b7 generated 2026-01-01T00:00:00Z",
  "requirements": [],
  "constraints": [
   {
@@ -1602,5 +1602,5 @@
    ]
   }
  ],
- "revision": "e2b3bddf3e7dadc271f085a2632f7ea6c525ab24e8c708616d8f3d4abf6a1db7"
+ "revision": "8e5ce0f09e026c68d6b40d777433ce06841627a3de9b282c267992bf21d20dc7"
 }

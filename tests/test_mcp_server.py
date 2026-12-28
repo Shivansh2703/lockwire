@@ -96,7 +96,7 @@ def test_upgrade_contract_calls_library_and_refuses_stale_or_occupied_target(tmp
     assert result.structured_content["legacy_revision"] == arguments["expected_revision"]
     assert result.structured_content["notices"] == ""
     assert source.read_bytes() == original
-    assert load_contract(output).schema_version == "0.8"
+    assert load_contract(output).schema_version == "0.9"
 
     occupied = _call("upgrade_contract", arguments)
     assert occupied.is_error
@@ -541,7 +541,7 @@ def test_check_model_notes_that_ur_link_names_fit_several_rows(tmp_path):
     from test_cli import _ur_family_urdf
 
     sc = _call("check_model", {"path": str(_ur_family_urdf(tmp_path))}).structured_content
-    assert any("fit several catalog robots (ur3e" in n for n in sc["notes"])
+    assert any("fit 14 catalog robots (ur3e" in n for n in sc["notes"])
 
 
 def test_check_model_takes_a_catalog_robot_id():
@@ -1024,7 +1024,7 @@ def test_lockfile_end_mcp_write_moves_an_old_lock_to_08_and_a_cut_08_lock_is_ref
     path.write_text(old)
     assert not _call("add_link", _design_args(path, name="hand", apply=True)).is_error
     moved = path.read_text()
-    assert "0.8" in moved.splitlines()[0] and moved.endswith(end)
+    assert "0.9" in moved.splitlines()[0] and moved.endswith(end)
     path.write_text(moved.removesuffix(end))
     before = path.read_bytes()
     write = _call("add_link", _design_args(path, name="again", apply=True))

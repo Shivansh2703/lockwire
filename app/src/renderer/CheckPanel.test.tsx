@@ -81,6 +81,15 @@ describe("Check panel", () => {
     expect(onRecheck).toHaveBeenCalledTimes(1);
   });
 
+  it("a listed copy's finding is a row in the list, titled with the copy's file name", () => {
+    const copy = { ...first!, severity: "violation" as const, shape: "copies/*/model/links/*/mass", title: "arm_heavy.xml: mass differs from the lock", label: "Mass declared", quantity: "copies/arm_heavy.xml/model/links/arm/mass", body: "Found MJCF <body name='arm'>: arm_heavy.xml says 1.8 kg. Needs lock says 1.5 kg.", observed: null, expected: null, targets: [{ kind: "link" as const, id: "arm", label: "Arm" }] };
+    const page = { ...PAGE, cards: [copy] };
+    root = createRoot(container);
+    act(() => root.render(<CheckPanel payload={page as never} selected={0} onSelect={() => {}} onRecheck={() => {}} />));
+    expect([...container.querySelectorAll(".kit-finding-title")].map((e) => e.textContent)).toEqual(["arm_heavy.xml: mass differs from the lock"]);
+    expect(container.querySelector(".finding-body")!.textContent).toContain("arm_heavy.xml says 1.8 kg");
+  });
+
   it("a grouped card titled with its own numbers shows each joint's line, with no shared note", async () => {
     const weak = (n: string) => ({ ...first!, severity: "violation" as const, shape: "devices/*/drives_joint", group_title: "{n} servos can't reach their joint limit", title: `${n}: servo 1.91 N·m, joint limit 10 N·m`, label: "Servo too weak", targets: [{ kind: "device" as const, id: `dev.${n}`, label: `Servo ${n}` }] });
     const page = { ...PAGE, cards: [weak("Elbow"), weak("Gripper")] };

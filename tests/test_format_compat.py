@@ -1,6 +1,6 @@
 """Format compatibility: every example and lockfile fixture keeps its baseline check result,
 and save_contract writes each one as the pre-0.8 golden text with only the version line moved to
-0.8 and the `lockfile_end: complete` line added (S10: every write moves an old lock up)."""
+0.9 and the `lockfile_end: complete` line added (S10: every write moves an old lock up)."""
 
 import hashlib
 import importlib.util
@@ -17,7 +17,7 @@ ROOT = Path(__file__).parents[1]
 FIXTURES = ROOT / "tests" / "fixtures"
 VERDICTS = json.loads((FIXTURES / "format_compat_verdicts.json").read_text())
 SAVE_SHA = json.loads((FIXTURES / "format_compat_save_sha.json").read_text())  # pre-0.8 saves
-SAVE_SHA_08 = json.loads((FIXTURES / "format_compat_save_sha_08.json").read_text())
+SAVE_SHA_09 = json.loads((FIXTURES / "format_compat_save_sha_09.json").read_text())
 runner = CliRunner()
 
 # The public snapshot removes some fixtures this file lists (name built indirectly so the snapshot's
@@ -54,7 +54,7 @@ def test_check_exit_code_and_verdict_match_baseline(rel, tmp_path):
 
 
 END = "lockfile_end: complete\n"
-VERSION_08 = "schema_version: '0.8'\n"
+VERSION_09 = "schema_version: '0.9'\n"
 
 
 @pytest.mark.parametrize("rel", _params(SAVE_SHA))
@@ -64,12 +64,12 @@ def test_save_contract_differs_from_the_pre_08_golden_only_by_the_version_and_en
     out = tmp_path / "saved.yaml"
     save_contract(load_contract(ROOT / rel), out)
     text = out.read_text()
-    assert text.startswith(VERSION_08) and text.endswith(END)
+    assert text.startswith(VERSION_09) and text.endswith(END)
     declared = yaml.safe_load((ROOT / rel).read_text()).get("schema_version", "0.7")
     # put back the version line the file had and drop the end line: the old golden, byte for byte
-    old = f"schema_version: '{declared}'\n" + text[len(VERSION_08) : -len(END)]
+    old = f"schema_version: '{declared}'\n" + text[len(VERSION_09) : -len(END)]
     assert hashlib.sha256(old.encode()).hexdigest() == SAVE_SHA[rel]
-    assert hashlib.sha256(out.read_bytes()).hexdigest() == SAVE_SHA_08[rel]
+    assert hashlib.sha256(out.read_bytes()).hexdigest() == SAVE_SHA_09[rel]
 
 
 CURRENT = [r for r in sorted(VERDICTS) if _is_06(r)]
@@ -87,19 +87,19 @@ def test_upgrade_on_a_06_file_changes_only_the_version_line_and_adds_the_end_lin
     before, after = src.read_text().splitlines(), out.read_text().splitlines()
     assert after[len(before) :] == ["lockfile_end: complete"]  # the one added line, last
     differing = [(a, b) for a, b in zip(before, after, strict=False) if a != b]
-    assert differing == [('schema_version: "0.6"', 'schema_version: "0.8"')]
+    assert differing == [('schema_version: "0.6"', 'schema_version: "0.9"')]
     assert src.read_bytes() == (ROOT / rel).read_bytes()
 
 
 # ---- witness optional: a model block without provenance is a 0.7-only shape.
 
 _OLD = 'schema_version: "0.6"\nrobot:\n  name: r\n'
-_OLD_08 = _OLD.replace("0.6", "0.8")  # every write moves a lock up: version line changed, nothing else
+_OLD_09 = _OLD.replace("0.6", "0.9")  # every write moves a lock up: version line changed, nothing else
 
 
 def _as_06(text):
     """A saved lock turned back into what 0.5.3 wrote: a 0.6 version line and no end line."""
-    return text.replace('"0.8"', '"0.6"', 1).removesuffix("lockfile_end: complete\n")
+    return text.replace('"0.9"', '"0.6"', 1).removesuffix("lockfile_end: complete\n")
 
 
 def _first_link(path, witness):
@@ -113,8 +113,8 @@ def test_named_edit_on_a_06_file_moves_to_08_with_its_old_lines_intact(tmp_path)
     path.write_text(_OLD)
     result = _first_link(path, "Maya Chen")
     text = path.read_text()
-    assert text.startswith(_OLD_08) and text.endswith("lockfile_end: complete\n")
-    assert "0.7" not in " ".join(result.lines)  # it moved to 0.8 without needing a 0.7 shape
+    assert text.startswith(_OLD_09) and text.endswith("lockfile_end: complete\n")
+    assert "0.7" not in " ".join(result.lines)  # it moved to 0.9 without needing a 0.7 shape
     assert load_contract(path).model.provenance.witness == "Maya Chen"
 
 
@@ -122,7 +122,7 @@ def test_anonymous_first_link_on_a_06_file_moves_it_to_07_and_says_so(tmp_path):
     path = tmp_path / "lock.yaml"
     path.write_text(_OLD)
     result = _first_link(path, None)
-    assert path.read_text().startswith('schema_version: "0.8"\n')
+    assert path.read_text().startswith('schema_version: "0.9"\n')
     assert "format moved to 0.7: this file now records an anonymous model" in result.lines
     assert load_contract(path).model.provenance.witness is None
 
@@ -157,14 +157,14 @@ def test_a_named_declare_on_a_06_device_moves_it_to_08(tmp_path):
     path = tmp_path / "lock.yaml"
     path.write_text(_DEVICE_06)
     _declare_mass(path, "Maya Chen")
-    assert path.read_text().startswith('schema_version: "0.8"\n')
+    assert path.read_text().startswith('schema_version: "0.9"\n')
 
 
 def test_an_anonymous_declare_moves_a_06_file_to_07_and_a_06_file_with_one_is_refused(tmp_path):
     path = tmp_path / "lock.yaml"
     path.write_text(_DEVICE_06)
     result = _declare_mass(path, None)
-    assert path.read_text().startswith('schema_version: "0.8"\n')
+    assert path.read_text().startswith('schema_version: "0.9"\n')
     assert "format moved to 0.7: this file now records an anonymous model" in result.lines
     assert "Maya Chen" not in path.read_text() and "ds.pdf" in path.read_text()
     path.write_text(_as_06(path.read_text()))
@@ -181,7 +181,7 @@ def test_a_named_edit_with_no_scale_moves_a_06_file_to_08_and_changes_no_other_l
     path = tmp_path / "lock.yaml"
     path.write_text(_OLD)
     add_entry(path, "link", {"name": "base"}, source="s", witness="Maya Chen")
-    assert path.read_text().startswith(_OLD_08)
+    assert path.read_text().startswith(_OLD_09)
 
 
 def test_a_mesh_import_with_scale_moves_a_06_file_to_07_with_the_notice(tmp_path):
@@ -195,7 +195,7 @@ def test_a_mesh_import_with_scale_moves_a_06_file_to_07_with_the_notice(tmp_path
     (tmp_path / "t.stl").write_bytes(b"\0" * 80 + struct.pack("<I", 1) + tri)
     fields = {"name": "m", "mesh": tmp_path / "t.stl", "scale": "mm"}
     result = add_entry(path, "link", fields, source="s", witness="Maya Chen")
-    assert path.read_text().startswith('schema_version: "0.8"\n')
+    assert path.read_text().startswith('schema_version: "0.9"\n')
     assert "format moved to 0.7: this file now records a mesh scale" in result.lines
 
 
@@ -208,7 +208,7 @@ def test_an_edit_with_no_group_moves_a_06_file_to_08(tmp_path):
     path = tmp_path / "lock.yaml"
     path.write_text(_OLD)
     add_entry(path, "link", {"name": "base"}, source="s", witness="Maya Chen")
-    assert path.read_text().startswith(_OLD_08)
+    assert path.read_text().startswith(_OLD_09)
 
 
 def test_adding_a_group_moves_a_06_file_to_07_with_the_notice(tmp_path):
@@ -220,7 +220,7 @@ def test_adding_a_group_moves_a_06_file_to_07_with_the_notice(tmp_path):
     path.write_text(_as_06(path.read_text()))  # a 0.6 file with a link, as 0.5.3 left it
     fields = {"name": "g", "members": ["base"]}
     result = add_entry(path, "group", fields, source="s", witness="Maya Chen")
-    assert path.read_text().startswith('schema_version: "0.8"\n')
+    assert path.read_text().startswith('schema_version: "0.9"\n')
     assert "format moved to 0.7: this file now records groups" in result.lines
 
 
@@ -257,7 +257,7 @@ def test_adding_holes_moves_a_06_file_to_07_with_the_notice_and_06_with_holes_is
     assert path.read_text().startswith('schema_version: "0.6"\n')
     fields = {"link": "p", "diameter_m": 0.003, "positions": [[0, 0]]}
     result = add_entry(path, "holes", fields, source="s", witness="Maya Chen")
-    assert path.read_text().startswith('schema_version: "0.8"\n')
+    assert path.read_text().startswith('schema_version: "0.9"\n')
     assert "format moved to 0.7: this file now records holes" in result.lines
     path.write_text(_as_06(path.read_text()))
     with pytest.raises(ValueError, match="holes need lockfile format 0.7"):

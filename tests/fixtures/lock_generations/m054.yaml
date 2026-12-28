@@ -1,0 +1,152 @@
+schema_version: '0.8'
+robot:
+  name: arm
+model:
+  source: arm.xml
+  source_sha256: ac6bdb0a923521a00679bbc2510cfb0e75f111b4728b53dbd937fb1cdc14d082
+  structure_hash: 89437232fe098bdf2c94d6966e939026b2430c42ae280f71dd16d638fd1525df
+  external_assets: []
+  links:
+    - name: base
+      mass:
+        value: 2.0
+        unit: kg
+      com:
+        - 0.0
+        - 0.0
+        - 0.0
+      frame: base
+      inertia:
+        moments_kgm2:
+          - 0.011
+          - 0.012
+          - 0.013
+        axes:
+          -   - 1.0
+              - 0.0
+              - 0.0
+          -   - 0.0
+              - 1.0
+              - 0.0
+          -   - 0.0
+              - 0.0
+              - 1.0
+    - name: world
+    - name: link1
+      mass:
+        value: 0.5
+        unit: kg
+      com:
+        - 0.0
+        - 0.0
+        - 0.15
+      frame: link1
+      inertia:
+        moments_kgm2:
+          - 0.0002
+          - 0.004
+          - 0.0041
+        axes:
+          -   - 0.0
+              - 0.0
+              - 1.0
+          -   - 1.0
+              - 0.0
+              - 0.0
+          -   - 0.0
+              - 1.0
+              - 0.0
+    - name: link2
+      mass:
+        value: 0.4
+        unit: kg
+      com:
+        - 0.0
+        - 0.0
+        - 0.12
+      frame: link2
+      inertia:
+        moments_kgm2:
+          - 0.0002
+          - 0.003
+          - 0.0031
+        axes:
+          -   - 0.0
+              - 0.0
+              - 1.0
+          -   - 1.0
+              - 0.0
+              - 0.0
+          -   - 0.0
+              - 1.0
+              - 0.0
+  joints:
+    - name: base_fixed
+      type: fixed
+      parent: world
+      child: base
+      origin:
+        xyz:
+          - 0.0
+          - 0.0
+          - 0.0
+        rpy:
+          - 0.0
+          - 0.0
+          - 0.0
+    - name: j1
+      type: revolute
+      parent: base
+      child: link1
+      origin:
+        xyz:
+          - 0.0
+          - 0.0
+          - 0.1
+        rpy:
+          - 0.0
+          - 0.0
+          - 0.0
+      axis:
+        - 0.0
+        - 0.0
+        - 1.0
+      limits:
+        lower: -1.5
+        upper: 1.5
+    - name: j2
+      type: revolute
+      parent: link1
+      child: link2
+      origin:
+        xyz:
+          - 0.0
+          - 0.0
+          - 0.3
+        rpy:
+          - 0.0
+          - 0.0
+          - 0.0
+      axis:
+        - 0.0
+        - 1.0
+        - 0.0
+      limits:
+        lower: -1.0
+        upper: 1.0
+  zero_mass_links:
+    - world
+  provenance:
+    witness: w2
+    source: arm.xml
+    locked_at: '2026-12-15'
+edges: []
+assumptions: []
+families: []
+device_models: []
+devices: []
+budgets: []
+gearboxes: []
+fitted_band_allocations: []
+actuator_cases: []
+lockfile_end: complete

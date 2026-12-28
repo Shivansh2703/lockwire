@@ -120,9 +120,11 @@ def test_a_fix_that_would_make_a_new_violation_is_never_returned(tmp_path, monke
     assert len(swaps) == 2 and all(f["notes"][-1] == fixes.COMPARED for f in swaps)
     moved = [n.split(": ")[1].split(" gravity")[0] for n in swaps[0]["notes"] if "closer to its bound" in n]
     assert moved == ["shoulder", "elbow"]  # the larger share of margin lost first: 2.7 % before 0.9 %
-    # the 5 V rail needs 32.1 W and no catalog regulator reaches it: a bigger one is not a fix
+    # the 5 V rail needs 32.1 W: a regulator rated for less is not a fix, one that carries it is
     overload = fixes.suggest(lock, "budgets/bud.power.servo-5v")
-    assert overload["fixes"] == [] and overload["tried"] and "none cleared" in overload["reason"]
+    assert overload["fixes"] and overload["tried"]
+    assert all(float(f["after"]["expected"].split("<= ")[1].split(" W")[0]) >= 32.1 for f in overload["fixes"])  # fmt: skip
+    assert {"pololu.d24v50f5", "pololu.d36v50f5"} <= {t["label"].split("regulator for rail.servo-5v: ")[1].split(" ")[0] for t in overload["turned_down"]}  # fmt: skip
     _declare(lock, ("model/joints/shoulder/limits/effort", "0.815"))
     was = _standing(lock)
     found = fixes.suggest(lock, wrist)
@@ -157,6 +159,7 @@ def test_a_fix_that_would_deepen_a_problem_already_there_is_never_returned(tmp_p
     _declare(lock, ("model/joints/wrist/limits/effort", "2"))
     found = fixes.suggest(lock, "model/joints/wrist/limits/effort", 5)
     assert [f["steps"][0]["args"]["part_id"] for f in found["fixes"]] == ["feetech.st3215"], found
+    assert any("deepen an existing problem" in t["why"] for t in found["turned_down"])  # fmt: skip
     # the tip margin is compared on the check's own distance: a lighter caster narrows it
     from conftest import lockfile_only
 
@@ -245,7 +248,8 @@ def test_an_unverified_part_says_so_and_ranks_last_and_a_discontinued_servo_is_n
     assert "this part's datasheet figures are not fully verified: input voltage min, input voltage max are not" in " ".join(fix["notes"])  # fmt: skip
     _declare(lock, (elbow, "0.9"))  # now a verified servo clears it too, and Part Swap ranks it second (another bus)
     ids = [f["part"]["id"] for f in fixes.suggest(lock, elbow)["fixes"]]
-    assert ids == ["dynamixel.xc330-m288", "feetech.sts3215"]
+    assert ids[0] == "dynamixel.xc330-m288" and ids[-1] == "feetech.sts3215"  # unverified last, whatever verified parts sit between  # fmt: skip
+    assert set(ids) >= {"dynamixel.xc330-m288", "feetech.sts3215"} and len(ids) == len(set(ids))
     gone = catalog.Availability(part=ids[0], status="discontinued", source="https://example.com", read_on="2026-11-16")  # fmt: skip
     seed = catalog.load_catalog()
     monkeypatch.setattr(fixes, "load_catalog", lambda: seed.model_copy(update={"availability": [gone]}))  # fmt: skip
@@ -264,7 +268,12 @@ def test_filters_the_check_cannot_see(tmp_path, monkeypatch):
     _declare(lock, AT_6V)
     servos = fixes.suggest(lock, "model/joints/wrist/limits/effort", 5)["fixes"]
     # the STS3215 is strong enough, but its 55 g drops the shoulder from fit to tight
-    assert [f["part"]["id"] for f in servos] == ["dynamixel.xl330-m288", "feetech.sts3032", "dynamixel.xc330-m288"]  # fmt: skip
+    ids = [f["part"]["id"] for f in servos]
+    assert ids[:3] == ["dynamixel.xl330-m288", "feetech.sts3032", "dynamixel.xc330-m288"] and "feetech.sts3215" not in ids  # fmt: skip
+    parts = {p.id: p.numbers for p in catalog.load_catalog().parts}
+    for i in ids:  # every servo offered is strong enough for the wrist (0.40 N*m) and runs on the 6 V rail
+        assert parts[i]["stall_torque"].value >= 0.40, i
+        assert parts[i]["input_voltage_min"].value <= 6 <= parts[i]["input_voltage_max"].value, i
     assert "feetech.scs0009 speaks feetech-scs and dynamixel.xl330-m288 speaks dynamixel-p2, so an adapter or controller for dynamixel-p2 is needed" in servos[0]["notes"][1]  # fmt: skip
 
 

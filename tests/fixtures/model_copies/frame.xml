@@ -1,0 +1,1 @@
+<mujoco><compiler angle="radian"/><worldbody><body name="base"><inertial pos="0 0 0" mass="2" diaginertia="0.011 0.012 0.013"/><body name="arm"><inertial pos="0 0 0" mass="1.5" diaginertia="0.021 0.022 0.023"/><joint name="j1" type="hinge" axis="0 0 1" range="-1 1"/></body></body></worldbody><actuator><motor joint="j1" forcerange="-10 10"/></actuator></mujoco>

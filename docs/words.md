@@ -87,8 +87,7 @@ name with `--witness` to replace it.
 ## `start` exit codes
 
 `start` writes the lockfile only: no page is written, no browser is opened, and it never loads a
-scene, so an unresolved `package://` mesh does not stop it. Exit 1, in `start --help`'s words: the URDF/SDF could not
-be parsed, no robot has that name, or the lockfile could not be read or written. A model path that does not exist is
+scene, so an unresolved `package://` mesh does not stop it. Exit 1, in `start --help`'s words: the model file could not be parsed or is not a model file, no robot or example has that name, no model or example was given, --mass or --witness is not valid, or the lockfile could not be read, replaced or written (not a lockfile, from a newer Lockwire, read-only, or in a folder you cannot write to). Exit 2, in the same words: the model file was not found, the output folder does not exist, or an example file could not be written. A model path that does not exist is
 exit 2, the same code `check` gives it.
 
 ## Words Lockwire does not use

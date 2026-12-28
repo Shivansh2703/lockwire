@@ -1,0 +1,1 @@
+<mujoco><worldbody><body name="base"><inertial pos="0 0 0" mass="2" diaginertia="0.01 0.01 0.01"/></body></worldbody></mujoco>

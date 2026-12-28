@@ -1,3 +1,5 @@
+import re
+
 import pytest
 from typer.testing import CliRunner
 
@@ -379,3 +381,136 @@ def test_tolerated_oddity_is_read_and_warned(name, warned):
     model = parse_urdf(FIXTURES / "fuzz" / f"{name}.urdf", warnings=warnings)
     assert [link.name for link in model.links] == ["a", "b"]
     assert len(warnings) == 1 and warnings[0].startswith(warned)
+
+
+# Acceleration, deceleration and jerk limits are recorded and compared; a moving joint
+# with no effort limit gets one not-scored line.
+def _limit_robot(a: str = "", b: str = "", slide: str = "") -> str:
+    """A chain base, ja, jb, js (two turning joints, one sliding); each argument is <limit> attributes."""
+
+    def joint(name, kind, parent, child, attrs):
+        return (
+            f'<joint name="{name}" type="{kind}"><parent link="{parent}"/><child link="{child}"/>'
+            f'<axis xyz="0 0 1"/><limit lower="-1" upper="1" {attrs}/></joint>'
+        )
+
+    link = '<inertial><mass value="1"/><inertia ixx="0.01" ixy="0" ixz="0" iyy="0.02" iyz="0" izz="0.03"/></inertial>'
+    links = "".join(f'<link name="{n}">{link}</link>' for n in ("base", "l1", "l2", "l3"))
+    return (
+        f'<robot name="r">{links}{joint("ja", "revolute", "base", "l1", a)}'
+        f'{joint("jb", "revolute", "l1", "l2", b)}{joint("js", "prismatic", "l2", "l3", slide)}</robot>'
+    )
+
+
+_EV = 'effort="500" velocity="1"'
+
+
+def _lock_limits(tmp_path, text: str):
+    model, lock = tmp_path / "robot.urdf", tmp_path / "lockwire.yaml"
+    model.write_text(text)
+    assert runner.invoke(app, ["start", str(model), "--out", str(lock)]).exit_code == 0
+    return model, lock
+
+
+def _check_words(target) -> tuple[int, str]:
+    result = runner.invoke(app, ["check", str(target), "--all"])
+    return result.exit_code, " ".join(result.output.split())
+
+
+def _robot(**kw) -> str:
+    return _limit_robot(*(f"{_EV} {kw.get(k, '')}" for k in ("a", "b", "slide")))
+
+
+@pytest.mark.parametrize(
+    ("key", "said"),
+    [
+        ("acceleration", "joint ja acceleration limit: was 10 rad/s^2, now 12 rad/s^2"),
+        ("deceleration", "joint ja deceleration limit: was 10 rad/s^2, now 12 rad/s^2"),
+        ("jerk", "joint ja jerk limit: was 10 rad/s^3, now 12 rad/s^3"),
+    ],
+)
+def test_a_changed_acceleration_deceleration_or_jerk_limit_is_no_go(tmp_path, key, said):
+    model, lock = _lock_limits(tmp_path, _robot(a=f'{key}="10"'))
+    assert _check_words(lock)[0] == 0
+    model.write_text(_robot(a=f'{key}="12"'))
+    code, out = _check_words(lock)
+    assert code == 1 and said in out, out
+    assert out.count("joint ja ") == 1, out  # only the one value changed
+
+
+def test_a_sliding_joints_limits_are_metres(tmp_path):
+    model, lock = _lock_limits(tmp_path, _robot(slide='jerk="2"'))
+    model.write_text(_robot(slide='jerk="3"'))
+    code, out = _check_words(lock)
+    assert code == 1 and "joint js jerk limit: was 2 m/s^3, now 3 m/s^3" in out, out
+
+
+def test_an_added_acceleration_limit_is_reported(tmp_path):
+    model, lock = _lock_limits(tmp_path, _robot())
+    model.write_text(_robot(a='acceleration="4"'))
+    code, out = _check_words(lock)
+    assert code == 1 and "joint ja acceleration limit: was not set, now 4 rad/s^2" in out, out
+
+
+def test_a_removed_jerk_limit_is_reported(tmp_path):
+    model, lock = _lock_limits(tmp_path, _robot(b='jerk="7"'))
+    model.write_text(_robot())
+    code, out = _check_words(lock)
+    assert code == 1 and "joint jb jerk limit: was 7 rad/s^3, now not set" in out, out
+
+
+def test_a_lock_without_these_limits_keeps_its_verdict_with_one_line(tmp_path):
+    model, lock = _lock_limits(tmp_path, _robot(a='acceleration="4"', b='jerk="7"'))
+    text = re.sub(r"^  joint_motion_limits:.*\n(?:    .*\n)*", "", lock.read_text(), flags=re.M)
+    assert "joint_motion_limits" not in text
+    lock.write_text(text)  # a lock made before this task
+    model.write_text(_robot(a='acceleration="9"', b='jerk="1" deceleration="2"'))
+    result = runner.invoke(app, ["check", str(lock), "--all"])
+    assert result.exit_code == 0, result.output
+    lines = [x.strip() for x in result.output.splitlines() if x.strip().startswith("not scored model/joints/motion_limits")]
+    assert len(lines) == 1, lines
+    assert " ".join(lines[0].split()).startswith(
+        "not scored model/joints/motion_limits: observed joint acceleration, deceleration and "
+        "jerk limits are not in this lock, so they were not compared"
+    ), lines
+
+
+def test_a_file_that_sets_none_reads_as_before_and_says_nothing(tmp_path):
+    model, lock = _lock_limits(tmp_path, _robot())
+    code, out = _check_words(lock)
+    old = re.sub(r"^  joint_motion_limits:.*\n", "", lock.read_text(), flags=re.M)
+    lock.write_text(old)
+    code_old, out_old = _check_words(lock)
+    assert code == code_old == 0 and out == out_old, (out, out_old)
+    assert "acceleration" not in out and "jerk" not in out and "no effort limit" not in out, out
+
+
+def test_moving_joints_with_no_effort_limit_get_one_not_scored_line(tmp_path):
+    one = _limit_robot(f"{_EV}", "velocity=\"1\"", f"{_EV}")
+    two = _limit_robot("velocity=\"1\"", "velocity=\"1\"", f"{_EV}")
+    for n, (text, said) in enumerate((
+        (one, "joint jb has no effort limit in the model file, so the torque checks had no limit to use for it"),
+        (two, "joints ja and jb have no effort limit in the model file, so the torque checks had no limit to use for them"),
+    )):
+        (tmp_path / str(n)).mkdir()
+        model, lock = _lock_limits(tmp_path / str(n), text)
+        for target in (model, lock):  # a first check and a lock check alike
+            code, out = _check_words(target)
+            assert code == 0 and said in out, out
+            assert out.count("no effort limit in the model file") == 2, out  # the line, and the count list
+            assert out.count("observed joint") == 1, out
+            assert "unset" not in out and "model/joints/js" not in out, out
+
+
+def test_an_effort_of_zero_written_out_is_not_a_missing_effort(tmp_path):
+    model, lock = _lock_limits(tmp_path, _limit_robot('effort="0" velocity="1"', _EV, _EV))
+    code, out = _check_words(lock)
+    assert "no effort limit in the model file" not in out, out
+    assert "model/joints/ja/limits/effort" in out, out  # the existing unusable-effort warning
+
+
+def test_a_missing_effort_is_not_compared_as_zero_with_its_twin(tmp_path):
+    robot = _limit_robot('effort="50" velocity="1"', 'velocity="1"', "").replace('"ja"', '"left_a"').replace('"jb"', '"right_a"')
+    model, lock = _lock_limits(tmp_path, robot)
+    code, out = _check_words(lock)
+    assert "left/right twins" not in out, out

@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.5.5 - 2026-12-28
+
+Lockwire 0.5.5 compares the robot's other files with its lock: a MuJoCo or SDF file kept beside the URDF, and the settings a trained policy was exported with. A lock now holds more of a MuJoCo model (actuators, gains, damping, saved poses). Most public PX4 and ArduPilot drone models now load. The bundled library grows from 16 robots to 290 and from 207 parts to 477, each number with its source. The lock format moves to 0.9. Read "Before you upgrade": some changes can turn a green CI run red. The guide "Upgrading Lockwire" walks through them.
+
+### Before you upgrade
+- Lock format 0.9. Any write by 0.5.5 (an edit, `declare`, `add`, a part swap, `start --force`) saves the lock as 0.9 and says so in one line. From then on Lockwire 0.5.4 and earlier refuse that lock and tell you to upgrade (exit 2). Upgrade every place that reads the lock first: teammates, CI, and the version pinned in `.pre-commit-config.yaml`.
+- Reading or checking never changes a file. Locks from 0.2 to 0.8 still load, and give the same verdict except where a line below says otherwise. `lockwire upgrade` now also takes a 0.8 lock and writes a 0.9 copy beside it.
+- Lockwire now recognises far more robots, and `check` compares a recognised robot with its maker's published weight and joint count. A robot 0.5.4 did not know can turn from GO to NO-GO with no change to your files, when its model and the maker's sheet disagree by more than the check allows. The finding is named `datasheet/...`, quotes both numbers and links the sheet. Fix the model if the sheet is right. If the gap is known, `check` prints the `lockwire accept` command that records your reason.
+- A model file over 1 MiB (1,048,576 bytes) is now refused with exit 2 and no verdict; 0.5.4 read it. There is no option to raise the limit. It counts the file you name, not the files it includes, so moving part of the model into an included file (MuJoCo `<include>`, xacro) or deleting comments gets it under. A plain URDF has no include: make it a xacro file first.
+- To record the new values, re-lock once: `lockwire start MODEL --force`. It keeps what you declared. Until then an older lock says in one "not scored" line which values it does not hold; a missing value is never a violation. Under `--strict` or `--max-not-scored` that line is one more unjudged check, so a gate set to today's exact count may need one more, or a re-lock.
+- After a re-lock, these changes in a MuJoCo file are violations: actuator order and gains; a joint's torque limit, damping, armature, friction loss, gear, control range, stiffness, spring reference and reference position; and saved poses (`<keyframe>`). In a URDF, so are a joint's acceleration, deceleration and jerk limits when the file gives them.
+- A MuJoCo saved pose, or its actuator target, that lies outside its range is a violation on the first check.
+- A MuJoCo joint's torque limit is now the smaller of the actuator's force range and the joint's own (`actuatorfrcrange`), so it can come out lower. Mass written on a body's shapes counts when the body has no `<inertial>`, so a total can rise and a mass budget that passed can fail. A range MuJoCo has switched off is no longer read.
+- A MuJoCo file no longer carries the warning that damping, armature and friction are not compared. A check that ended GO with notes for that alone, such as one with `--mass`, now ends GO (exit 0, as before); under `--strict` that check exits 3 (not scored) where it exited 1. The "not scored" line for MuJoCo files has new wording (a `--baseline` file saved with the old wording still matches), and a joint-range change names only the joint that changed. A script that matched the old text must change.
+- A moving URDF joint with no effort limit now gets one "not scored" line, because the torque checks had nothing to use. Put `effort="..."` on its `<limit>` to clear it.
+- A lock made earlier from an SDF model with a merged include (`merge="true"`) is a NO-GO until you re-lock, because its parts now keep their own names (`base_link`, not `x500_base::base_link`).
+
+### Check a robot
+- One lock can list the robot's other model files as copies. `lockwire start` finds a MuJoCo, SDF or URDF file with the same moving joint names, lists it when it agrees with the lock, and shows what differs when it does not. Every `check` then compares each listed copy, and a difference is a NO-GO that names the file. `--add-copy=PATH` and `--remove-copy=PATH`, with `--force`, add or remove one by name.
+- `lockwire check-sim FOLDER` checks a trained policy's settings before it goes on the robot. It reads a training run's folder (Isaac Lab's `params/env.yaml`) and compares joint names, start pose and torque limits with the lock, then the deploy file with the training settings: gains, default pose, action scale and the joint order map. `--deploy PATH` names a deploy file you wrote by hand. It does not check the motor order against the real wiring, the observation order or speed limits, and says so.
+- When a deploy file does not give the motor order, its values are compared as sets, so two values swapped between joints still pass. The output says so.
+- More public drone models load, PX4 and ArduPilot ones among them: a revolute joint with both limits at zero is read as fixed, a speed limit of -1 as no limit, and `<include>` with a plain folder name, `merge="true"` and a joint pose relative to another joint are read.
+- Lockfiles up to 4 MiB load (it was 512 KiB).
+
+### The library
+- 290 robots and 477 parts. Each number carries the maker's page it was read from and the date.
+- New: `lockwire catalog show ID` prints one robot or part with every number, its source, the words quoted from the maker's page, and how to say a number is wrong.
+- `lockwire catalog robots` and `lockwire catalog parts` take `--json` and `--csv`.
+- A robot is recognised from its link names only when it shares at least two distinctive names, and half of that robot's distinctive names. Common names such as `base_link` or `link1` do not count.
+
+### Guides
+- Three new pages: MuJoCo, Isaac (Sim and Lab), and LeRobot arms. The app's Help lists them.
+
+### Fixed
+- App: "Update from model file", pressed while the app was checking the robot again by itself, was refused with "Lockwire lost track of this robot's model file". It now updates.
+
 ## 0.5.4 - 2026-11-29
 
 Lockwire 0.5.4 moves the lock format to 0.8 so a lock cut short by a bad copy or merge is refused instead of read as GO, keeps what you declared when you update a lock from its model, and refuses a lock whose model file is missing. It fixes a long run of wrong or misleading messages on legged, wheeled and closed-loop robots, and the app notices when your files change outside it. Read "Before you upgrade": several changes can turn a green CI run red or change an exit code. The guide "Upgrading Lockwire" walks through them.

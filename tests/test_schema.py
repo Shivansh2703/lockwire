@@ -240,7 +240,7 @@ def test_fixture_loads_and_round_trips(clean_contract, tmp_path):
     out = tmp_path / "roundtrip.yaml"
     save_contract(clean_contract, out)
     # MUTATION-BITE: catches save/load dropping or changing existing contract fields.
-    assert load_contract(out) == clean_contract.model_copy(update={"schema_version": "0.8"})  # a save moves it up
+    assert load_contract(out) == clean_contract.model_copy(update={"schema_version": "0.9"})  # a save moves it up
 
 
 def test_printed_link_printer_round_trips_and_is_none_when_absent(clean_contract, tmp_path):
@@ -374,7 +374,7 @@ def test_v02_round_trip_preserves_every_new_field(tmp_path):
     out = tmp_path / "rich-roundtrip.yaml"
     save_contract(contract, out)
     # MUTATION-BITE: catches any new field omitted by serialization or validation.
-    assert load_contract(out) == contract.model_copy(update={"schema_version": "0.8"})  # a save moves it up
+    assert load_contract(out) == contract.model_copy(update={"schema_version": "0.9"})  # a save moves it up
 
 
 def _datasheet_provenance() -> dict:
@@ -491,7 +491,7 @@ def test_a_contract_with_review_notes_round_trips(tmp_path):
     )
     out = tmp_path / "review-roundtrip.yaml"
     save_contract(contract, out)
-    assert load_contract(out) == contract.model_copy(update={"schema_version": "0.8"})  # a save moves it up
+    assert load_contract(out) == contract.model_copy(update={"schema_version": "0.9"})  # a save moves it up
 
 
 def test_a_contract_with_no_reviews_key_writes_back_with_no_reviews_key(tmp_path):
@@ -884,16 +884,16 @@ def test_resolve_paths(clean_contract):
 def test_minimal_contract_valid():
     contract = Contract(robot=RobotInfo(name="bare"))
     # MUTATION-BITE: catches failure to advance the authored contract default to v0.8.
-    assert contract.schema_version == "0.8"
+    assert contract.schema_version == "0.9"
 
 
 def test_v04_upgrade_is_pure_and_legacy_documents_remain_legacy():
     legacy = {"schema_version": "0.2", "robot": {"name": "legacy"}}
     proposal = upgrade_contract_document(legacy)
     assert legacy["schema_version"] == "0.2"
-    assert proposal["schema_version"] == "0.8" and list(proposal)[-1] == "lockfile_end"
+    assert proposal["schema_version"] == "0.9" and list(proposal)[-1] == "lockfile_end"
     assert Contract.model_validate(legacy).schema_version == "0.2"
-    assert "schema_version: '0.8'" in upgrade_contract_text(
+    assert "schema_version: '0.9'" in upgrade_contract_text(
         'schema_version: "0.3"\nrobot:\n  name: legacy\n'
     )
 
@@ -1934,7 +1934,7 @@ def test_all_fixtures_still_load_after_why_max_rate(fixture):
     schema version bump."""
     from lockwire.schema import SCHEMA_VERSION
 
-    assert SCHEMA_VERSION == "0.8"
+    assert SCHEMA_VERSION == "0.9"
     contract = load_contract(Path(__file__).parent / "fixtures" / fixture)
     for model in contract.device_models:
         for band in model.hard_limits.values():
@@ -1986,7 +1986,7 @@ def test_unsupported_schema_version_raises_typed(tmp_path):
     still loads."""
     from lockwire.schema import SUPPORTED_SCHEMA_VERSIONS, UnsupportedSchemaVersion
 
-    for version in ("0.1", "0.9"):
+    for version in ("0.1", "1.0"):
         with pytest.raises(UnsupportedSchemaVersion) as caught:
             load_contract(_contract_at_version(tmp_path, version))
         assert caught.value.found == version
@@ -2079,7 +2079,7 @@ def test_save_contract_is_a_fresh_dump_and_atomic(tmp_path, monkeypatch):
     path = tmp_path / "c.yaml"
     path.write_bytes(src.read_bytes())
     save_contract(load_contract(path), path)
-    assert load_contract(path) == load_contract(src).model_copy(update={"schema_version": "0.8"})  # a save moves it up
+    assert load_contract(path) == load_contract(src).model_copy(update={"schema_version": "0.9"})  # a save moves it up
 
     original = path.read_bytes()
 
@@ -2123,7 +2123,7 @@ def test_missing_schema_version_is_one_default_for_load_and_upgrade():
     """a keyless document means the latest version in load and in upgrade."""
     text = "robot:\n  name: r\nstructural: {}\n"
     doc = YAML().load(text)
-    assert upgrade_contract_document(dict(doc))["schema_version"] == "0.8"
+    assert upgrade_contract_document(dict(doc))["schema_version"] == "0.9"
     assert "schema_version" in upgrade_contract_text("robot:\n  name: r\n")
 
 
@@ -2227,7 +2227,7 @@ def test_v05_upgrade_changes_only_the_version_line(was):
         changed = [d for d in difflib.ndiff(old.splitlines(True), new) if d[0] in "+-"]
         assert changed == [
             f'- schema_version: "{was}"{eol}',
-            f'+ schema_version: "0.8"{eol}',
+            f'+ schema_version: "0.9"{eol}',
             f"+ lockfile_end: complete{eol}",  # the end line, added last
         ]
 
@@ -2299,7 +2299,7 @@ def test_f1a_every_field_round_trips_through_save_contract(tmp_path):
     out = tmp_path / "f1a.yaml"
     save_contract(Contract.model_validate(data), out)
     reloaded = load_contract(out).model_dump(mode="json", exclude_none=True)
-    assert reloaded == {**data, "schema_version": "0.8"}  # a save moves it up
+    assert reloaded == {**data, "schema_version": "0.9"}  # a save moves it up
     top = reloaded["topology"]
     assert top["wires"][0]["length_m"] == 0.4 and top["protection"][0]["protects"] == [
         "rail.pm02-5v"
@@ -2383,7 +2383,7 @@ def test_f1b_every_field_round_trips_through_save_contract(tmp_path):
     data = _f1b_data()
     out = tmp_path / "f1b.yaml"
     save_contract(Contract.model_validate(data), out)
-    assert load_contract(out).model_dump(mode="json", exclude_none=True) == {**data, "schema_version": "0.8"}
+    assert load_contract(out).model_dump(mode="json", exclude_none=True) == {**data, "schema_version": "0.9"}
 
 
 @pytest.mark.parametrize(
@@ -2468,7 +2468,7 @@ def test_f1e_every_field_round_trips_through_save_contract(tmp_path):
     save_contract(Contract.model_validate(data), out)
     assert load_contract(out).model_dump(mode="json", exclude_none=True, by_alias=True) == {
         **data,
-        "schema_version": "0.8",  # a save moves it up
+        "schema_version": "0.9",  # a save moves it up
     }
     assert "from: idle" in out.read_text()
 
@@ -2588,7 +2588,7 @@ def test_f1c_every_field_round_trips_and_writes_from(tmp_path):
     save_contract(load_contract_bytes(json.dumps(data).encode()), out)
     assert load_contract(out).model_dump(mode="json", exclude_none=True, by_alias=True) == {
         **data,
-        "schema_version": "0.8",  # a save moves it up
+        "schema_version": "0.9",  # a save moves it up
     }
     assert "from:" in out.read_text() and "from_" not in out.read_text()
 
@@ -2648,7 +2648,7 @@ def test_signal_wire_without_gauge_loads_and_round_trips(tmp_path):
     save_contract(load_contract_bytes(json.dumps(data).encode()), out)
     assert load_contract(out).model_dump(mode="json", exclude_none=True, by_alias=True) == {
         **data,
-        "schema_version": "0.8",  # a save moves it up
+        "schema_version": "0.9",  # a save moves it up
     }
     assert "awg" not in out.read_text().split("wire.tx")[1]
 
@@ -2718,7 +2718,7 @@ def test_f1ds_every_field_round_trips_through_save_contract(tmp_path):
     save_contract(first, out)
     dump = {"mode": "json", "exclude_none": True}
     again = load_contract(out).to_file_data(**dump)  # memory is resolved, the file is not
-    assert again == {**first.to_file_data(**dump), "schema_version": "0.8"}  # a save moves it up
+    assert again == {**first.to_file_data(**dump), "schema_version": "0.9"}  # a save moves it up
     assert again["model"]["links"][1]["geometry"][0]["size"][2] == "arm_len"
 
 
@@ -2767,7 +2767,7 @@ def test_f1ds_reader_refuses_a_key_it_does_not_know_and_names_it():
 def test_version_a_new_file_writes_08_and_a_06_file_loads_and_stays_06_until_written(tmp_path):
     out = tmp_path / "new.yaml"
     save_contract(Contract(robot=RobotInfo(name="fresh")), out)
-    assert 'schema_version: "0.8"' in out.read_text() or "schema_version: '0.8'" in out.read_text()
+    assert 'schema_version: "0.9"' in out.read_text() or "schema_version: '0.9'" in out.read_text()
     assert out.read_text().endswith("lockfile_end: complete\n")
     old = _contract_at_version(tmp_path, "0.6")
     assert load_contract(old).schema_version == "0.6"
@@ -2776,7 +2776,7 @@ def test_version_a_new_file_writes_08_and_a_06_file_loads_and_stays_06_until_wri
 def test_version_upgrade_of_a_06_file_changes_only_the_version_line_and_adds_the_end_line():
     text = 'schema_version: "0.6"  # keep me\nrobot:\n  name: r\n'
     new = upgrade_contract_text(text)
-    assert new.splitlines()[0] == 'schema_version: "0.8"  # keep me'
+    assert new.splitlines()[0] == 'schema_version: "0.9"  # keep me'
     assert new.splitlines()[1:] == [*text.splitlines()[1:], "lockfile_end: complete"]
 
 
@@ -3012,8 +3012,8 @@ def test_lockfile_end_whole_08_lock_loads_and_ends_with_the_line(tmp_path):
     from lockwire.schema import SCHEMA_VERSION, load_contract_bytes
 
     _, raw = _arm_power_08(tmp_path)
-    assert SCHEMA_VERSION == "0.8" and raw.decode().endswith(END_LINE)
-    assert load_contract_bytes(raw).schema_version == "0.8"
+    assert SCHEMA_VERSION == "0.9" and raw.decode().endswith(END_LINE)
+    assert load_contract_bytes(raw).schema_version == "0.9"
 
 
 def test_lockfile_end_missing_is_refused_as_cut_short(tmp_path):
@@ -3040,10 +3040,10 @@ def test_lockfile_end_with_a_section_typed_after_it_is_refused(tmp_path):
 
 def test_lockfile_end_in_an_older_file_is_refused(tmp_path):
     _, raw = _arm_power_08(tmp_path)
-    older = raw.decode().replace("schema_version: '0.8'", "schema_version: '0.7'", 1)
-    older = older.replace('schema_version: "0.8"', 'schema_version: "0.7"', 1)
+    older = raw.decode().replace("schema_version: '0.9'", "schema_version: '0.7'", 1)
+    older = older.replace('schema_version: "0.9"', 'schema_version: "0.7"', 1)
     assert "schema_version: '0.7'" in older or 'schema_version: "0.7"' in older
-    assert "belongs to lockfile format 0.8 only (this file says 0.7)" in _refusal_of(older.encode())
+    assert "belongs to lockfile format 0.8 and later (this file says 0.7)" in _refusal_of(older.encode())
 
 
 def test_lockfile_end_refusal_reaches_the_cli_as_one_line_with_no_verdict(tmp_path):
@@ -3113,8 +3113,8 @@ def test_lockfile_end_upgrade_of_a_flow_style_lock_still_ends_with_the_line():
 
     text = '{"schema_version": "0.7", "robot": {"name": "x"}}\n'
     out = upgrade_contract_text(text)
-    assert load_contract_bytes(out.encode()).schema_version == "0.8"
-    assert "lockfile_end: complete" in out and "0.8" in out  # a flow mapping: the end line is its last key
+    assert load_contract_bytes(out.encode()).schema_version == "0.9"
+    assert "lockfile_end: complete" in out and "0.9" in out  # a flow mapping: the end line is its last key
 
 
 def test_lockfile_end_twice_and_a_second_document_are_refused_in_plain_words(tmp_path):
@@ -3146,15 +3146,15 @@ def test_lockfile_end_twice_through_the_cli_is_one_plain_line_with_exit_2(tmp_pa
 # ---- a model's own name (device_models[].name), lock format 0.8 -------------------------
 
 
-def _arm_power_with_name(tmp_path, name="Raspberry Pi 5", version="0.8"):
+def _arm_power_with_name(tmp_path, name="Raspberry Pi 5", version="0.9"):
     """The arm-power example with its first model named, as text; the version line says ``version``."""
     path, raw = _arm_power_08(tmp_path)
     text = raw.decode()
     first = re.search(r"^device_models:\n- id: (\S+)\n", text, re.MULTILINE)
     assert first, "arm-power starts its models with an id line"
     text = text[: first.end()] + f"  name: {name}\n" + text[first.end() :]
-    if version != "0.8":
-        text = re.sub(r"schema_version: (['\"])0\.8\1", f"schema_version: {version!r}", text, count=1)
+    if version != "0.9":
+        text = re.sub(r"schema_version: (['\"])0\.9\1", f"schema_version: {version!r}", text, count=1)
         text = text.removesuffix(END_LINE)
     return text, first[1]
 

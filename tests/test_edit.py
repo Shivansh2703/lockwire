@@ -696,7 +696,7 @@ def _changed_lines(before: str, after: str) -> list[str]:
     'replace' block position-by-position and only counting pairs whose text
     actually differs gives the true confined-edit count.
     """
-    # a write moves an older lock to 0.8: the version line and the end line are asserted on their own
+    # a write moves an older lock to 0.9: the version line and the end line are asserted on their own
     # (test_lockfile_end_*), so they are not counted as touched here
     def _body(text):
         return [x for x in text.splitlines() if not x.startswith("schema_version:") and x != "lockfile_end: complete"]
@@ -2903,7 +2903,7 @@ def test_one_field_edit_on_shipped_example_is_a_small_diff():
             p.original_text.splitlines(), p.text.splitlines(), lineterm=""
         )
         if x[:1] in "+-" and x[:3] not in ("+++", "---")
-        and not x[1:].startswith("schema_version:") and x[1:] != "lockfile_end: complete"  # the 0.8 move
+        and not x[1:].startswith("schema_version:") and x[1:] != "lockfile_end: complete"  # the 0.9 move
     ]
     assert len(changed) <= 10, len(changed)
 
@@ -4101,8 +4101,8 @@ def test_lockfile_end_every_write_door_moves_an_old_lock_to_08_with_the_line_las
     path = _old_lock(tmp_path, version)
     door(path)
     text = path.read_text()
-    assert re.search(r"^schema_version: [\"']?0\.8[\"']?$", text, re.M) and text.endswith(_END)
-    assert text.count("lockfile_end") == 1 and load_contract(path).schema_version == "0.8"
+    assert re.search(r"^schema_version: [\"']?0\.9[\"']?$", text, re.M) and text.endswith(_END)
+    assert text.count("lockfile_end") == 1 and load_contract(path).schema_version == "0.9"
     add_entry(path, "rail", {"id": "rail.two", "voltage": "5 V", "capacity": "1 W"}, source="s", witness="Pat")
     assert path.read_text().endswith(_END) and path.read_text().count("lockfile_end") == 1  # a 0.8 lock keeps it last
 
@@ -4114,8 +4114,11 @@ def test_lockfile_end_an_old_lock_edit_changes_only_the_version_line_the_edit_an
     diff = [ln for ln in result.diff.splitlines() if ln[:1] in "+-" and ln[:3] not in ("+++", "---")]
     assert diff[-1] == "+lockfile_end: complete"
     assert not any("lockfile_end" in ln for ln in diff[:-1])
-    assert any(ln.startswith("+") and "schema_version" in ln and "0.8" in ln for ln in diff)
-    assert "format moved to 0.8: this file now ends with lockfile_end: complete" in result.lines
+    assert any(ln.startswith("+") and "schema_version" in ln and "0.9" in ln for ln in diff)
+    assert (
+        "format moved to 0.9: this file now ends with lockfile_end: complete. "
+        "Lockwire 0.5.4 and older will refuse this file; everyone who checks it needs 0.5.5 or later"
+    ) in result.lines
 
 
 def test_lockfile_end_a_read_never_changes_an_old_lock(tmp_path):
@@ -4191,7 +4194,7 @@ def test_lockfile_end_the_cli_refuses_a_cut_short_0_8_lock_on_check_with_no_verd
 def test_lockfile_end_dump_refuses_a_lock_it_cannot_move_up_with_one_line():
     from lockwire.edit import _dump
 
-    with pytest.raises(EditRefusal, match=r"cannot be moved up to format 0\.8.*structural") as caught:
+    with pytest.raises(EditRefusal, match=r"cannot be moved up to format 0\.9.*structural") as caught:
         _dump({"schema_version": "0.3", "robot": {"name": "r"}, "structural": {}})
     assert "\n" not in str(caught.value)
 
@@ -4224,8 +4227,11 @@ def test_model_name_add_device_writes_it_on_the_model_it_creates(tmp_path):
 def test_model_name_into_an_older_lock_moves_it_to_08_and_the_name_is_kept(tmp_path):
     path = _old_lock(tmp_path, "0.7")
     result = add_entry(path, "device", dict(_NEW_PART), source="datasheet", witness="Pat")
-    assert "format moved to 0.8: this file now ends with lockfile_end: complete" in result.lines
-    assert load_contract(path).schema_version == "0.8" and path.read_text().endswith(_END)
+    assert (
+        "format moved to 0.9: this file now ends with lockfile_end: complete. "
+        "Lockwire 0.5.4 and older will refuse this file; everyone who checks it needs 0.5.5 or later"
+    ) in result.lines
+    assert load_contract(path).schema_version == "0.9" and path.read_text().endswith(_END)
     assert _model_of(path).name == "Raspberry Pi 5"
 
 

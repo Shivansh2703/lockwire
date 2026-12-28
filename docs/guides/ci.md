@@ -27,6 +27,10 @@ The Action runs `lockwire check --format github`, which prints each finding as a
 pull-request annotation on the lockfile line it is about and writes a job summary. It then
 writes an HTML report and keeps it as the `lockwire-report` build artifact, pass or fail.
 
+A copy the lock lists is compared in this same run. Its finding names the copy's file, so the
+annotation lands on that file (for example `file=arm_old.xml`) and not on the lockfile. There is no
+new input to the Action.
+
 ### Inputs
 
 Every input of the Action (the same list as its `action.yml`):

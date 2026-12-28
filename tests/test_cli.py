@@ -33,7 +33,7 @@ def test_init_then_check(testbot_urdf, tmp_path):
 
     result = runner.invoke(app, ["init", str(testbot_urdf), "--out", str(contract_path)])
     assert result.exit_code == 0, result.output
-    assert 'schema_version: "0.8"' in contract_path.read_text().replace("'", '"')
+    assert 'schema_version: "0.9"' in contract_path.read_text().replace("'", '"')
     assert contract_path.exists()
     assert "zero-mass link(s)" in plain(result.output)
 
@@ -69,11 +69,11 @@ def test_explicit_upgrade_writes_new_v04_without_changing_legacy_bytes(tmp_path)
         )
 
         assert result.exit_code == 0, result.output
-        assert f"in schema 0.8; {source} was not changed" in plain(result.output).replace("\n", "")
+        assert f"in schema 0.9; {source} was not changed" in plain(result.output).replace("\n", "")
         assert source.read_bytes() == original
         assert hashlib.sha256(source.read_bytes()).hexdigest() == digest
         assert load_contract(source).schema_version == version
-        assert load_contract(output).schema_version == "0.8"
+        assert load_contract(output).schema_version == "0.9"
         assert output.read_bytes().endswith(b"lockfile_end: complete\n")
         assert output.read_bytes() != original
 
@@ -90,14 +90,14 @@ def test_lockfile_end_upgrade_takes_a_0_7_lock_to_0_8_changing_only_the_version_
     )
     assert result.exit_code == 0, result.output
     assert output.read_bytes() == (
-        b'# kept comment\nschema_version: "0.8"\nrobot:\n  name: legacy # and this\nlockfile_end: complete\n'
+        b'# kept comment\nschema_version: "0.9"\nrobot:\n  name: legacy # and this\nlockfile_end: complete\n'
     )
-    assert source.read_bytes() == original and load_contract(output).schema_version == "0.8"
+    assert source.read_bytes() == original and load_contract(output).schema_version == "0.9"
 
 
-def test_lockfile_end_upgrade_of_a_0_8_lock_says_it_is_already_current(tmp_path):
+def test_lockfile_end_upgrade_of_a_0_9_lock_says_it_is_already_current(tmp_path):
     source, output = tmp_path / "lock.yaml", tmp_path / "new.yaml"
-    source.write_bytes(b'schema_version: "0.8"\nrobot: {name: x}\nlockfile_end: complete\n')
+    source.write_bytes(b'schema_version: "0.9"\nrobot: {name: x}\nlockfile_end: complete\n')
     result = runner.invoke(app, ["upgrade", str(source), "--out", str(output), "--expected-revision", "0" * 64])
     assert result.exit_code == 0 and "already current" in plain(result.output) and not output.exists()
 
@@ -136,7 +136,7 @@ def test_explicit_upgrade_refuses_changed_source_and_occupied_targets(tmp_path):
 
 def test_explicit_upgrade_refuses_nonlegacy_and_unsupported_content(tmp_path):
     for version, extra, refusal in (
-        ("0.9", "", "REFUSED"),
+        ("1.0", "", "REFUSED"),
         ("0.3", "structural: {}\n", "must not contain structural"),
         ("0.3", "actuator_cases: [{id: hidden}]\n", "actuator_cases"),
     ):
@@ -2371,9 +2371,9 @@ def test_check_model_file_compares_a_recognised_robot_with_its_datasheet(tmp_pat
 
 
 
-def _ur_family_urdf(folder: Path) -> Path:
+def _ur_family_urdf(folder: Path, names: list[str] | None = None) -> Path:
     """Synthetic: the twelve link names Universal Robots' ur_description generates for every arm."""
-    names = (
+    names = names or (
         "base base_link base_link_inertia shoulder_link upper_arm_link forearm_link wrist_1_link "
         "wrist_2_link wrist_3_link flange tool0 ft_frame"
     ).split()
@@ -2393,11 +2393,21 @@ def _ur_family_urdf(folder: Path) -> Path:
 def test_check_model_names_the_ur_rows_when_link_names_fit_several(tmp_path):
     ur = _ur_family_urdf(tmp_path)
     said = plain(runner.invoke(app, ["check", str(ur)]).output)
-    assert "link names fit several catalog robots (ur3e, ur5e, ur10e, ur16e, ur20)" in said
+    # 14 rows tie (more than 6): the note says how many and names the first 6, not all of them
+    assert "link names fit 14 catalog robots (ur3e, ur5e, ur10e, ur16e, ur20, ur7e and 8 more)" in said
+    assert "ur10)" not in said
     assert "not a recognised robot" not in said
     forced = plain(runner.invoke(app, ["check", str(ur), "--model", "ur5e"]).output)
     assert "datasheet/ur5e/mass_total" in forced and "fit several" not in forced
     assert "fit several" not in plain(runner.invoke(app, ["check", str(SO101)]).output)
+
+
+def test_check_model_names_every_row_when_six_or_fewer_fit(tmp_path):
+    from lockwire.catalog import load_robots
+
+    rizon = next(r for r in load_robots() if r.id == "elephant-mycobot-280-m5")
+    said = plain(runner.invoke(app, ["check", str(_ur_family_urdf(tmp_path, rizon.fingerprint))]).output)
+    assert "link names fit several catalog robots (elephant-mycobot-280-m5, elephant-mycobot-280-pi)" in said
 
 
 def test_check_model_file_hints_name_the_typed_path_not_the_temp_lock(tmp_path, monkeypatch):
@@ -2405,7 +2415,7 @@ def test_check_model_file_hints_name_the_typed_path_not_the_temp_lock(tmp_path, 
     monkeypatch.chdir(tmp_path)
     out = plain(runner.invoke(app, ["check", "turtlebot3_waffle_pi.urdf"]).output)
     # the first verdict: violations and counts; warnings wait behind --all, gaps never do
-    assert "VIOLATION datasheet/" in out and "Not scored (2):" in out
+    assert "VIOLATION datasheet/" in out and "Not scored (3):" in out
     assert "model/meshes: 4 mesh files were missing or not inside the robot's package folder;" in out  # nothing locked yet: no "at lock"
     assert out.rstrip().endswith("drift: lockwire start turtlebot3_waffle_pi.urdf")  # no --out
     assert "model/links/placeholder_inertia: 3 link(s)" in out
@@ -5298,3 +5308,27 @@ def test_model_name_a_catalog_pick_records_the_catalog_name(tmp_path):
     assert runner.invoke(app, args).exit_code == 0
     model = next(m for m in load_contract(Path(lock)).device_models if m.id == "mdl.rpi-pi5")
     assert model.name == "Raspberry Pi 5"
+def test_start_help_exit_lines_describe_the_codes_start_ends_in(tmp_path):
+    """Each measured failure of `start` exits with the code whose help line names it."""
+    from lockwire.report import EXIT_CODE_TABLE
+
+    table = EXIT_CODE_TABLE["start"]
+    model = tmp_path / "r.urdf"
+    model.write_text('<robot name="r"><link name="base"/></robot>')
+    (tmp_path / "bad.urdf").write_text("<robot")
+    cases = [
+        (["start", str(tmp_path / "nope.urdf")], 2, "model file was not found"),
+        (["start", str(model), "--out", str(tmp_path / "nodir" / "x.yaml")], 2, "output folder does not exist"),
+        (["start", str(tmp_path / "bad.urdf"), "--out", str(tmp_path / "l.yaml")], 1, "could not be parsed"),
+        (["start", "--example", "nosuch", "--out", str(tmp_path / "l.yaml")], 1, "no robot or example has that name"),
+        (["start", str(model), "--out", str(tmp_path / "l.yaml"), "--mass", "banana"], 1, "--mass or --witness is not valid"),
+    ]
+    for args, code, words in cases:
+        assert runner.invoke(app, args).exit_code == code, args
+        assert words in table[code], (args, table[code])
+
+
+def test_check_prints_no_datasheet_line_for_a_model_whose_link_names_are_only_generic(tmp_path):
+    names = ["base", "world", *(f"link{i}" for i in range(1, 8))]
+    out = plain(runner.invoke(app, ["check", str(_ur_family_urdf(tmp_path, names)), "--all"]).output)
+    assert "datasheet/" not in out and "Rizon" not in out

@@ -61,11 +61,14 @@ from lockwire import fieldpath, units
 # 0.6: format bump for the optional ``servo:`` field (same shape).
 # 0.7: format bump for pin-to-pin wires and the optional rail (what changes meaning).
 # 0.8: a lock ends with the line `lockfile_end: complete`, so a cut-short file is refused.
-SCHEMA_VERSION = "0.8"
-SUPPORTED_SCHEMA_VERSIONS = frozenset({"0.2", "0.3", "0.4", "0.5", "0.6", "0.7", SCHEMA_VERSION})
+# 0.9: format bump for the entries a model records from the MuJoCo and URDF lock work (joint motion limits,
+# joint dynamics and springs, actuators, saved poses, other files). Older readers say "upgrade" on it.
+SCHEMA_VERSION = "0.9"
+SUPPORTED_SCHEMA_VERSIONS = frozenset({"0.2", "0.3", "0.4", "0.5", "0.6", "0.7", "0.8", SCHEMA_VERSION})
 MODEL_NAME_MAX = 80  # a catalog part name; longer is a paragraph, not a name
-_V04_ON = frozenset({"0.4", "0.5", "0.6", "0.7", SCHEMA_VERSION})  # versions with the 0.4 sections
-_V07_ON = frozenset({"0.7", SCHEMA_VERSION})  # versions with the 0.7 shapes
+_V04_ON = frozenset({"0.4", "0.5", "0.6", "0.7", "0.8", SCHEMA_VERSION})  # versions with the 0.4 sections
+_V07_ON = frozenset({"0.7", "0.8", SCHEMA_VERSION})  # versions with the 0.7 shapes
+_V08_ON = frozenset({"0.8", SCHEMA_VERSION})  # versions that end with lockfile_end and may name a device model
 _KEYLESS_VERSION = "0.7"  # a lock with no schema_version line reads as the last format before 0.8
 LOCKFILE_END = "complete"
 
@@ -92,12 +95,13 @@ CONTEXTS = (
     "nominal-op",
 )  # start with 3 max (spec: context proliferation trap)
 
-# The lock Lockwire writes is ~0.7 KB per link: real public robots (up to 214 links) are
-# <= 140 KB, a 400-link one 311 KB. 512 KiB is ~1.7x the 400-link lock. ruamel parses ~14 s/MB
-# of the worst YAML (one long inline list, or a block sequence of scalars), so the cap alone
-# bounds the work: measured worst file at the cap ~7 s. Path.stat rejects oversized input
-# before any read.
-MAX_CONTRACT_BYTES = 512 * 1024
+# The lock Lockwire writes is ~0.7 KB per link for real robots (214 links <= 140 KB), but a lock
+# runs ~2.3x its model file (a 1.15 MB model gave a 2.65 MB lock), so the lock of a model at
+# MAX_MODEL_BYTES needs ~2.5 MB. 4 MiB covers that. ruamel parses up to ~14 s/MB of the worst
+# YAML, so the cap bounds the work. Path.stat rejects oversized input before any read.
+MAX_CONTRACT_BYTES = 4 * 1024 * 1024
+# A robot model file (URDF, xacro, SDF, MJCF) over this is refused before it is read.
+MAX_MODEL_BYTES = 1024 * 1024
 
 # lockwire lockfiles are declarative records and need no YAML anchors/aliases.
 # After the byte cap and a cheap ruamel load (aliases stay as shared refs),
@@ -674,6 +678,56 @@ class Link(Base):
         return f"derived from its shapes and material (density source: {source})"
 
 
+class JointDynamics(Base):
+    """One MuJoCo joint's torque limit, damping, armature, friction loss and its actuator's gear
+    and control range, as the file gives them. A value the file does not give stays None."""
+
+    effort: float | None = None  # N*m for rotary joints, N for prismatic joints
+    damping: float | None = None
+    armature: float | None = None
+    friction_loss: float | None = None
+    gear: float | None = None  # the first of the actuator's gear numbers
+    ctrl_range: tuple[float, float] | None = None
+
+
+class JointSpring(Base):
+    """One MuJoCo joint's stiffness, spring reference (springref) and reference position (ref),
+    only those the file gives. A hinge's two positions are stored in radians (the file's
+    <compiler angle> applied, as a range is); a slide's are lengths. Ball and free joints keep
+    no positions here."""
+
+    stiffness: float | None = None
+    spring_ref: float | None = None
+    ref_pos: float | None = None
+
+
+class JointMotionLimits(Base):
+    """One URDF joint's acceleration, deceleration and jerk limit (URDF 1.2 <limit> attributes),
+    only those the file gives, as written. rad/s^2 and rad/s^3 for turning joints, m/s^2 and
+    m/s^3 for a prismatic one."""
+
+    acceleration: float | None = None
+    deceleration: float | None = None
+    jerk: float | None = None
+
+
+class ActuatorRecord(Base):
+    """One MuJoCo actuator that drives a joint, in file order, with its gain and bias numbers."""
+
+    name: str
+    joint: str
+    # kp, kv, gainprm, biasprm (numbers) and gaintype, biastype (words), only those the file gives.
+    gains: dict[str, str | list[float]] = {}
+
+
+class PoseRecord(Base):
+    """One MuJoCo saved pose (<key>): joint positions by joint, actuator targets by actuator."""
+
+    name: str
+    positions: dict[str, list[float]] = {}  # a free joint holds seven numbers, a ball joint four
+    targets: dict[str, float] = {}
+
+
 class JointLimits(Base):
     """URDF-native SI limits consumed by dependency edges and the torque budget."""
 
@@ -799,6 +853,23 @@ class ModelRecord(Base):
     links: list[Link] = []
     joints: list[Joint] = []  # dependency edges target limits; URDF drift consumes the full row
     zero_mass_links: list[str] = []
+    # Optional and additive, so SCHEMA_VERSION does not move and every older lock loads unchanged:
+    # a MuJoCo file's per-joint values, only those the file gives. Outside the structure hash.
+    # None: written before they were recorded, so an edit to them is not compared.
+    joint_dynamics: dict[str, JointDynamics] | None = None
+    # Same rule: a MuJoCo file's joint stiffness, spring reference and reference position.
+    # None: written before they were recorded. {}: recorded, and the file set none.
+    joint_springs: dict[str, JointSpring] | None = None
+    # Same rule: a URDF file's joint acceleration, deceleration and jerk limits, by joint.
+    # None: written before they were recorded. {}: recorded, and the file set none.
+    joint_motion_limits: dict[str, JointMotionLimits] | None = None
+    # Same rule: a MuJoCo file's joint-driving actuators in file order, with their gains.
+    actuators: list[ActuatorRecord] | None = None
+    # Same rule: a MuJoCo file's saved poses in file order. None: written before they were recorded.
+    poses: list[PoseRecord] | None = None
+    # Same rule: the robot's other model files, written as `source` is. `lockwire check` compares
+    # each with this lock. None or []: no copies.
+    other_files: list[str] | None = None
     provenance: Provenance | None = None  # None: an anonymous edit (0.7 and later only)
     _zero_raw: list[str] | None = PrivateAttr(default=None)  # the stored list
     # The lock file this model was loaded from. In memory only: never saved, validated or compared.
@@ -4431,9 +4502,9 @@ class Contract(Base):
 
     @model_validator(mode="after")
     def _end_line_is_08(self) -> "Contract":
-        if self.lockfile_end is not None and self.schema_version != SCHEMA_VERSION:
+        if self.lockfile_end is not None and self.schema_version not in _V08_ON:
             raise ValueError(
-                f"lockfile_end belongs to lockfile format {SCHEMA_VERSION} only "
+                f"lockfile_end belongs to lockfile format 0.8 and later "
                 f"(this file is {self.schema_version}): remove the line, or set schema_version to "
                 f'"{SCHEMA_VERSION}"'
             )
@@ -4445,7 +4516,7 @@ class Contract(Base):
         if self.printed and legacy and not (info.context or {}).get("upgrading"):
             raise ValueError(
                 f"printed: needs lockfile format 0.6 or later (this file is "
-                f"{self.schema_version}); 'lockwire upgrade' writes a 0.8 copy"
+                f"{self.schema_version}); 'lockwire upgrade' writes a {SCHEMA_VERSION} copy"
             )
         return self
 
@@ -4521,16 +4592,16 @@ class Contract(Base):
         if legacy and not upgrading and any(m.thrust_table for m in self.device_models):
             raise ValueError(
                 f"device_models thrust_table needs lockfile format 0.6 or later (this file is "
-                f"{self.schema_version}); 'lockwire upgrade' writes a 0.8 copy"
+                f"{self.schema_version}); 'lockwire upgrade' writes a {SCHEMA_VERSION} copy"
             )
         return self
 
     @model_validator(mode="after")
     def _model_name_needs_08(self, info: ValidationInfo) -> "Contract":
         upgrading = (info.context or {}).get("upgrading")
-        if self.schema_version != SCHEMA_VERSION and not upgrading and any(m.name for m in self.device_models):
+        if self.schema_version not in _V08_ON and not upgrading and any(m.name for m in self.device_models):
             raise ValueError(
-                f"device_models name needs lockfile format {SCHEMA_VERSION} (this file is "
+                f"device_models name needs lockfile format 0.8 or later (this file is "
                 f"{self.schema_version}); 'lockwire upgrade' writes a {SCHEMA_VERSION} copy"
             )
         return self
@@ -4927,11 +4998,11 @@ def plain_end_line_refusal(error: MarkedYAMLError, name: str) -> "LockfileCutSho
 
 
 def _check_end_line(data: dict[str, Any], declared: object, name: str) -> None:
-    """A lock that says 0.8 must end with ``lockfile_end: complete`` as its last top-level key.
+    """A lock that says 0.8 or later must end with ``lockfile_end: complete`` as its last top-level key.
     ``data`` is the parsed YAML, whose key order is the file's own (ruamel keeps it), so "last"
     is the text order. A file with no version line is read as 0.7 and needs no line."""
     has_end = "lockfile_end" in data
-    if declared == SCHEMA_VERSION and "schema_version" in data:
+    if declared in _V08_ON and "schema_version" in data:
         if has_end and list(data)[-1] != "lockfile_end":
             raise LockfileCutShort(
                 f"{name}: something comes after lockfile_end: complete. "
@@ -4944,7 +5015,7 @@ def _check_end_line(data: dict[str, Any], declared: object, name: str) -> None:
             )
     elif has_end:
         raise LockfileCutShort(
-            f"{name}: lockfile_end belongs to lockfile format {SCHEMA_VERSION} only "
+            f"{name}: lockfile_end belongs to lockfile format 0.8 and later "
             f"(this file says {declared}). Remove the line, or set schema_version to \"{SCHEMA_VERSION}\"."
         )
 
@@ -5076,7 +5147,7 @@ def upgrade_contract_text(text: str) -> str:
     if not isinstance(data, dict):
         raise ValueError("lockfile must be a mapping")
     proposed = upgrade_contract_document(data)
-    if _declared_version(data) in {"0.5", "0.6", "0.7"} and "schema_version" in data:
+    if _declared_version(data) in {"0.5", "0.6", "0.7", "0.8"} and "schema_version" in data:
         edited = seal_text(text)  # same shape, so edit the version line and add the end line only
         try:
             again = _load_yaml_guarded(_yaml(), StringIO(edited))
